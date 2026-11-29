@@ -1,7 +1,9 @@
 /**
  * OS の声（Mac の say、Windows の System.Speech）の速さの倍率（環境変数 VOICE_REPLY_OS_SPEED）を読む
  *
- * 倍率の目盛りは、AivisSpeech の speedScale と同じにしている（同じ倍率なら、初期の声のまおと同じくらいの速さに聞こえる）。
+ * 倍率の目盛りは、AivisSpeech の speedScale と同じにしている（同じ倍率なら、AivisSpeech の初期の声（まお）と同じくらいの速さに聞こえる）。
+ * 目盛りは、初期の声のまお 1 つで測って決めた。ほかの AivisSpeech の声（VOICE_REPLY_AIVIS_STYLE）は測っていないので、
+ * ほかの声で読んでいるときは、エンジンが止まって OS の声に切り替わると、速さが少し変わることがある（そのときは VOICE_REPLY_OS_SPEED で合わせる）。
  * 倍率を読むところは Mac と Windows で共通なので、ここにまとめる。
  * 倍率から各声の設定（say -r、Rate）への変換は、声ごとの段の都合で決まるので、それぞれの声のファイルの表で行う
  * （voices/mac-say.js、voices/windows-sapi.js）。表は 0.5〜2.0 の 0.1 刻みの倍率で引く。

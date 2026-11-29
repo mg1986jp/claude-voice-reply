@@ -195,6 +195,7 @@ ACML の禁止事項の要点です。正確な内容は条文（https://github.
 - **Mac の 0.5**：Kyoko はこれより遅くできないので、まおより約2割速く読みます
 - **初期値 1.4**：0.3.0 までの初期の速さ（Mac は `say -r 260`、Windows は Rate 3）と同じ速さです。Mac の `253` は、`260` と同じ段の値です
 - **ほかの声にしたとき**：表は、Kyoko（`say -v Kyoko` が使う compact の声）と Microsoft Haruka Desktop で測って決めています。`VOICE_REPLY_MAC_VOICE`・`VOICE_REPLY_WIN_VOICE` でほかの声にしたときや、Windows で Haruka が入っておらずほかの声に切り替わったときは、まおとの速さのずれが大きくなることがあります
+- **AivisSpeech でほかの声にしているとき**：目盛りは、AivisSpeech の初期の声（まお）1つで測って決めています。ほかの AivisSpeech の声は測っていないので、`VOICE_REPLY_AIVIS_STYLE` でほかの声にしているときは、エンジンが止まって OS の声に切り替わると、速さが少し変わることがあります。気になるときは、`VOICE_REPLY_OS_SPEED` で OS の声の速さを合わせます
 
 ### 古い名前からの切り替え
 

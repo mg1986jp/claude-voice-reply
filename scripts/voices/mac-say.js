@@ -17,7 +17,7 @@ const DEFAULT_VOICE = 'Kyoko';
  * VOICE_REPLY_OS_SPEED の倍率（0.1 刻み）から、Kyoko の段を引く表。
  * 各行は、say -r に渡す値（rate。1分あたりの語数）と、その段で測った 1 秒あたりの文字数（stepCharsPerSecond。101 文字の文章で測った値）。
  *
- * 決め方: AivisSpeech のまお、Kyoko、Haruka を同じ 101 文字の文章で測り、倍率ごとに、まおのその倍率での 1 秒あたりの文字数に
+ * 決め方: AivisSpeech の初期の声（まお）、Kyoko、Haruka を同じ 101 文字の文章で測り、倍率ごとに、まおのその倍率での 1 秒あたりの文字数に
  *   一番近い Kyoko の段を選んだ（まおは 3 回作った平均。Kyoko は compact（say -v Kyoko が使う声）で測った）。
  *   Kyoko の say -r は段に分かれていて、段の中では速さが変わらない。値は、段の端を避けて段の中ほどにした
  *   （185 と 215 は、5 刻みで測ると 1 つだけの段）。

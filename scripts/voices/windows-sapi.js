@@ -18,7 +18,7 @@ const DEFAULT_VOICE = 'Microsoft Haruka Desktop';
 /**
  * VOICE_REPLY_OS_SPEED の倍率（0.1 刻み）から、System.Speech の Rate（-10〜10 の整数。0 が標準の速さ）を引く表。
  *
- * 決め方: AivisSpeech のまお、Kyoko、Haruka を同じ 101 文字の文章で測り、倍率ごとに、まおのその倍率での 1 秒あたりの文字数に
+ * 決め方: AivisSpeech の初期の声（まお）、Kyoko、Haruka を同じ 101 文字の文章で測り、倍率ごとに、まおのその倍率での 1 秒あたりの文字数に
  *   一番近い Haruka（Microsoft Haruka Desktop）の Rate を選んだ（まおは 3 回作った平均。Haruka は Rate -10〜10 を 1 回ずつ測った）。
  *   まおの速さは倍率に比例しない（2.0 でも 1.0 の約 1.75 倍）ので、計算式ではなく、この表で変える。
  * Rate は整数で、1 段で約 11.6% 速くなる。そのため同じ速さになる倍率がある: 1.0 と 1.1、1.3 と 1.4、1.5 と 1.6、1.7 と 1.8 と 1.9。
