@@ -250,7 +250,7 @@ test('AivisSpeech で読むときは、文に取りかかるたびに、その�
   const reading = runSpeak(env, 'tab-A', '一文目です。二文目は少し長い文章です。', 0, aivisEnv(engine));
 
   assert.equal(await reading.exited, 0);
-  assert.equal(content(env.voiceDir, reading.pid, 'afplay'), 'WAV:一文目です。\nWAV:二文目は少し長い文章です。\n', 'AivisSpeech で 1 文ずつ鳴らす');
+  assert.equal(content(env.voiceDir, reading.pid, 'osascript'), 'WAV:一文目です。\nWAV:二文目は少し長い文章です。\n', 'AivisSpeech で 1 文ずつ鳴らす');
   // 初期の速さ 1.4 は 1 秒 8.0267 文字（7.08 + 1.42 × 2/3）
   //   1 文目 6 文字: 6 ÷ 8.0267 = 0.7475 秒 → × 2.5 + 30 秒 = 31868.8 → 31869
   //   2 文目 13 文字: 13 ÷ 8.0267 = 1.6196 秒 → × 2.5 + 30 秒 = 34049.003 → 34050（ミリ秒の端数は切り上げる）
@@ -267,7 +267,7 @@ test('AivisSpeech が 1 文目を鳴らす前に失敗して OS の声に切り�
   assert.equal(await reading.exited, 0);
   assert.equal(content(env.voiceDir, reading.pid, 'started'), '一文目です。二文目は少し長い文章です。', 'OS の声で全部読む');
   assert.equal(has(env.voiceDir, reading.pid, 'done'), true);
-  assert.equal(has(env.voiceDir, reading.pid, 'afplay'), false, 'AivisSpeech では何も鳴らしていない');
+  assert.equal(has(env.voiceDir, reading.pid, 'osascript'), false, 'AivisSpeech では何も鳴らしていない');
   //   1 つ目は AivisSpeech の 1 文目（31869）、2 つ目は OS の声（Kyoko、1 秒 8 文字）の全体 19 文字: 19 ÷ 8 × 2.5 + 30 秒 = 35937.5 → 35938
   assert.deepEqual(limitTimers(env.voiceDir, reading.pid), [31869, 35938]);
 });

@@ -4,7 +4,8 @@
  *
  * エンジンは、テストの中で動く偽物（test/fixtures/fake-engine.js）を使う。本物のエンジンにはつながない。
  * child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えるので、声も音も出ない。
- * OS は Mac にそろえる（OS の声は say、AivisSpeech の音は afplay）。どの OS でも同じ確かめ方にするため。
+ * OS は Mac にそろえる（OS の声は say、AivisSpeech の音は osascript。osascript は偽の osascript、test/fixtures/fake-osascript.js）。
+ * どの OS でも同じ確かめ方にするため。
  * process.env を読むテストがあるので、PC に設定された voice-reply の設定（VOICE_REPLY_*）は、初めに消しておく。
  */
 'use strict';
@@ -19,19 +20,19 @@ const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 const setPlatform = (value) => Object.defineProperty(process, 'platform', { ...realPlatform, value });
 setPlatform('darwin');
 const fake = require('./fixtures/fake-spawn').install();
+const osascript = require('./fixtures/fake-osascript');
 // spawn を差し替えたあとに読み込む（声と再生のモジュールは、読み込んだ時点で spawn を受け取る）
 const { getOsVoice, chooseVoice } = require('../scripts/voices');
 
 const finishSoon = (child) => setImmediate(() => child.finish(0));
-/** 偽の afplay の動き: 起動できたこと（spawn）を知らせてから、すぐに鳴らし終えたことにする */
-const playSoon = (child) => setImmediate(() => {
-  child.emit('spawn');
-  child.finish(0);
-});
-/** 偽の afplay の動き: 起動できない（spawn は来ず、error だけが来る） */
+/** 偽の osascript の動き: WAV に onFile が返す応え方で応える（onFile を渡さなければ、すぐに鳴らし終える） */
+const osascriptWith = (onFile) => (child) => osascript.runOsascript(child, { onFile });
+/** 偽の osascript の動き: 起動できない（error だけが来る） */
 const cannotStart = (child) => setImmediate(() => child.emit('error', new Error('ENOENT: injected by test')));
-/** 偽の say と afplay の動き: say は文章を受け取ったら、afplay は起動したら、すぐに読み終えた（鳴らし終えた）ことにする */
-const INSTANT = { say: (child) => child.once('input-end', () => finishSoon(child)), afplay: playSoon };
+/** 偽の say と osascript の動き: say は文章を受け取ったら、osascript は WAV を渡されたら、すぐに読み終えた（鳴らし終えた）ことにする */
+const INSTANT = { say: (child) => child.once('input-end', () => finishSoon(child)), osascript: osascriptWith() };
+/** osascript に渡した WAV のパス（行ごと） */
+const passedFiles = (child) => child.input.split('\n').filter((line) => line !== '');
 /** 偽の子プロセスの記録を空にし、command ごとの動きを決める（表にない command は、止められるまで終わらない） */
 function resetSpawn(behaviors) {
   fake.spawned.length = 0;
@@ -111,15 +112,22 @@ test('auto でエンジンが応えないまま 1.5 秒たったら、待つの�
   await h.waitFor(() => engine.aborted.length === 1, 5000, '応えを待つのをやめたら、問い合わせを取りやめる');
 });
 
-test('AivisSpeech の音を鳴らす afplay を起動できなかったら（まだ何も聞こえていない）、OS の声で最初から全部読む', async (t) => {
-  const engine = await startFakeEngine(t);
-  resetSpawn({ say: INSTANT.say, afplay: cannotStart });
-  const voice = await chooseVoice({ CLAUDE_PLUGIN_DATA: h.makeWorkDir(t), VOICE_REPLY_AIVIS_URL: engine.url });
-  const segments = [];
-  await voice.speak('一文目です。二文目です。', { onSegment: (segment, by) => segments.push([segment, nameOf(by)]) });
-  assert.deepEqual(segments, [['一文目です。', 'AivisSpeech'], ['一文目です。二文目です。', 'MacSay']]);
-  assert.equal(spawnedBy('afplay').length, 1, 'AivisSpeech は 1 文目を鳴らそうとした');
-  assert.deepEqual(spawnedBy('say').map((child) => child.input), ['一文目です。二文目です。'], 'OS の声で全部読む');
+test('AivisSpeech の音を鳴らす osascript を起動できない、または 1 文目の WAV を読み込めなかったら（まだ何も聞こえていない）、OS の声で最初から全部読む', async (t) => {
+  // [説明, 偽の osascript の動き]
+  const cases = [
+    ['osascript を起動できない', cannotStart],
+    ['1 文目の WAV を読み込めない（started の前に failed）', osascriptWith(() => osascript.FAIL)],
+  ];
+  for (const [label, behavior] of cases) {
+    const engine = await startFakeEngine(t);
+    resetSpawn({ say: INSTANT.say, osascript: behavior });
+    const voice = await chooseVoice({ CLAUDE_PLUGIN_DATA: h.makeWorkDir(t), VOICE_REPLY_AIVIS_URL: engine.url });
+    const segments = [];
+    await voice.speak('一文目です。二文目です。', { onSegment: (segment, by) => segments.push([segment, nameOf(by)]) });
+    assert.deepEqual(segments, [['一文目です。', 'AivisSpeech'], ['一文目です。二文目です。', 'MacSay']], label);
+    assert.equal(spawnedBy('osascript').length, 1, `${label}: AivisSpeech は音を鳴らそうとした`);
+    assert.deepEqual(spawnedBy('say').map((child) => child.input), ['一文目です。二文目です。'], `${label}: OS の声で全部読む`);
+  }
 });
 
 test('AivisSpeech が 1 文目を鳴らし始める前に失敗したら、OS の声で最初から全部読む（onSegment は、読み直す OS の声で全体をもう一度呼ぶ）', async (t) => {
@@ -130,7 +138,7 @@ test('AivisSpeech が 1 文目を鳴らし始める前に失敗したら、OS �
   await voice.speak('一文目です。二文目です。', { onSegment: (segment, by) => segments.push([segment, nameOf(by)]) });
   assert.deepEqual(segments, [['一文目です。', 'AivisSpeech'], ['一文目です。二文目です。', 'MacSay']]);
   assert.deepEqual(spawnedBy('say').map((child) => child.input), ['一文目です。二文目です。'], 'OS の声で全部読む');
-  assert.deepEqual(spawnedBy('afplay'), [], 'AivisSpeech では何も鳴らしていない');
+  assert.deepEqual(spawnedBy('osascript').map(passedFiles), [[]], 'AivisSpeech では WAV を渡していない（何も鳴らしていない）');
 });
 
 test('AivisSpeech が読んでいる途中で失敗したら、そこでやめ、OS の声で読み直さない', async (t) => {
@@ -140,28 +148,32 @@ test('AivisSpeech が読んでいる途中で失敗したら、そこでやめ�
   const segments = [];
   await voice.speak('一文目です。二文目です。', { onSegment: (segment, by) => segments.push([segment, nameOf(by)]) });
   assert.deepEqual(segments, [['一文目です。', 'AivisSpeech'], ['二文目です。', 'AivisSpeech']]);
-  assert.equal(spawnedBy('afplay').length, 1, '1 文目だけ鳴らす');
+  assert.equal(passedFiles(spawnedBy('osascript')[0]).length, 1, '1 文目だけ鳴らす');
   assert.deepEqual(spawnedBy('say'), [], 'OS の声で読み直さない');
 });
 
 test('AivisSpeech で読んでいる間に kill() すると、AivisSpeech を止め、OS の声には切り替えない', async (t) => {
   const engine = await startFakeEngine(t);
-  // afplay は起動できたこと（spawn）だけを知らせ、止められるまで鳴らし終えない
-  resetSpawn({ say: INSTANT.say, afplay: (child) => setImmediate(() => child.emit('spawn')) });
+  // osascript は started だけを書き、止められるまで鳴らし終えない
+  const held = [];
+  resetSpawn({ say: INSTANT.say, osascript: osascriptWith((file) => {
+    held.push(file);
+    return osascript.HOLD;
+  }) });
   const voice = await chooseVoice({ CLAUDE_PLUGIN_DATA: h.makeWorkDir(t), VOICE_REPLY_AIVIS_URL: engine.url });
   const speaking = voice.speak('一文目です。二文目です。');
-  await h.waitFor(() => spawnedBy('afplay').length === 1, 5000, 'AivisSpeech が 1 文目を鳴らし始める');
+  await h.waitFor(() => held.length === 1, 5000, 'AivisSpeech が 1 文目を鳴らし始める');
 
   voice.kill();
 
   await speaking;
-  assert.deepEqual(spawnedBy('afplay')[0].kills, ['SIGKILL']);
+  assert.deepEqual(spawnedBy('osascript')[0].kills, ['SIGKILL']);
   assert.deepEqual(spawnedBy('say'), [], 'OS の声に切り替えない');
 });
 
 test('OS の声に切り替えたあとに kill() すると、OS の声を止める', async (t) => {
   const engine = await startFakeEngine(t, { plan: { '/audio_query': { 1: fail(500) } } });
-  resetSpawn({}); // say は、止められるまで読み終えない
+  resetSpawn({ osascript: INSTANT.osascript }); // say は、止められるまで読み終えない
   const voice = await chooseVoice({ CLAUDE_PLUGIN_DATA: h.makeWorkDir(t), VOICE_REPLY_AIVIS_URL: engine.url });
   const speaking = voice.speak('一文目です。二文目です。');
   await h.waitFor(() => spawnedBy('say').length === 1, 5000, 'OS の声に切り替えて読み始める');

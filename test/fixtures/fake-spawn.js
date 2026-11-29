@@ -18,6 +18,8 @@
  *   イベント input-end      標準入力が閉じられたときに出す
  *
  * spawn した側が 'close' などを受け取れるのは spawn() から戻ったあとなので、onSpawn の中ですぐに終わらせるときは setImmediate() を使う。
+ *
+ * FakeChild は、ほかの偽物（fake-say.js の偽の osascript）でも使う。
  */
 'use strict';
 
@@ -75,4 +77,4 @@ function install() {
   return fake;
 }
 
-module.exports = { install };
+module.exports = { install, FakeChild };
