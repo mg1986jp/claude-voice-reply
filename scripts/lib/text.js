@@ -232,6 +232,16 @@ function inlineCodeRanges(text, paragraphStart, paragraphEnd) {
   return ranges;
 }
 
+/*
+ * 段落の区切り方（CommonMark で、空行がなくても段落を終わらせる行）は、次の関数で分けて決める。
+ * - classifyLine: 行頭の引用の印（>）と、その行で本当に始まる項目の印を外し、残りの種類（lineKind）を見る。
+ *   項目の印を外すかは、今の段落の文脈を渡して startsListItem で決める。外さなかった印（ふつうの段落の途中の「2. 」など）は
+ *   文の一部として残るので、その後ろが見出し・区切り線・下線・空行に見えても、行は文の行になる
+ * - startsListItem: 項目の印が、その行で項目を始めるか（CommonMark の、項目が段落を中断できるかの決まり）
+ * - codeRanges: 空行・見出し・区切り線と下線の行は、いつでも段落を終わらせる。文の行は startsNewBlock で決める
+ * - startsNewBlock: 文の行が段落を終わらせるのは、もっと深い引用が始まったときと、classifyLine が項目の印を外したときだけ
+ */
+
 /** コードブロックの外の行の種類（段落の区切り方を決める） */
 const LINE_TEXT = 'text'; // 段落の文の行
 const LINE_BLANK = 'blank'; // 空行（引用の中の、> だけの行も）: 段落を終わらせる
@@ -258,14 +268,32 @@ function listItemKind(number) {
 }
 
 /**
+ * 項目の印が、その行で項目を始めるか（CommonMark の、項目が段落を中断できるかの決まり）。
+ * - 引用の深さが今の段落と違う（段落の外、この行でもっと深い引用が始まった、> が足りずに引用が閉じる）なら、
+ *   中断する段落がないので、どの印でも始まる
+ * - 段落の途中（引用の深さが同じ）では、中身のない印と、1 以外で始まる番号付きの印は、段落を中断できない。
+ *   ただし 1 以外で始まる番号付きでも、リストの中の次の項目（1. のあとの 2. など）なら始まる
+ * @param {string} kind  listItemKind() の結果
+ * @param {boolean} empty  印のあとに中身がないか
+ * @param {number} quoteDepth  この行の、印より前の引用の深さ
+ * @param {{ quoteDepth: number, inList: boolean } | null} paragraph  今まとめている段落。段落の外では null
+ */
+function startsListItem(kind, empty, quoteDepth, paragraph) {
+  if (paragraph === null || quoteDepth !== paragraph.quoteDepth) return true;
+  if (empty) return false;
+  return kind !== ORDERED_ITEM || paragraph.inList;
+}
+
+/**
  * コードブロックの外の 1 行を、CommonMark の段落の区切り方に合わせて見分ける。
- * 行頭の引用の印（>）と項目の印（- + * 1. など）を外してから、残りが空行・見出し・区切り線か下線・文のどれかを見る。
- * 区切り線は、項目の印より先に見る（- - - や * * * は項目ではなく区切り線）。中身のない項目の印は、段落を終わらせないので外さない。
+ * 行頭の引用の印（>）と、その行で始まる項目の印（- + * 1. など。startsListItem）を外してから、
+ * 残りが空行・見出し・区切り線か下線・文のどれかを見る。区切り線は、項目の印より先に見る（- - - や * * * は項目ではなく区切り線）。
+ * @param {{ quoteDepth: number, inList: boolean } | null} paragraph  今まとめている段落。段落の外では null
  * @returns {{ kind: string, quoteDepth: number, listItem: string | null, inList: boolean }}
- *   quoteDepth は引用の深さ、listItem は項目の印の種類（なければ null）、
+ *   quoteDepth は引用の深さ、listItem はこの行で始まる項目の印の種類（なければ null）、
  *   inList はこの行から始まる段落がリストの中らしいか（項目の印があるか、字下げされている）
  */
-function classifyLine(line) {
+function classifyLine(line, paragraph) {
   let rest = line.replace(/(?:\r\n|\r|\n)$/, '');
   let quoteDepth = 0;
   let listItem = null;
@@ -277,8 +305,10 @@ function classifyLine(line) {
       continue;
     }
     const item = listItem === null && !THEMATIC_BREAK.test(rest) ? LIST_ITEM_MARKER.exec(rest) : null;
-    if (item === null || BLANK.test(rest.slice(item[0].length))) break;
-    listItem = listItemKind(item[1]);
+    if (item === null) break;
+    const kind = listItemKind(item[1]);
+    if (!startsListItem(kind, BLANK.test(rest.slice(item[0].length)), quoteDepth, paragraph)) break;
+    listItem = kind;
     rest = rest.slice(item[0].length);
   }
   return { kind: lineKind(rest), quoteDepth, listItem, inList: listItem !== null || /^[ \t]/.test(rest) };
@@ -294,14 +324,11 @@ function lineKind(rest) {
 
 /**
  * 文の行が、今の段落を終わらせて新しいかたまりを始めるか（CommonMark で、空行がなくても段落を終わらせるもの）。
- * - もっと深い引用が始まる（> のない行や浅い引用の行は、引用の段落の続き）
- * - 箇条書きか、1 で始まる番号付きの項目が始まる
- * - 1 以外で始まる番号付きの項目は、リストの中の次の項目のときだけ（ふつうの段落の途中の「2. 」は、段落の続き）
+ * - もっと深い引用が始まる（項目の始まらない、> のない行や浅い引用の行は、引用の段落の続き）
+ * - 項目が始まる（項目が段落を中断できるかは、classifyLine が startsListItem で決めてある）
  */
 function startsNewBlock(shape, paragraph) {
-  if (shape.quoteDepth > paragraph.quoteDepth) return true;
-  if (shape.listItem === BULLET_ITEM || shape.listItem === ORDERED_ITEM_1) return true;
-  return shape.listItem === ORDERED_ITEM && paragraph.inList;
+  return shape.quoteDepth > paragraph.quoteDepth || shape.listItem !== null;
 }
 
 /**
@@ -311,7 +338,7 @@ function startsNewBlock(shape, paragraph) {
  * - ATX 見出しの行（見出しは 1 行で 1 つのかたまりなので、その中のインラインコードは、その行だけで探す）
  * - 区切り線と、下線の見出しの下線（前の段落は改行をまたいだまま見出しになり、そこで終わる）
  * - 引用や項目の始まり（startsNewBlock）
- * HTML のかたまりと表（GFM）は区切らない（ふつうの段落の行として扱う）。
+ * HTML のかたまりと表（GFM）は区切らない（ふつうの段落の行として扱う）。どの関数で何を決めるかは、LINE_TEXT の上のコメントを参照。
  */
 function codeRanges(text) {
   const ranges = [];
@@ -331,7 +358,7 @@ function codeRanges(text) {
       ranges.push([start, start + line.length]);
       continue;
     }
-    const shape = classifyLine(line);
+    const shape = classifyLine(line, paragraph);
     if (shape.kind === LINE_BLANK || shape.kind === LINE_BREAK) {
       closeParagraph();
     } else if (shape.kind === LINE_HEADING) {
