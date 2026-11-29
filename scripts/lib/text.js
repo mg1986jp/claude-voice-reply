@@ -194,15 +194,18 @@ function isEscapedAt(text, index, from = 0) {
 }
 
 /**
- * 1 行の中のインラインコードの範囲（[始まり, 終わり) の並び。位置は offset を足した、文章の中での位置）。
+ * 1 つの段落（text の [paragraphStart, paragraphEnd)）の中のインラインコードの範囲（[始まり, 終わり) の並び。位置は文章の中での位置）。
  * CommonMark と同じく、次のように見分ける。
  * - バッククォートの並びは、同じ長さのバッククォートの並びで閉じる。閉じる並びがないものは、ただの文字として扱う
+ * - インラインコードは、段落の中なら改行をまたげる。段落をまたいでは組にしない（閉じ忘れたバッククォートの影響を、ほかの段落に広げないため）
  * - コードの外で、前に \ が付いた（エスケープされた）バッククォートは、ただの文字。並びが 2 つ以上なら、残りの 1 つ短い並びが始まりになる
  * - コードの中の \ はただの文字なので、閉じる並びは、前に \ があっても閉じる
- * 行をまたぐインラインコードは考えない（閉じないバッククォートが、ほかの行のタグの見分けを狂わせないため）。
  */
-function inlineCodeRanges(line, offset) {
-  const runs = [...line.matchAll(/`+/g)].map((m) => ({ start: m.index, end: m.index + m[0].length, length: m[0].length }));
+function inlineCodeRanges(text, paragraphStart, paragraphEnd) {
+  const runs = [...text.slice(paragraphStart, paragraphEnd).matchAll(/`+/g)].map((m) => {
+    const start = paragraphStart + m.index;
+    return { start, end: start + m[0].length, length: m[0].length };
+  });
   // 並びごとに、そのあとで一番近い「同じ長さの並び」と「1 つ短い並び」の番号を、後ろから 1 回なめて求めておく（探し直さないため）
   const nextSameLength = new Array(runs.length);
   const nextOneShorter = new Array(runs.length);
@@ -216,28 +219,48 @@ function inlineCodeRanges(line, offset) {
   let i = 0;
   while (i < runs.length) {
     // エスケープされた並びは、先頭の 1 つがただの文字になり、残りの 1 つ短い並びが始まりになる
-    const escaped = isEscapedAt(line, runs[i].start);
+    const escaped = isEscapedAt(text, runs[i].start, paragraphStart);
     const close = escaped ? nextOneShorter[i] : nextSameLength[i];
     if (close === undefined) {
       i += 1; // 閉じる並びがない（エスケープされた 1 つだけの並びも）: ただの文字
     } else {
-      ranges.push([offset + runs[i].start + (escaped ? 1 : 0), offset + runs[close].end]);
+      ranges.push([runs[i].start + (escaped ? 1 : 0), runs[close].end]);
       i = close + 1;
     }
   }
   return ranges;
 }
 
-/** 文章の中のコード（コードブロックとインラインコード）の範囲。[始まり, 終わり) の並びで、前から順に並ぶ */
+/** 空行（CommonMark の決まりどおり、空白とタブだけの行）。段落の切れ目になる */
+function isBlankLine(line) {
+  return /^[ \t]*(?:\r\n|\r|\n)?$/.test(line);
+}
+
+/**
+ * 文章の中のコード（コードブロックとインラインコード）の範囲。[始まり, 終わり) の並びで、前から順に並ぶ。
+ * インラインコードは、コードブロックの外の続いている行（空行かフェンスの行で区切られるまで）を 1 つの段落として探す。
+ */
 function codeRanges(text) {
   const ranges = [];
+  let paragraph = null; // 今まとめている段落の { start, end }。段落の外では null
+  const closeParagraph = () => {
+    if (paragraph === null) return;
+    // 1 つずつ足す（段落の中の範囲が多いと、push(...配列) は引数の数の上限に当たるため）
+    for (const range of inlineCodeRanges(text, paragraph.start, paragraph.end)) ranges.push(range);
+    paragraph = null;
+  };
   for (const { line, start, place } of linesWithFencePlace(text)) {
-    if (place === OUTSIDE_FENCE) {
-      ranges.push(...inlineCodeRanges(line, start));
-    } else {
+    if (place !== OUTSIDE_FENCE) {
+      closeParagraph();
       ranges.push([start, start + line.length]);
+    } else if (isBlankLine(line)) {
+      closeParagraph();
+    } else {
+      paragraph ??= { start, end: start };
+      paragraph.end = start + line.length;
     }
   }
+  closeParagraph();
   return ranges;
 }
 
