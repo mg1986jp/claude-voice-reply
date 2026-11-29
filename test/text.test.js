@@ -136,6 +136,59 @@ test('区切った行やかたまりの中のインラインコードは今ま�
   }
 });
 
+test('ふつうの段落の途中（引用の深さが同じ行）では、1 以外で始まる番号付きの印と中身のない印は項目を始めず、後ろが見出し・区切り線・下線・引用に見えても段落の続きにする（CommonMark と同じ）', () => {
+  // 前の段落に、閉じ忘れたバッククォートがある。段落の続きなら組になり、後ろのタグはコードの中に入って「前」を読む
+  const unclosed = '<speak>前</speak>\n本文 `\n';
+  // [説明, 返事, 読み上げる文章]
+  const cases = [
+    ['CodeRabbit の例（「2. 」のあとが見出しに見える）', '<speak>前</speak>\n\n本文 `\n2. # <speak>後</speak> `', '前'],
+    ['「2. 」のあとが区切り線 *** に見える', `${unclosed}2. ***\n<speak>後</speak> \``, '前'],
+    ['「2. 」のあとが下線 === に見える', `${unclosed}2. ===\n<speak>後</speak> \``, '前'],
+    ['「2. 」のあとが下線 --- に見える', `${unclosed}2. ---\n<speak>後</speak> \``, '前'],
+    ['「2. 」のあとが引用に見える', `${unclosed}2. > <speak>後</speak> \``, '前'],
+    ['「2) 」のあとが見出しに見える', `${unclosed}2) # <speak>後</speak> \``, '前'],
+    ['引用の段落の途中の「> 2. 」のあとが見出しに見える', '<speak>前</speak>\n> 本文 `\n> 2. # <speak>後</speak> `', '前'],
+    ['段落の途中の中身のない「1.」と、そのあとの「2. #」', `${unclosed}1.\n2. # <speak>後</speak> \``, '前'],
+  ];
+  for (const [label, message, expected] of cases) {
+    assert.equal(buildSpeechText(message), expected, label);
+  }
+});
+
+test('> の足りない行（引用の深さが段落より浅い行）では、引用が閉じるので、どの項目の印でも項目を始め、前の段落と組にしない（CommonMark と同じ）', () => {
+  // 前の引用の段落に、閉じ忘れたバッククォートがある。組にしてしまうと、後ろのタグがコードの中に入り「前」を読む
+  // [説明, 返事, 読み上げる文章]
+  const cases = [
+    ['> のない「2. #」', '<speak>前</speak>\n> 本文 `\n2. # <speak>後</speak> `', '後'],
+    ['> のない「2. 」', '<speak>前</speak>\n> 本文 `\n2. <speak>後</speak> `', '後'],
+    ['> のない中身のない「1.」', '<speak>前</speak>\n> 本文 `\n1.\n> <speak>後</speak> `', '後'],
+    ['> のない中身のない「*」', '<speak>前</speak>\n> 本文 `\n*\n> <speak>後</speak> `', '後'],
+    ['>> の段落のあとの、浅い「> 2. 」', '<speak>前</speak>\n>> 本文 `\n> 2. <speak>後</speak> `', '後'],
+    ['>> の段落のあとの、浅い中身のない「> 1.」', '<speak>前</speak>\n>> 本文 `\n> 1.\n>> <speak>後</speak> `', '後'],
+  ];
+  for (const [label, message, expected] of cases) {
+    assert.equal(buildSpeechText(message), expected, label);
+  }
+});
+
+test('段落の外・もっと深い引用の始まり・リストの中では、1 以外で始まる番号付きの印でも項目を始める（中身のない印だけの行のあとは、段落の外）', () => {
+  // 項目の行かその次の行に、閉じ忘れたバッククォートがある。項目が始まらずに段落が続くと組になり、後ろのタグがコードの中に入って「前」を読む
+  // [説明, 返事, 読み上げる文章]
+  const cases = [
+    ['もっと深い引用（>>）の始まりの「2. #」', '<speak>前</speak>\n> 本文\n>> 2. # 見出し `\n>> <speak>後</speak> `', '後'],
+    ['見出しのあとの「2. #」', '<speak>前</speak>\n# 見出し\n2. # 本文 `\n<speak>後</speak> `', '後'],
+    ['空行のあとの「2. #」', '<speak>前</speak>\n本文\n\n2. # 本文 `\n<speak>後</speak> `', '後'],
+    ['「1. 」の項目のあとの「2. #」', '<speak>前</speak>\n1. 本文 `\n2. # <speak>後</speak> `', '後'],
+    ['段落のない所の中身のない「1.」のあとの「2. #」', '<speak>前</speak>\n\n1.\n2. # 本文 `\n<speak>後</speak> `', '後'],
+    ['段落のない所の中身のない「1.」のあとの「2. 」と「3. 」', '<speak>前</speak>\n\n1.\n2. 本文 `\n3. <speak>後</speak> `', '後'],
+    ['段落のない所の中身のない「*」のあとの「2. #」', '<speak>前</speak>\n\n*\n2. # 本文 `\n<speak>後</speak> `', '後'],
+    ['引用の中の中身のない「> 1.」のあとの「> 2. 」と「> 3. 」', '<speak>前</speak>\n> 1.\n> 2. 本文 `\n> 3. <speak>後</speak> `', '後'],
+  ];
+  for (const [label, message, expected] of cases) {
+    assert.equal(buildSpeechText(message), expected, label);
+  }
+});
+
 test('要約が見つからないときと、要約が空のときは全文を読み、コードの外の <speak> と </speak> の文字だけを取り除く', () => {
   // [説明, 返事, 読み上げる文章]
   const cases = [
