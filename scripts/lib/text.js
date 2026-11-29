@@ -1,7 +1,8 @@
 /**
  * 読む文章を作る（OS や声に依存しない）
  *
- *   buildSpeechText(message)         返事から読む文章を作る（<speak> の要約、なければ Markdown を除いた全文）
+ *   buildSpeechText(message)         返事から読む文章を作る（コードの外にある最後の <speak> の要約。
+ *                                    なければ、コードの外のタグの文字と Markdown を除いた全文）
  *   extractLastTurnText(transcript)  transcript JSONL から直近ターンのアシスタントの文章を取り出す
  *   TextProcessor                    Markdown 除去・コードブロック置換
  */
@@ -18,6 +19,38 @@ function splitLinesKeepEnds(text) {
 
 function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** 行が、コードブロックのどこにあるか */
+const FENCE_OPEN = 'fence-open'; // コードブロックを開くフェンスの行
+const IN_FENCE = 'in-fence'; // コードブロックの中の行と、閉じるフェンスの行
+const OUTSIDE_FENCE = 'outside-fence'; // コードブロックの外の行
+
+/**
+ * 文章を行に分け、行ごとに、文章の中での位置と、コードブロックのどこにあるかを前から順に返す。
+ * CommonMark 準拠の行単位のフェンス処理。``` と ~~~ の両方に対応し、閉じないフェンスは文章の最後までをコードブロックとする。
+ * フェンスの見分け方は、ここだけに書く（TextProcessor のコードブロックの置き換えと、要約のタグを探すときのコードの範囲で使う）。
+ * @returns {Generator<{ line: string, start: number, place: string }>}  line は改行文字を含む行、start は行の先頭の位置
+ */
+function* linesWithFencePlace(text) {
+  let closingFence = null;
+  let start = 0;
+  for (const line of splitLinesKeepEnds(text)) {
+    if (closingFence !== null) {
+      if (closingFence.test(line.replace(/[\r\n]+$/, ''))) closingFence = null;
+      yield { line, start, place: IN_FENCE };
+    } else {
+      const match = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/.exec(line);
+      if (match && !(match[1][0] === '`' && match[2].includes('`'))) {
+        const char = escapeRegExp(match[1][0]);
+        closingFence = new RegExp(`^ {0,3}${char}{${match[1].length},}[ \\t]*$`);
+        yield { line, start, place: FENCE_OPEN };
+      } else {
+        yield { line, start, place: OUTSIDE_FENCE };
+      }
+    }
+    start += line.length;
+  }
 }
 
 /** Markdown 記法を除去し、読み上げに適したプレーンテキストに変換する */
@@ -43,23 +76,13 @@ class TextProcessor {
     return text.replace(/^回答日時：.*$/gm, '');
   }
 
-  /** CommonMark 準拠の行単位フェンス処理。``` と ~~~ の両方に対応。 */
+  /** コードブロックを「コードは省略します。」の 1 行に置き換える（フェンスの見分け方は linesWithFencePlace） */
   #replaceCodeBlocks(text) {
     const result = [];
-    let closingFence = null;
-    for (const line of splitLinesKeepEnds(text)) {
-      if (closingFence !== null) {
-        if (closingFence.test(line.replace(/[\r\n]+$/, ''))) {
-          closingFence = null;
-        }
-        continue;
-      }
-      const match = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/.exec(line);
-      if (match && !(match[1][0] === '`' && match[2].includes('`'))) {
-        const char = escapeRegExp(match[1][0]);
-        closingFence = new RegExp(`^ {0,3}${char}{${match[1].length},}[ \\t]*$`);
+    for (const { line, place } of linesWithFencePlace(text)) {
+      if (place === FENCE_OPEN) {
         result.push('コードは省略します。\n');
-      } else {
+      } else if (place === OUTSIDE_FENCE) {
         result.push(line);
       }
     }
@@ -158,22 +181,115 @@ function extractLastTurnText(transcriptPath) {
 
 const SPEAK_OPEN = '<speak>';
 const SPEAK_CLOSE = '</speak>';
+const SPEAK_TAG = new RegExp(`${escapeRegExp(SPEAK_OPEN)}|${escapeRegExp(SPEAK_CLOSE)}`, 'g');
 
 /**
- * 末尾の <speak>...</speak> だけを要約として採用する。
- * </speak> の後ろが空白のみの場合に限り、途中のタグは無視して全文処理に進む。
- * 末尾の要約が空なら、そのタグを除いた本文を読む。
+ * 1 行の中のインラインコードの範囲（[始まり, 終わり) の並び。位置は offset を足した、文章の中での位置）。
+ * CommonMark と同じく、バッククォートの並びは、同じ長さのバッククォートの並びで閉じる。閉じる並びがないものは、ただの文字として扱う。
+ * 行をまたぐインラインコードは考えない（閉じないバッククォートが、ほかの行のタグの見分けを狂わせないため）。
+ */
+function inlineCodeRanges(line, offset) {
+  const runs = [...line.matchAll(/`+/g)].map((m) => ({ start: m.index, end: m.index + m[0].length, length: m[0].length }));
+  // 並びごとに、そのあとで一番近い、同じ長さの並びの番号を、後ろから 1 回なめて求めておく（探し直さないため）
+  const nextSameLength = new Array(runs.length);
+  const nearest = new Map();
+  for (let i = runs.length - 1; i >= 0; i--) {
+    nextSameLength[i] = nearest.get(runs[i].length);
+    nearest.set(runs[i].length, i);
+  }
+  const ranges = [];
+  let i = 0;
+  while (i < runs.length) {
+    const close = nextSameLength[i];
+    if (close === undefined) {
+      i += 1; // 閉じる並びがない: ただの文字
+    } else {
+      ranges.push([offset + runs[i].start, offset + runs[close].end]);
+      i = close + 1;
+    }
+  }
+  return ranges;
+}
+
+/** 文章の中のコード（コードブロックとインラインコード）の範囲。[始まり, 終わり) の並びで、前から順に並ぶ */
+function codeRanges(text) {
+  const ranges = [];
+  for (const { line, start, place } of linesWithFencePlace(text)) {
+    if (place === OUTSIDE_FENCE) {
+      ranges.push(...inlineCodeRanges(line, start));
+    } else {
+      ranges.push([start, start + line.length]);
+    }
+  }
+  return ranges;
+}
+
+/**
+ * コードの外にある <speak> と </speak> を、前から順に返す。
+ * コードの中のタグは、タグそのものの話（プラグインの説明など）の一部なので数えない。
+ * @returns {{ index: number, tag: string }[]}  index はタグの先頭の位置、tag は SPEAK_OPEN か SPEAK_CLOSE
+ */
+function findSpeakTagsOutsideCode(text) {
+  const ranges = codeRanges(text);
+  const tags = [];
+  let r = 0; // タグもコードの範囲も前から順に並ぶので、範囲は 1 回なめるだけでよい
+  for (const match of text.matchAll(SPEAK_TAG)) {
+    while (r < ranges.length && ranges[r][1] <= match.index) r += 1;
+    const inCode = r < ranges.length && ranges[r][0] <= match.index;
+    if (!inCode) tags.push({ index: match.index, tag: match[0] });
+  }
+  return tags;
+}
+
+/**
+ * 要約の範囲。コードの外にある最後の <speak> から、そのあとの最初の </speak> まで（</speak> がなければ文章の最後まで）。
+ * ふつうの形、</speak> の後ろに文章がはみ出した形、閉じ忘れた形（途中で切れた形）を、この 1 つの決まりで扱う。
+ * </speak> の後ろの文章は範囲に入れない。
+ * @param {{ index: number, tag: string }[]} tags  findSpeakTagsOutsideCode() の結果
+ * @returns {{ openAt: number, start: number, end: number } | null}  openAt は <speak> の位置、[start, end) が要約の中身。<speak> がなければ null
+ */
+function findSummaryRange(tags, textLength) {
+  const openIndex = tags.findLastIndex(({ tag }) => tag === SPEAK_OPEN);
+  if (openIndex === -1) return null;
+  const openAt = tags[openIndex].index;
+  // 最後の <speak> のあとにあるタグは、どれも </speak>。その最初のもので閉じる
+  const close = tags[openIndex + 1];
+  return { openAt, start: openAt + SPEAK_OPEN.length, end: close ? close.index : textLength };
+}
+
+/** 文章から、tags のタグの文字を取り除く（tags は前から順に並んでいること） */
+function removeTags(text, tags) {
+  let result = '';
+  let from = 0;
+  for (const { index, tag } of tags) {
+    result += text.slice(from, index);
+    from = index + tag.length;
+  }
+  return result + text.slice(from);
+}
+
+/** 全文として読む文章。コードの外のタグの文字を取り除いてから、Markdown を除く（コードの中のタグは、タグの話の一部なので残す） */
+function fullTextWithoutTags(text, tags) {
+  return new TextProcessor().process(removeTags(text, tags));
+}
+
+/**
+ * 返事から読む文章を作る。
+ * - 要約（findSummaryRange）があれば、その中身を trim して、そのまま読む（Markdown の除去はしない）
+ * - 要約が空（空白だけ）なら、その <speak> より前の本文を全文として読む
+ * - <speak> がなければ、返事の全文を読む
+ * 全文として読むときは、コードの外の <speak> と </speak> の文字を取り除く。
  */
 function buildSpeechText(message) {
-  const end = message.lastIndexOf(SPEAK_CLOSE);
-  const start = end >= SPEAK_OPEN.length ? message.lastIndexOf(SPEAK_OPEN, end - SPEAK_OPEN.length) : -1;
-  let cleanText = '';
-  if (start !== -1 && message.slice(end + SPEAK_CLOSE.length).trim() === '') {
-    cleanText = message.slice(start + SPEAK_OPEN.length, end).trim();
-    if (!cleanText) message = message.slice(0, start);
-  }
-  if (!cleanText) cleanText = new TextProcessor().process(message);
-  return cleanText;
+  const tags = findSpeakTagsOutsideCode(message);
+  const summary = findSummaryRange(tags, message.length);
+  if (summary === null) return fullTextWithoutTags(message, tags);
+  const summaryText = message.slice(summary.start, summary.end).trim();
+  if (summaryText) return summaryText;
+  return fullTextWithoutTags(
+    message.slice(0, summary.openAt),
+    tags.filter(({ index }) => index < summary.openAt),
+  );
 }
 
 module.exports = { TextProcessor, buildSpeechText, extractLastTurnText };
