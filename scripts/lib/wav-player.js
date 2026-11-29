@@ -14,7 +14,13 @@
  *          文ごとに PowerShell を起動すると、起動にかかる時間（0.2〜1 秒）が文と文の間に挟まるため。
  *          音は PowerShell のプロセスの中で鳴るので、プロセスを止めれば音も止まる。
  *          WAV を読み込めて、WAV の形をしていることを確かめてから、鳴らし始める（started）
- * Mac:     WAV ごとに afplay を起動する（起動が速いので、文と文の間はほとんど空かない）。afplay が起動できたら、鳴らし始めたとみなす（started）
+ * Mac:     osascript（JavaScript for Automation）を 1 つ起動したままにし、標準入力で受け取った WAV を
+ *          AVFoundation の AVAudioPlayer で順に鳴らす。WAV ごとに再生のプロセスを起動すると、1 回ごとに約 1 秒、
+ *          音を鳴らす準備と片付けの時間が文と文の間に挟まるため（起動したままなら、1 回ごとに増えるのは約 0.1 秒）。
+ *          音は osascript のプロセスの中で鳴るので、プロセスを止めれば音も止まる。
+ *          WAV を読み込めてから、鳴らし始める（started）。読み込めない（ない、音声のファイルでない）ときは、何も鳴らさない
+ *
+ * どちらも、作った時点で再生のプロセスを起動しておく（最初の WAV ができるまでの間に、起動の時間を済ませるため）。
  */
 'use strict';
 
@@ -129,22 +135,162 @@ class PowerShellPlayer {
   }
 }
 
-/** Mac: WAV ごとに afplay で鳴らす */
-class AfplayPlayer {
-  #proc = null;
+/**
+ * Mac の osascript が、起動してから ready と書くまでを待つ上限。
+ * ready は、音を鳴らす仕組みを温め終えてから書く（Intel の Mac、Core i9-9980HK で測ると 0.5〜0.6 秒）。
+ * 上限を過ぎたら osascript を止めて、鳴らせなかったことにする（鳴らし始めていなければ、AivisSpeech は OS の声で読み直す）
+ */
+const READY_TIMEOUT_MS = 5000;
+
+/**
+ * osascript -l JavaScript -e に渡す再生のスクリプト（JavaScript for Automation）
+ *
+ * - 起動したら、音を鳴らす仕組みを温めてから（無音を音量 0 で鳴らす）、標準出力に ready と書く
+ *   （温めないと、1 つ目だけ鳴り始めるまでに約 0.3 秒かかる）
+ * - WAV のパスを標準入力から 1 行ずつ、UTF-8 で読む（読んだバイトは改行までそろってから文字にし、日本語の途中で区切られて届いても化けさせない）
+ * - AVAudioPlayer で読み込めたら、標準出力に started と書いて鳴らし、鳴らし終えたら played と書く
+ * - 読み込めない（ない、音声のファイルでない）、鳴らせないときは、何も鳴らさずに failed <理由> と書き、次の行を待つ
+ * - 標準入力が閉じられたら終わる
+ *
+ * JavaScript for Automation の注意:
+ *   - 標準出力には NSFileHandle で書く（console.log は標準エラーに出る）
+ *   - NSError の受け取り口は $() にする（Ref() を渡すと osascript が落ちる）
+ *   - NSData の length は、数ではなく文字列で返る
+ * String.raw で書くので、スクリプトの中では、バッククォートと「$」に続く「{」を使わない（文字列は + でつなぐ）
+ */
+const MAC_PLAY_SCRIPT = String.raw`
+ObjC.import('Foundation');
+ObjC.import('AVFoundation');
+
+const POLL_SECONDS = 0.005;
+const WARM_UP_SAMPLES = 441;
+
+const stdout = $.NSFileHandle.fileHandleWithStandardOutput;
+function writeLine(line) {
+  stdout.writeData($(line + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
+}
+
+function statusText(code) {
+  const chars = [24, 16, 8, 0].map((shift) => (code >>> shift) & 0xff);
+  return chars.every((c) => c >= 0x20 && c < 0x7f) ? "'" + String.fromCharCode(...chars) + "'" : String(code);
+}
+
+function silentWav(samples) {
+  const bytes = [];
+  const u16 = (n) => bytes.push(n & 0xff, (n >>> 8) & 0xff);
+  const u32 = (n) => bytes.push(n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff);
+  const ascii = (text) => [...text].forEach((c) => bytes.push(c.charCodeAt(0)));
+  ascii('RIFF'); u32(36 + samples * 2); ascii('WAVE');
+  ascii('fmt '); u32(16); u16(1); u16(1); u32(22050); u32(44100); u16(2); u16(16);
+  ascii('data'); u32(samples * 2);
+  for (let i = 0; i < samples * 2; i++) bytes.push(0);
+  const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let base64 = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    base64 += table[(n >>> 18) & 63] + table[(n >>> 12) & 63];
+    base64 += i + 1 < bytes.length ? table[(n >>> 6) & 63] : '=';
+    base64 += i + 2 < bytes.length ? table[n & 63] : '=';
+  }
+  return $.NSData.alloc.initWithBase64EncodedStringOptions($(base64), 0);
+}
+
+function waitUntilDone(player) {
+  while (player.playing) delay(POLL_SECONDS);
+}
+
+function warmUp() {
+  const player = $.AVAudioPlayer.alloc.initWithDataError(silentWav(WARM_UP_SAMPLES), $());
+  if (player.isNil()) return;
+  player.volume = 0;
+  if (player.play) waitUntilDone(player);
+}
+
+function playFile(file) {
+  const error = $();
+  const player = $.AVAudioPlayer.alloc.initWithContentsOfURLError($.NSURL.fileURLWithPath(file), error);
+  if (player.isNil()) {
+    writeLine(error.isNil() ? 'failed unknown error' : 'failed ' + error.domain.js + ' ' + statusText(error.code));
+    return;
+  }
+  if (!player.prepareToPlay || !player.play) {
+    writeLine('failed play() returned false');
+    return;
+  }
+  writeLine('started');
+  waitUntilDone(player);
+  writeLine('played');
+}
+
+function run() {
+  warmUp();
+  writeLine('ready');
+  const stdin = $.NSFileHandle.fileHandleWithStandardInput;
+  let pending = $.NSMutableData.data;
+  for (;;) {
+    const chunk = stdin.availableData;
+    if (Number(chunk.length) === 0) break;
+    pending.appendData(chunk);
+    const text = $.NSString.alloc.initWithDataEncoding(pending, $.NSUTF8StringEncoding);
+    if (text.isNil()) continue;
+    const lines = text.js.split('\n');
+    const rest = lines.pop();
+    pending = $.NSMutableData.dataWithData($(rest).dataUsingEncoding($.NSUTF8StringEncoding));
+    for (const line of lines) {
+      const file = line.replace(/\r$/, '');
+      if (file !== '') playFile(file);
+    }
+  }
+}
+`;
+
+/** Mac: 起動したままの osascript 1 つで、順に鳴らす */
+class OsascriptPlayer {
+  #proc;
+  #exited = false;
   #stopped = false;
+  /** ready を待つタイマー。ready が来たら、または osascript が終わったら null */
+  #readyTimer = null;
+  /** 鳴らしている WAV: { resolve（play() の resolve）, started（started が届いたか） }。鳴らしていなければ null */
+  #playing = null;
+
+  /** 作った時点で osascript を起動しておく（最初の WAV ができるまでの間に、起動と温めの時間を済ませるため） */
+  constructor() {
+    this.#proc = spawn('osascript', ['-l', 'JavaScript', '-e', MAC_PLAY_SCRIPT], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    // ready が来ないまま固まった osascript は止める。止まると close が来て、鳴らしている WAV は鳴らせなかったことになる
+    this.#readyTimer = setTimeout(() => this.#proc.kill('SIGKILL'), READY_TIMEOUT_MS);
+    this.#readyTimer.unref();
+    let pending = '';
+    this.#proc.stdout.setEncoding('utf8');
+    this.#proc.stdout.on('data', (chunk) => {
+      const lines = (pending + chunk).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        const message = line.trim();
+        if (message === 'ready') this.#clearReadyTimer();
+        if (message === 'started') this.#markStarted();
+        if (message === 'played') this.#settle(true);
+        if (message.startsWith('failed')) this.#settle(false);
+      }
+    });
+    const onExit = () => {
+      this.#exited = true;
+      this.#clearReadyTimer();
+      this.#settle(false);
+    };
+    this.#proc.on('error', onExit);
+    this.#proc.on('close', onExit);
+    this.#proc.stdin.on('error', () => {}); // osascript が先に終了した場合の EPIPE を無視する
+  }
 
   play(file) {
-    if (this.#stopped) return Promise.resolve(NOT_PLAYED);
+    if (this.#stopped || this.#exited) return Promise.resolve(NOT_PLAYED);
     return new Promise((resolve) => {
-      let started = false;
-      this.#proc = spawn('afplay', [file], { stdio: 'ignore' });
-      // afplay が起動できたら、鳴らし始めたとみなす（起動できないときは spawn は来ず、error だけが来る）
-      this.#proc.on('spawn', () => {
-        started = true;
-      });
-      this.#proc.on('error', () => resolve({ played: false, started }));
-      this.#proc.on('close', (code) => resolve({ played: code === 0, started }));
+      this.#playing = { resolve, started: false };
+      // ready を待たずに書いてよい（osascript は温め終えてから読む）
+      this.#proc.stdin.write(`${file}\n`, 'utf8');
     });
   }
 
@@ -154,7 +300,28 @@ class AfplayPlayer {
   }
 
   close() {
-    // WAV ごとに起動して、鳴らし終えると終わるので、終わらせるものはない
+    this.#proc.stdin.end();
+  }
+
+  /**
+   * ready を待つのをやめる。タイマーがないときは clearTimeout() を呼ばない
+   * （Node のモックの時計は、古い版では clearTimeout(null) で TypeError を投げるため。lib/speech-limit.js の SpeechLimitTimer と同じ）
+   */
+  #clearReadyTimer() {
+    if (this.#readyTimer !== null) clearTimeout(this.#readyTimer);
+    this.#readyTimer = null;
+  }
+
+  /** osascript が鳴らし始めた。鳴らしている WAV がないときに届いたら、何もしない */
+  #markStarted() {
+    if (this.#playing) this.#playing.started = true;
+  }
+
+  /** 鳴らしている WAV の play() を終わらせる。鳴らしている WAV がなければ、何もしない */
+  #settle(played) {
+    const playing = this.#playing;
+    this.#playing = null;
+    if (playing) playing.resolve({ played, started: playing.started });
   }
 }
 
@@ -164,7 +331,7 @@ function createWavPlayer(platform = process.platform) {
     case 'win32':
       return new PowerShellPlayer();
     case 'darwin':
-      return new AfplayPlayer();
+      return new OsascriptPlayer();
     default:
       return null;
   }

@@ -5,6 +5,9 @@
  *   VOICE_REPLY_AIVIS_STYLE  スタイル ID（整数、初期値: 888753760 = まお／ノーマル）。
  *                            エンジンに入っていなければ、入っている声の最初のスタイルを使う
  *   VOICE_REPLY_AIVIS_SPEED  話す速さ（speedScale。0.5〜2.0、初期値 1.4）
+ *   VOICE_REPLY_PAUSE        文と文の間（秒。0〜1.5、初期値 0.4）。各文の音声の後ろに入れる無音の長さ（postPhonemeLength）。
+ *                            速さ 1.0 のときの長さで、速くすると同じ割合で短くなる（エンジンが speedScale で割って入れるため。
+ *                            初期の速さ 1.4 なら約 0.29 秒）。今は AivisSpeech の声にだけ効く
  *   VOICE_REPLY_AIVIS_URL    エンジンの URL（初期値: http://127.0.0.1:10101）
  *
  * 読み方:
@@ -18,7 +21,8 @@
  *   STOPPED              kill() で止められた
  *   FAILED_BEFORE_START  1 文目の音を鳴らし始める前に失敗した（まだ何も聞こえていない）。voices/index.js が OS の声で読み直す。
  *                        「鳴らし始めた」は、音を出す処理が実際に始まったこと（lib/wav-player.js の started）。
- *                        エンジンの失敗のほか、afplay を起動できない、Windows で WAV を読み込めない・WAV の形でない、も含む
+ *                        エンジンの失敗のほか、音を鳴らすプロセスを起動できない・応答しない、WAV を読み込めない、
+ *                        Windows で WAV の形でない、も含む
  *   FAILED               音を鳴らし始めたあとに失敗した（1 文目を鳴らしている途中、2 文目から）。そこでやめる
  *                        （次の文を作るのに失敗したときは、鳴っていた文を最後まで鳴らしてからやめる）
  */
@@ -40,6 +44,23 @@ const SPEED_MIN = 0.5;
 const SPEED_MAX = 2.0;
 
 /**
+ * 文と文の間（postPhonemeLength、秒）。各文の音声の後ろに、この長さの無音が入る。
+ * エンジンは、この長さを speedScale で割って入れる（AivisSpeech Engine 1.2.0 の
+ * voicevox_engine/tts_pipeline/style_bert_vits2_tts_engine.py で、無音のサンプル数を
+ * 「サンプリング周波数 × postPhonemeLength ÷ speedScale」としている）。
+ * つまり速さ 1.0 のときの長さで、速くすると同じ割合で短くなる（初期の速さ 1.4 なら 0.4 ÷ 1.4 ≒ 0.29 秒）。
+ * 聞こえる間は、これに声の前後の無音と、鳴らす処理の分（約 0.1 秒）が加わる（初期の値で、見積もりは約 0.7 秒）
+ */
+const DEFAULT_PAUSE = 0.4;
+/**
+ * 文と文の間の範囲。AivisSpeech Engine 1.2.0 の API の説明（AudioQuery の postPhonemeLength）には範囲が書かれていないので、
+ * AivisSpeech（エディタ）1.0.0 の「終了無音（秒）」の範囲（src/store/utility.ts の SLIDER_PARAMETERS.POST_PHONEME_LENGTH）に合わせる。
+ * 負の値は、エンジンが音声を作れない（無音の長さが負になる）
+ */
+const PAUSE_MIN = 0;
+const PAUSE_MAX = 1.5;
+
+/**
  * エンジンが動いているかを確かめる問い合わせ（/version）を待つ上限。
  * 動いているエンジンは数ミリ秒で応答し、動いていなければ（ポートが閉じていれば）すぐに失敗する。
  * 応答が遅いのは、エンジンが起動の途中のときなど。待たずに OS の声で読む。
@@ -49,6 +70,9 @@ const PROBE_TIMEOUT_MS = 1500;
 /**
  * speedScale と、1 秒に読む文字数の対応（まお／ノーマルで、本物の返事の要約 402 文字を測った値）。
  * speedScale と速さは比例しない（無音など、速さによらない部分があるため）。
+ * 文と文の間が 0.1 秒（エンジンの初期値）のときに測った。間を長くすると 1 文あたり（間 − 0.1）÷ speedScale 秒長くなる
+ * （初期の 0.4 で、速さ 1.4 なら約 0.21 秒、一番遅い 0.5 なら 0.6 秒。間 1.5・速さ 0.5 でも 2.8 秒）。
+ * 時間の上限は 1 文ごとに「見積もり × 2.5 ＋ 30 秒」で、見積もりより 30 秒以上長いので、この値のまま見積もる
  */
 const MEASURED_SPEEDS = [
   [0.8, 5.0],
@@ -83,6 +107,12 @@ function parseStyleId(value) {
 function parseSpeed(value) {
   const speed = Number.parseFloat(value);
   return Number.isFinite(speed) && speed >= SPEED_MIN && speed <= SPEED_MAX ? speed : DEFAULT_SPEED;
+}
+
+/** 文と文の間（秒）。PAUSE_MIN〜PAUSE_MAX の数でなければ初期値を使う（設定がないときは NaN になり、初期値を使う） */
+function parsePause(value) {
+  const pause = Number.parseFloat(value);
+  return Number.isFinite(pause) && pause >= PAUSE_MIN && pause <= PAUSE_MAX ? pause : DEFAULT_PAUSE;
 }
 
 /** エンジンの URL（末尾の / を除く）。http か https の URL でなければ初期値を使う（設定がないときは URL として読めず、初期値を使う） */
@@ -140,15 +170,17 @@ class AivisSpeech {
   #baseUrl;
   #styleId;
   #speed;
+  #pause;
   #audioDir;
   #abort = null;
   #player = null;
   #killed = false;
 
-  constructor({ baseUrl, styleId, speed, audioDir }) {
+  constructor({ baseUrl, styleId, speed, pause, audioDir }) {
     this.#baseUrl = baseUrl;
     this.#styleId = styleId;
     this.#speed = speed;
+    this.#pause = pause;
     this.#audioDir = audioDir;
   }
 
@@ -246,6 +278,7 @@ class AivisSpeech {
       const queryUrl = `${this.#baseUrl}/audio_query?speaker=${styleId}&text=${encodeURIComponent(sentence)}`;
       const query = await (await request(queryUrl, { method: 'POST', signal })).json();
       query.speedScale = this.#speed;
+      query.postPhonemeLength = this.#pause;
       const synthesis = await request(`${this.#baseUrl}/synthesis?speaker=${styleId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -289,6 +322,7 @@ function create(env) {
     baseUrl: parseUrl(env.VOICE_REPLY_AIVIS_URL),
     styleId: parseStyleId(env.VOICE_REPLY_AIVIS_STYLE),
     speed: parseSpeed(env.VOICE_REPLY_AIVIS_SPEED),
+    pause: parsePause(env.VOICE_REPLY_PAUSE),
     audioDir: dataDir ? getAudioDir(dataDir) : path.join(os.tmpdir(), 'voice-reply-audio'),
   });
 }
