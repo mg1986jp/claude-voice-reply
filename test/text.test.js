@@ -89,6 +89,53 @@ test('インラインコードは、段落（空行かフェンスの行で区�
   }
 });
 
+test('見出し・区切り線・下線の見出し・引用・項目の始まりの行は、空行がなくても段落を終わらせ、前の段落の閉じ忘れたバッククォートと組にしない（CommonMark と同じ）', () => {
+  // 前の段落に、閉じ忘れたバッククォートがある。組にしてしまうと、後ろの要約がコードの中に入り「前」を読む
+  const unclosed = '<speak>前</speak>\n本文 `\n';
+  // [説明, 返事, 読み上げる文章]
+  const cases = [
+    ['ATX 見出し（CodeRabbit の例）', `${unclosed}# <speak>後</speak> \``, '後'],
+    ['区切り線 ***', `${unclosed}***\n<speak>後</speak> \``, '後'],
+    ['区切り線 - - -（箇条書きではなく区切り線）', `${unclosed}- - -\n<speak>後</speak> \``, '後'],
+    ['下線の見出しの下線 ===', `${unclosed}===\n<speak>後</speak> \``, '後'],
+    ['下線の見出しの下線 ---', `${unclosed}---\n<speak>後</speak> \``, '後'],
+    ['引用の始まり', `${unclosed}> <speak>後</speak> \``, '後'],
+    ['引用の中の > だけの行', '<speak>前</speak>\n> 本文 `\n>\n> <speak>後</speak> `', '後'],
+    ['もっと深い引用（>>）の始まり', '<speak>前</speak>\n> 本文 `\n>> <speak>後</speak> `', '後'],
+    ['箇条書きの項目の始まり', `${unclosed}- <speak>後</speak> \``, '後'],
+    ['入れ子の箇条書きの項目の始まり', '<speak>前</speak>\n- 本文 `\n  - <speak>後</speak> `', '後'],
+    ['1 で始まる番号付きの項目の始まり', `${unclosed}1. <speak>後</speak> \``, '後'],
+    ['リストの中の 2 以降の項目', '<speak>前</speak>\n1. 本文 `\n2. <speak>後</speak> `', '後'],
+    ['入れ子の箇条書きのあとの、外のリストの 2 以降の項目', '<speak>前</speak>\n1. a\n   - 本文 `\n2. <speak>後</speak> `', '後'],
+    ['空行のあとの字下げされた続きの段落のあとの、2 以降の項目', '<speak>前</speak>\n1. a\n\n   本文 `\n2. <speak>後</speak> `', '後'],
+  ];
+  for (const [label, message, expected] of cases) {
+    assert.equal(buildSpeechText(message), expected, label);
+  }
+});
+
+test('区切った行やかたまりの中のインラインコードは今までどおり見分け、段落を終わらせない行では区切らない（CommonMark と同じ）', () => {
+  const summary = '<speak>要約です。</speak>\n\n';
+  // [説明, 返事, 読み上げる文章]
+  //   どれも、インラインコードの中に <speak>x</speak> がある。コードとして見分けられないと「x」を読む
+  const cases = [
+    ['ATX 見出しの 1 行の中のインラインコード', '<speak>要約です。</speak>\n# 見出し `<speak>x</speak>`', '要約です。'],
+    ['区切り線のあとの段落の中のインラインコード', '<speak>要約です。</speak>\n***\n`<speak>x</speak>`', '要約です。'],
+    ['下線の見出しでは、前の段落の中で改行をまたいだインラインコードがそのまま組になる', `${summary}見出し \`<speak>x\n</speak>\`\n===`, '要約です。'],
+    ['引用の中で改行をまたぐインラインコード', `${summary}> 例 \`<speak>x\n> </speak>\``, '要約です。'],
+    ['引用の中で > のない次の行は、引用の段落の続き（区切らない）', `${summary}> 例 \`<speak>x\n</speak>\``, '要約です。'],
+    ['箇条書きの項目の中で、続きの行へ改行をまたぐインラインコード', `${summary}- 例 \`<speak>x\n  </speak>\``, '要約です。'],
+    ['1 で始まる番号付きの項目の中のインラインコード', `${summary}1. 例 \`<speak>x</speak>\``, '要約です。'],
+    ['リストの中の 2 以降の項目の中のインラインコード', `${summary}1. a\n2. 例 \`<speak>x</speak>\``, '要約です。'],
+    ['ふつうの段落の途中の「2. 」で始まる行は、段落の続き（区切らない）', `${summary}本文 \`<speak>x\n2. </speak>\``, '要約です。'],
+    ['# のあとに空白がない行は見出しではなく、段落の続き', `${summary}本文 \`<speak>x\n#b </speak>\``, '要約です。'],
+    ['中身のない * の行は、段落の続き', `${summary}本文 \`<speak>x\n*\n</speak>\``, '要約です。'],
+  ];
+  for (const [label, message, expected] of cases) {
+    assert.equal(buildSpeechText(message), expected, label);
+  }
+});
+
 test('要約が見つからないときと、要約が空のときは全文を読み、コードの外の <speak> と </speak> の文字だけを取り除く', () => {
   // [説明, 返事, 読み上げる文章]
   const cases = [
