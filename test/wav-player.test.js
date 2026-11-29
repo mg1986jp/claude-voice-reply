@@ -6,12 +6,14 @@
  * Mac の osascript は、偽の osascript（test/fixtures/fake-osascript.js）に受け答えさせる。
  * Windows の鳴らし方も Mac の鳴らし方も、どちらの OS でも確かめられる。
  * 共通の作り（PersistentPlayer）は、Windows と Mac の両方で同じように動くことを、同じテストで確かめる。
+ * Mac の再生のスクリプトの playFile は、node:vm で読み込み、偽の JavaScript for Automation の上で動かして、書く行を確かめる。
  */
 'use strict';
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const vm = require('node:vm');
 const h = require('./helpers');
 const fake = require('./fixtures/fake-spawn').install();
 const osascript = require('./fixtures/fake-osascript');
@@ -62,6 +64,36 @@ async function createOn(platform) {
   const player = createWavPlayer(platform);
   await flush();
   return { player, child: fake.spawned[0] };
+}
+
+/** JavaScript for Automation の nil（isNil() が true） */
+const NIL = { isNil: () => true };
+/**
+ * 読み込めた AVAudioPlayer。results の prepareToPlay と play は、呼んだ結果
+ * （JavaScript for Automation では、引数のないメソッドは、プロパティを読むと呼ばれる）。playing が false なので、鳴り終わっている
+ */
+const loadedPlayer = (results) => ({ isNil: () => false, playing: false, ...results });
+/** 読み込めなかった理由が分かるときの NSError（ドメインと、4 文字 'wht?' を 1 つの数にしたコード） */
+const WHT_ERROR = { isNil: () => false, domain: { js: 'NSOSStatusErrorDomain' }, code: Buffer.from('wht?', 'latin1').readUInt32BE(0) };
+
+/**
+ * Mac の再生のスクリプトを node:vm で読み込み、偽の JavaScript for Automation（ObjC.import、$、delay）の上で playFile('test.wav') を呼んで、書いた行を返す。
+ *   loading.error   $() が返す NSError の受け取り口（読み込めなかった理由）
+ *   loading.player  AVAudioPlayer の initWithContentsOfURLError が返すもの
+ * writeLine は、書いた行を記録するものに差し替える。run() は呼ばない（呼ぶと標準入力を待つ）
+ */
+function runPlayFile(script, { error, player }) {
+  const $ = Object.assign(() => error, {
+    NSFileHandle: { fileHandleWithStandardOutput: {} },
+    NSURL: { fileURLWithPath: (file) => ({ file }) },
+    AVAudioPlayer: { alloc: { initWithContentsOfURLError: () => player } },
+  });
+  const context = { ObjC: { import: () => {} }, $, delay: () => {} };
+  vm.runInNewContext(script, context);
+  const lines = [];
+  context.writeLine = (line) => lines.push(line);
+  context.playFile('test.wav');
+  return lines;
 }
 
 test('OS ごとの鳴らし方を返す。Windows は PowerShell を、Mac は osascript を、作った時点で起動する。ほかの OS では null', async () => {
@@ -227,6 +259,26 @@ test('Mac: osascript を -l JavaScript -e で起動し、温めてから ready�
   const positions = positionsInOrder(script, steps.slice(0, 3)).concat(positionsInOrder(script.slice(script.indexOf('function playFile')), steps.slice(3)));
   assert.ok(positions.every((position) => position >= 0), '手順がこの順に並んでいる');
   player.close();
+});
+
+test('Mac: 再生のスクリプトの playFile を動かすと、鳴らし始める前の失敗（読み込めない、prepareToPlay か play が false）では started を書かずに failed <理由> だけを書き、鳴らせたら started、鳴り終わったら played と書く', async () => {
+  const { player, child } = await createOn('darwin');
+  const script = child.args[child.args.indexOf('-e') + 1];
+  player.close();
+
+  // [説明, 読み込みの結果, 書く行, 鳴らし始めるか]
+  const cases = [
+    ['読み込めない（理由が分からない）', { error: NIL, player: NIL }, ['failed unknown error'], false],
+    ['読み込めない（理由が分かる）', { error: WHT_ERROR, player: NIL }, ["failed NSOSStatusErrorDomain 'wht?'"], false],
+    ['読み込めたが、prepareToPlay が false', { error: NIL, player: loadedPlayer({ prepareToPlay: false, play: true }) }, ['failed play() returned false'], false],
+    ['prepareToPlay は true だが、play が false', { error: NIL, player: loadedPlayer({ prepareToPlay: true, play: false }) }, ['failed play() returned false'], false],
+    ['鳴らせて、鳴り終わる', { error: NIL, player: loadedPlayer({ prepareToPlay: true, play: true }) }, ['started', 'played'], true],
+  ];
+  for (const [label, loading, expected, starts] of cases) {
+    const lines = runPlayFile(script, loading);
+    assert.deepEqual(lines, expected, label);
+    assert.equal(lines.includes('started'), starts, `${label}: started を書くのは、鳴らし始めたときだけ（鳴らし始める前の失敗では、OS の声に切り替わるように書かない）`);
+  }
 });
 
 test('Mac: 偽の osascript が応えるとおりに結果を返す。failed が started より前なら started は false で、osascript はそのまま次の WAV を鳴らす', async () => {
