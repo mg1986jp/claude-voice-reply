@@ -4,7 +4,8 @@
  *
  * エンジンは、テストの中で動く偽物（test/fixtures/fake-engine.js）を使う。本物のエンジンにはつながない。
  * 音は、child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えて鳴らさない。
- * 鳴らし方は Mac（afplay）にそろえる（どの OS でも同じ確かめ方にするため。Windows の鳴らし方は wav-player.test.js で確かめる）。
+ * 鳴らし方は Mac（偽の osascript、test/fixtures/fake-osascript.js）にそろえる
+ * （どの OS でも同じ確かめ方にするため。Windows の鳴らし方は wav-player.test.js で確かめる）。
  */
 'use strict';
 
@@ -19,6 +20,7 @@ const { startFakeEngine, closedUrl, fail, hold } = require('./fixtures/fake-engi
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 Object.defineProperty(process, 'platform', { ...realPlatform, value: 'darwin' });
 const fake = require('./fixtures/fake-spawn').install();
+const osascript = require('./fixtures/fake-osascript');
 // spawn を差し替えたあとに読み込む（scripts/lib/wav-player.js は読み込んだ時点で spawn を受け取る）
 const aivisspeech = require('../scripts/voices/aivisspeech');
 
@@ -33,37 +35,35 @@ function listDir(dir) {
   }
 }
 
-/** 偽の afplay に渡された WAV: { file, text（WAV の中身）, filesAtPlay（鳴らし始めたときに、同じフォルダにあったファイル） } */
-function recordPlay(child) {
-  const file = child.args[0];
+/** 偽の osascript に渡された WAV: { file, text（WAV の中身）, filesAtPlay（鳴らし始めたときに、同じフォルダにあったファイル） } */
+function recordPlay(file) {
   return { file, text: fs.readFileSync(file, 'utf8'), filesAtPlay: fs.readdirSync(path.dirname(file)) };
 }
 
-/** 偽の afplay の動き: 渡された WAV を記録し、起動できたこと（spawn）を知らせてから、すぐに鳴らし終えたことにする */
-const playInstantly = (played) => (child) => {
-  played.push(recordPlay(child));
-  setImmediate(() => {
-    child.emit('spawn');
-    child.finish(0);
-  });
+/** 声が osascript を起動するたびに、偽の osascript に受け答えさせる。WAV への応え方は onFile(file, child) が返す */
+const useOsascript = (onFile) => {
+  fake.onSpawn = (child) => osascript.runOsascript(child, { onFile });
 };
 
-/** 偽の afplay の動き: 起動できたこと（spawn）を知らせ（知らせたら spawnEmitted を true にする）、テストが finish() するまで鳴らし続ける */
-const holdPlaying = (held) => (child) => {
-  held.push(child);
-  setImmediate(() => {
-    child.emit('spawn');
-    child.spawnEmitted = true;
-  });
+/** WAV への応え方: 渡された WAV を記録し、すぐに最後まで鳴らす */
+const playInstantly = (played) => (file) => {
+  played.push(recordPlay(file));
+  return osascript.PLAY;
 };
 
-/** 偽のエンジンと、それにつなぐ声を用意する。偽の afplay は、すぐに鳴らし終える */
+/** WAV への応え方: started だけを書いて鳴らし続ける。held に { file, child } を入れる（テストが osascript.finishPlaying(child) で鳴らし終える） */
+const holdPlaying = (held) => (file, child) => {
+  held.push({ file, child });
+  return osascript.HOLD;
+};
+
+/** 偽のエンジンと、それにつなぐ声を用意する。偽の osascript は、渡された WAV をすぐに鳴らし終える */
 async function setup(t, { env = {}, speakers, plan } = {}) {
   const dataDir = h.makeWorkDir(t);
   const engine = await startFakeEngine(t, { speakers, plan });
   const played = [];
   fake.spawned.length = 0;
-  fake.onSpawn = playInstantly(played);
+  useOsascript(playInstantly(played));
   const voice = aivisspeech.create({ CLAUDE_PLUGIN_DATA: dataDir, VOICE_REPLY_AIVIS_URL: engine.url, ...env });
   return { dataDir, audioDir: path.join(dataDir, 'audio'), engine, voice, played };
 }
@@ -93,21 +93,24 @@ test('最後まで読む: 文ごとに audio_query → synthesis で WAV を作�
     ],
     '声の一覧を 1 回だけ問い合わせ、文ごとに初期の声（まお／ノーマル）で作る',
   );
-  assert.deepEqual(env.engine.requests.filter((request) => request.path === '/synthesis').map(({ query }) => query.speedScale), [1.4, 1.4, 1.4], '初期の速さ 1.4 で作る');
+  const syntheses = env.engine.requests.filter((request) => request.path === '/synthesis');
+  assert.deepEqual(syntheses.map(({ query }) => query.speedScale), [1.4, 1.4, 1.4], '初期の速さ 1.4 で作る');
+  assert.deepEqual(syntheses.map(({ query }) => query.postPhonemeLength), [0.4, 0.4, 0.4], '初期の文と文の間 0.4 で作る');
+  assert.equal(fake.spawned.length, 1, 'osascript は 1 つだけ起動し、文ごとに WAV のパスを渡す');
   assert.deepEqual(listDir(env.audioDir), [], 'WAV は残らない');
 });
 
 test('1 文を鳴らしている間に、次の文を作る（onSegment を渡さなくても読める）', async (t) => {
   const env = await setup(t);
   const held = [];
-  fake.onSpawn = holdPlaying(held);
+  useOsascript(holdPlaying(held));
 
   const speaking = env.voice.speak('一文目です。二文目です。');
   await h.waitFor(() => held.length === 1, 5000, '1 文目を鳴らし始める');
   await h.waitFor(() => env.engine.count('/synthesis') === 2, 5000, '1 文目を鳴らしている間に、2 文目を作る');
-  held[0].finish(0);
+  osascript.finishPlaying(held[0].child);
   await h.waitFor(() => held.length === 2, 5000, '1 文目を鳴らし終えたら、2 文目を鳴らす');
-  held[1].finish(0);
+  osascript.finishPlaying(held[1].child);
 
   assert.equal(await speaking, SpeakOutcome.FINISHED);
   assert.deepEqual(listDir(env.audioDir), []);
@@ -165,51 +168,53 @@ test('2 文目からを作るのに失敗したら FAILED（鳴らしていた 1
   }
 });
 
-test('1 文目の afplay を起動できなければ FAILED_BEFORE_START（音を鳴らし始めていない）、起動してから失敗で終われば FAILED。どちらも 2 文目は鳴らさず、作っておいた 2 文目の WAV も消す', async (t) => {
-  /** 偽の afplay の動き: 起動できたこと（spawn）を知らせず、テストが失敗させるまで待つ */
-  const holdWithoutStarting = (held) => (child) => held.push(child);
-  // [説明, 偽の afplay の動き, 失敗させてよくなった印, 失敗のしかた, 結果]
+test('1 文目の音を鳴らし始める前に失敗したら（osascript を起動できない、WAV を読み込めない）FAILED_BEFORE_START、鳴らし始めてから osascript が終われば FAILED。どれも 2 文目は鳴らさず、作っておいた 2 文目の WAV も消す', async (t) => {
+  // [説明, 1 文目の WAV への応え方, 失敗のさせ方, 結果]
   const cases = [
-    ['afplay を起動できない（spawn は来ず、error だけが来る）', holdWithoutStarting, () => true, (child) => child.emit('error', new Error('ENOENT: injected by test')), SpeakOutcome.FAILED_BEFORE_START],
-    ['afplay が起動してから、失敗で終わる', holdPlaying, (child) => child.spawnEmitted === true, (child) => child.finish(1), SpeakOutcome.FAILED],
+    ['osascript を起動できない（error だけが来る）', osascript.SILENT, (child) => child.emit('error', new Error('ENOENT: injected by test')), SpeakOutcome.FAILED_BEFORE_START],
+    ['1 文目の WAV を読み込めない（started の前に failed）', osascript.SILENT, (child) => osascript.writeLines(child, osascript.FAILED_LINE), SpeakOutcome.FAILED_BEFORE_START],
+    ['1 文目を鳴らし始めてから、osascript が失敗で終わる', osascript.HOLD, (child) => child.finish(1), SpeakOutcome.FAILED],
   ];
-  for (const [label, behavior, ready, failure, expected] of cases) {
+  for (const [label, response, failure, expected] of cases) {
     const env = await setup(t);
     const held = [];
-    fake.onSpawn = behavior(held);
+    useOsascript((file, child) => {
+      held.push({ file, child });
+      return response;
+    });
     const speaking = env.voice.speak('一文目です。二文目です。');
-    await h.waitFor(() => held.length === 1 && ready(held[0]) && listDir(env.audioDir).length === 2, 5000, `${label}: 1 文目を鳴らそうとしている間に、2 文目の WAV ができる`);
-    failure(held[0]);
+    await h.waitFor(() => held.length === 1 && listDir(env.audioDir).length === 2, 5000, `${label}: 1 文目を渡している間に、2 文目の WAV ができる`);
+    failure(held[0].child);
     assert.equal(await speaking, expected, label);
-    assert.equal(held.length, 1, `${label}: 2 文目は鳴らさない`);
+    assert.equal(held.length, 1, `${label}: 2 文目は渡さない`);
     assert.deepEqual(listDir(env.audioDir), [], `${label}: 2 文目の WAV も消す`);
   }
 });
 
-test('1 文目を鳴らしたあと、2 文目の afplay を起動できなければ FAILED（OS の声で読み直さない）', async (t) => {
+test('1 文目を鳴らしたあと、2 文目を osascript が読み込めなければ（failed）FAILED（OS の声で読み直さない）', async (t) => {
   const env = await setup(t);
-  // [何番目の afplay か → 偽の afplay の動き]: 1 つ目は鳴らし終え、2 つ目は起動できない
-  const behaviors = {
-    1: playInstantly(env.played),
-    2: (child) => setImmediate(() => child.emit('error', new Error('ENOENT: injected by test'))),
-  };
-  fake.onSpawn = (child) => behaviors[fake.spawned.length](child);
+  // [何番目の WAV か → 応え方]: 1 つ目は鳴らし終え、2 つ目は読み込めない
+  const responses = { 1: osascript.PLAY, 2: osascript.FAIL };
+  useOsascript((file) => {
+    env.played.push(recordPlay(file));
+    return responses[env.played.length];
+  });
   assert.equal(await env.voice.speak('一文目です。二文目です。'), SpeakOutcome.FAILED);
-  assert.deepEqual(env.played.map(({ text }) => text), ['WAV:一文目です。']);
+  assert.deepEqual(env.played.map(({ text }) => text), ['WAV:一文目です。', 'WAV:二文目です。'], '2 文目も渡したが、鳴らせなかった');
   assert.deepEqual(listDir(env.audioDir), []);
 });
 
-test('鳴らしている途中で kill() すると、afplay を SIGKILL で止め、作りかけの次の文の要求を取りやめて STOPPED', async (t) => {
+test('鳴らしている途中で kill() すると、osascript を SIGKILL で止め、作りかけの次の文の要求を取りやめて STOPPED', async (t) => {
   const env = await setup(t, { plan: { '/synthesis': { 2: hold } } });
   const held = [];
-  fake.onSpawn = holdPlaying(held);
+  useOsascript(holdPlaying(held));
   const speaking = env.voice.speak('一文目です。二文目です。');
   await h.waitFor(() => held.length === 1 && env.engine.count('/synthesis') === 2, 5000, '1 文目を鳴らし、2 文目を作っている');
 
   env.voice.kill();
 
   assert.equal(await speaking, SpeakOutcome.STOPPED);
-  assert.deepEqual(held[0].kills, ['SIGKILL']);
+  assert.deepEqual(held[0].child.kills, ['SIGKILL']);
   await h.waitFor(() => env.engine.aborted.length === 1, 5000, 'エンジンに、要求の取りやめが届く');
   assert.deepEqual(env.engine.aborted.map(({ path: target, n }) => [target, n]), [['/synthesis', 2]]);
   assert.deepEqual(listDir(env.audioDir), []);
@@ -234,23 +239,23 @@ test('エンジンの応えを待っている間に kill() すると、その要
   }
 });
 
-test('kill() してから speak() すると、エンジンに問い合わせずに STOPPED', async (t) => {
+test('kill() してから speak() すると、エンジンに問い合わせずに STOPPED（起動した osascript はすぐに止め、WAV は渡さない）', async (t) => {
   const env = await setup(t);
   env.voice.kill();
   assert.equal(await env.voice.speak('読みます。'), SpeakOutcome.STOPPED);
   assert.deepEqual(env.engine.requests, []);
-  assert.deepEqual(fake.spawned, []);
+  assert.deepEqual(fake.spawned.map((child) => [child.command, child.kills, child.input]), [['osascript', ['SIGKILL'], '']]);
 });
 
 test('次の文に取りかかるとき（onSegment の中）に kill() すると、もうできていたその文の WAV を消して STOPPED', async (t) => {
   const env = await setup(t);
   const held = [];
-  fake.onSpawn = holdPlaying(held);
+  useOsascript(holdPlaying(held));
   const speaking = env.voice.speak('一文目です。二文目です。', {
     onSegment: (segment) => h.lookup({ '二文目です。': () => env.voice.kill() }, segment, () => {})(),
   });
   await h.waitFor(() => held.length === 1 && listDir(env.audioDir).length === 2, 5000, '1 文目を鳴らしている間に、2 文目の WAV ができる');
-  held[0].finish(0);
+  osascript.finishPlaying(held[0].child);
 
   assert.equal(await speaking, SpeakOutcome.STOPPED);
   assert.equal(held.length, 1, '2 文目は鳴らさない');
@@ -272,14 +277,11 @@ test('WAV は、鳴らし終えたらすぐに消す（次の文を鳴らし始�
 test('WAV を消せないときは、そのまま残す（古くなってから片付ける）', async (t) => {
   const env = await setup(t);
   const restores = [];
-  fake.onSpawn = (child) => {
-    env.played.push(recordPlay(child));
-    restores.push(h.hookFs('rmSync', { [child.args[0]]: { other: h.throws('EBUSY') } }));
-    setImmediate(() => {
-      child.emit('spawn');
-      child.finish(0);
-    });
-  };
+  useOsascript((file) => {
+    env.played.push(recordPlay(file));
+    restores.push(h.hookFs('rmSync', { [file]: { other: h.throws('EBUSY') } }));
+    return osascript.PLAY;
+  });
   const outcome = await env.voice.speak('読みます。');
   restores.forEach((restore) => restore());
   assert.equal(outcome, SpeakOutcome.FINISHED);
@@ -313,7 +315,7 @@ test('データフォルダが渡されないときは、WAV を OS の一時フ
   const engine = await startFakeEngine(t);
   const played = [];
   fake.spawned.length = 0;
-  fake.onSpawn = playInstantly(played);
+  useOsascript(playInstantly(played));
   // OS の一時フォルダを、このテストだけのフォルダに差し替える（本物の一時フォルダの voice-reply-audio は、
   // プラグイン本体の読み上げも使うので、テストでは作りも消しもしない）
   const tempRoot = h.makeWorkDir(t);
@@ -375,6 +377,29 @@ test('VOICE_REPLY_AIVIS_SPEED は 0.5〜2.0 の数だけを使い、それ以外
     const voice = aivisspeech.create({ CLAUDE_PLUGIN_DATA: env.dataDir, VOICE_REPLY_AIVIS_URL: env.engine.url, VOICE_REPLY_AIVIS_SPEED: speed });
     assert.equal(await voice.speak('読みます。'), SpeakOutcome.FINISHED, String(speed));
     assert.equal(env.engine.requests.at(-1).query.speedScale, expected, String(speed));
+  }
+});
+
+test('VOICE_REPLY_PAUSE（文と文の間）は 0〜1.5 の数だけを使い、それ以外は初期値の 0.4 にする。synthesis に postPhonemeLength として送る', async (t) => {
+  const env = await setup(t);
+  // [VOICE_REPLY_PAUSE, synthesis に送る postPhonemeLength]
+  const cases = [
+    ['0', 0],
+    ['1.5', 1.5],
+    ['0.25', 0.25],
+    ['0.6s', 0.6], // 数で始まっていれば、その数を使う（Number.parseFloat と同じ。VOICE_REPLY_AIVIS_SPEED と同じ読み方）
+    ['-0.1', 0.4],
+    ['1.6', 0.4],
+    ['abc', 0.4],
+    ['', 0.4],
+    [undefined, 0.4],
+  ];
+  for (const [pause, expected] of cases) {
+    const voice = aivisspeech.create({ CLAUDE_PLUGIN_DATA: env.dataDir, VOICE_REPLY_AIVIS_URL: env.engine.url, VOICE_REPLY_PAUSE: pause });
+    assert.equal(await voice.speak('読みます。'), SpeakOutcome.FINISHED, String(pause));
+    const { query } = env.engine.requests.at(-1);
+    assert.equal(query.postPhonemeLength, expected, String(pause));
+    assert.equal(query.speedScale, 1.4, `${pause}: 速さは変えない`);
   }
 });
 

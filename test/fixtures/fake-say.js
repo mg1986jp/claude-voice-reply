@@ -6,7 +6,7 @@
  *   <PID>.done     最後まで読んだ（FAKE_VOICE_MS ミリ秒かかる）
  *   <PID>.killed   途中で止められた
  *
- * AivisSpeech の音を鳴らす afplay も偽物にする。鳴らした WAV の中身を、鳴らした順に 1 行ずつ <PID>.afplay に書き、
+ * AivisSpeech の音を鳴らす osascript も偽物（fake-osascript.js）にする。鳴らした WAV の中身を、鳴らした順に 1 行ずつ <PID>.osascript に書き、
  * FAKE_VOICE_MS ミリ秒で鳴らし終えたことにする（止められたら、そこで終わる）。
  *
  * FAKE_SIGTERM_AFTER_START を付けると、読み始めてからそのミリ秒後に、プロセスに SIGTERM が届いたことにする
@@ -32,6 +32,8 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { Writable } = require('node:stream');
 const speechLimit = require('../../scripts/lib/speech-limit');
+const { FakeChild } = require('./fake-spawn');
+const { runOsascript, writeLines, finishPlaying } = require('./fake-osascript');
 
 Object.defineProperty(process, 'platform', { value: 'darwin' });
 const dir = process.env.FAKE_VOICE_DIR;
@@ -110,29 +112,29 @@ function fakeSay() {
 }
 
 /**
- * 偽の afplay（AivisSpeech の音）。起動できたこと（spawn）を知らせ、鳴らした WAV の中身を <PID>.afplay に書き足し、
- * FAKE_VOICE_MS ミリ秒で鳴らし終えたことにする
+ * 偽の osascript の応え方: started と書き、FAKE_VOICE_MS ミリ秒で played と書く（止められたら書かない）。
+ * 待つタイマーは本物の setTimeout で作る（speak.js のタイマーとして <PID>.timers に書かないため）
  */
-function fakeAfplay(args) {
-  const child = new EventEmitter();
-  child.exitCode = null;
-  child.signalCode = null;
-  setImmediate(() => child.emit('spawn'));
-  fs.appendFileSync(path.join(dir, `${process.pid}.afplay`), `${fs.readFileSync(args[0], 'utf8')}\n`);
-  const timer = setTimeout(() => {
-    child.exitCode = 0;
-    child.emit('close', 0, null);
-  }, duration);
-  child.kill = () => {
-    clearTimeout(timer);
-    child.signalCode = 'SIGKILL';
-    child.emit('close', null, 'SIGKILL');
-  };
+const playForDuration = (child) => {
+  writeLines(child, 'started');
+  const timer = realSetTimeout(() => finishPlaying(child), duration);
+  child.once('close', () => clearTimeout(timer));
+};
+
+/** 偽の osascript（AivisSpeech の音）。鳴らした WAV の中身を <PID>.osascript に書き足し、FAKE_VOICE_MS ミリ秒で鳴らし終えたことにする */
+function fakeOsascript(args) {
+  const child = new FakeChild('osascript', args, {});
+  runOsascript(child, {
+    onFile: (file) => {
+      fs.appendFileSync(path.join(dir, `${process.pid}.osascript`), `${fs.readFileSync(file, 'utf8')}\n`);
+      return playForDuration;
+    },
+  });
   return child;
 }
 
 /** コマンドごとの偽物。表にないコマンド（say）は偽の say にする */
-const FAKE_COMMANDS = { afplay: fakeAfplay };
+const FAKE_COMMANDS = { osascript: fakeOsascript };
 childProcess.spawn = (command, args) => ({ [command]: fakeSay, ...FAKE_COMMANDS })[command](args);
 
 // 速さを見積もれない声にする（環境変数があるときだけ）。speak.js は voices/index.js を通して mac-say.create() を呼ぶ。
