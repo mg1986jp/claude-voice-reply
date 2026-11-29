@@ -194,7 +194,8 @@ function isEscapedAt(text, index, from = 0) {
 }
 
 /**
- * 1 つの段落（text の [paragraphStart, paragraphEnd)）の中のインラインコードの範囲（[始まり, 終わり) の並び。位置は文章の中での位置）。
+ * 1 つの段落（text の [paragraphStart, paragraphEnd)。段落の区切り方は codeRanges を参照）の中のインラインコードの範囲
+ * （[始まり, 終わり) の並び。位置は文章の中での位置）。
  * CommonMark と同じく、次のように見分ける。
  * - バッククォートの並びは、同じ長さのバッククォートの並びで閉じる。閉じる並びがないものは、ただの文字として扱う
  * - インラインコードは、段落の中なら改行をまたげる。段落をまたいでは組にしない（閉じ忘れたバッククォートの影響を、ほかの段落に広げないため）
@@ -231,32 +232,114 @@ function inlineCodeRanges(text, paragraphStart, paragraphEnd) {
   return ranges;
 }
 
-/** 空行（CommonMark の決まりどおり、空白とタブだけの行）。段落の切れ目になる */
-function isBlankLine(line) {
-  return /^[ \t]*(?:\r\n|\r|\n)?$/.test(line);
+/** コードブロックの外の行の種類（段落の区切り方を決める） */
+const LINE_TEXT = 'text'; // 段落の文の行
+const LINE_BLANK = 'blank'; // 空行（引用の中の、> だけの行も）: 段落を終わらせる
+const LINE_HEADING = 'heading'; // ATX 見出しの行: 段落を終わらせ、その 1 行だけで 1 つのかたまりになる
+const LINE_BREAK = 'break'; // 区切り線と、下線の見出しの下線: 段落を終わらせ、インラインの中身を持たない
+
+/** 項目の印の種類 */
+const BULLET_ITEM = 'bullet'; // 箇条書き（- + *）
+const ORDERED_ITEM_1 = 'ordered-1'; // 1 で始まる番号付き（1. 1)）
+const ORDERED_ITEM = 'ordered'; // 1 以外で始まる番号付き
+
+// CommonMark の行の形（line は改行文字を除いたもの）
+const QUOTE_MARKER = /^[ \t]*>[ \t]?/; // 引用の印（入れ子の項目の中でも見分けるため、行頭の空白の数は問わない）
+const LIST_ITEM_MARKER = /^[ \t]*(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|$)/; // 項目の印（同じく行頭の空白の数は問わない）
+const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/; // 行頭の空白 3 つまで ＋ # が 1〜6 個 ＋ 空白か行の終わり
+const THEMATIC_BREAK = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/; // 区切り線（- - - や * * * も）
+const SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/; // 下線の見出しの下線（前の段落が見出しになり、そこで終わる）
+const BLANK = /^[ \t]*$/; // 空行（CommonMark の決まりどおり、空白とタブだけ）
+
+/** 項目の印の種類。number は番号付きの番号（文字列）、箇条書きなら undefined */
+function listItemKind(number) {
+  if (number === undefined) return BULLET_ITEM;
+  return Number(number) === 1 ? ORDERED_ITEM_1 : ORDERED_ITEM;
+}
+
+/**
+ * コードブロックの外の 1 行を、CommonMark の段落の区切り方に合わせて見分ける。
+ * 行頭の引用の印（>）と項目の印（- + * 1. など）を外してから、残りが空行・見出し・区切り線か下線・文のどれかを見る。
+ * 区切り線は、項目の印より先に見る（- - - や * * * は項目ではなく区切り線）。中身のない項目の印は、段落を終わらせないので外さない。
+ * @returns {{ kind: string, quoteDepth: number, listItem: string | null, inList: boolean }}
+ *   quoteDepth は引用の深さ、listItem は項目の印の種類（なければ null）、
+ *   inList はこの行から始まる段落がリストの中らしいか（項目の印があるか、字下げされている）
+ */
+function classifyLine(line) {
+  let rest = line.replace(/(?:\r\n|\r|\n)$/, '');
+  let quoteDepth = 0;
+  let listItem = null;
+  for (;;) {
+    const quote = QUOTE_MARKER.exec(rest);
+    if (quote !== null) {
+      quoteDepth += 1;
+      rest = rest.slice(quote[0].length);
+      continue;
+    }
+    const item = listItem === null && !THEMATIC_BREAK.test(rest) ? LIST_ITEM_MARKER.exec(rest) : null;
+    if (item === null || BLANK.test(rest.slice(item[0].length))) break;
+    listItem = listItemKind(item[1]);
+    rest = rest.slice(item[0].length);
+  }
+  return { kind: lineKind(rest), quoteDepth, listItem, inList: listItem !== null || /^[ \t]/.test(rest) };
+}
+
+/** 引用の印と項目の印を外したあとの行の種類 */
+function lineKind(rest) {
+  if (BLANK.test(rest)) return LINE_BLANK;
+  if (ATX_HEADING.test(rest)) return LINE_HEADING;
+  if (THEMATIC_BREAK.test(rest) || SETEXT_UNDERLINE.test(rest)) return LINE_BREAK;
+  return LINE_TEXT;
+}
+
+/**
+ * 文の行が、今の段落を終わらせて新しいかたまりを始めるか（CommonMark で、空行がなくても段落を終わらせるもの）。
+ * - もっと深い引用が始まる（> のない行や浅い引用の行は、引用の段落の続き）
+ * - 箇条書きか、1 で始まる番号付きの項目が始まる
+ * - 1 以外で始まる番号付きの項目は、リストの中の次の項目のときだけ（ふつうの段落の途中の「2. 」は、段落の続き）
+ */
+function startsNewBlock(shape, paragraph) {
+  if (shape.quoteDepth > paragraph.quoteDepth) return true;
+  if (shape.listItem === BULLET_ITEM || shape.listItem === ORDERED_ITEM_1) return true;
+  return shape.listItem === ORDERED_ITEM && paragraph.inList;
 }
 
 /**
  * 文章の中のコード（コードブロックとインラインコード）の範囲。[始まり, 終わり) の並びで、前から順に並ぶ。
- * インラインコードは、コードブロックの外の続いている行（空行かフェンスの行で区切られるまで）を 1 つの段落として探す。
+ * インラインコードは、段落ごとに探す。段落は、コードブロックの外の続いている文の行で、次の行で区切る（CommonMark と同じ）。
+ * - 空行（引用の中の > だけの行も）とフェンスの行
+ * - ATX 見出しの行（見出しは 1 行で 1 つのかたまりなので、その中のインラインコードは、その行だけで探す）
+ * - 区切り線と、下線の見出しの下線（前の段落は改行をまたいだまま見出しになり、そこで終わる）
+ * - 引用や項目の始まり（startsNewBlock）
+ * HTML のかたまりと表（GFM）は区切らない（ふつうの段落の行として扱う）。
  */
 function codeRanges(text) {
   const ranges = [];
-  let paragraph = null; // 今まとめている段落の { start, end }。段落の外では null
+  // 1 つずつ足す（段落の中の範囲が多いと、push(...配列) は引数の数の上限に当たるため）
+  const addInlineCodeRanges = (start, end) => {
+    for (const range of inlineCodeRanges(text, start, end)) ranges.push(range);
+  };
+  let paragraph = null; // 今まとめている段落の { start, end, quoteDepth, inList }。段落の外では null
   const closeParagraph = () => {
     if (paragraph === null) return;
-    // 1 つずつ足す（段落の中の範囲が多いと、push(...配列) は引数の数の上限に当たるため）
-    for (const range of inlineCodeRanges(text, paragraph.start, paragraph.end)) ranges.push(range);
+    addInlineCodeRanges(paragraph.start, paragraph.end);
     paragraph = null;
   };
   for (const { line, start, place } of linesWithFencePlace(text)) {
     if (place !== OUTSIDE_FENCE) {
       closeParagraph();
       ranges.push([start, start + line.length]);
-    } else if (isBlankLine(line)) {
+      continue;
+    }
+    const shape = classifyLine(line);
+    if (shape.kind === LINE_BLANK || shape.kind === LINE_BREAK) {
       closeParagraph();
+    } else if (shape.kind === LINE_HEADING) {
+      closeParagraph();
+      addInlineCodeRanges(start, start + line.length);
     } else {
-      paragraph ??= { start, end: start };
+      if (paragraph !== null && startsNewBlock(shape, paragraph)) closeParagraph();
+      paragraph ??= { start, end: start, quoteDepth: shape.quoteDepth, inList: shape.inList };
       paragraph.end = start + line.length;
     }
   }
