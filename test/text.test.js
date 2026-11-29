@@ -13,6 +13,8 @@ const { buildSpeechText, TextProcessor } = require('../scripts/lib/text');
 /** コードブロックのフェンス（文字列の中に ``` を何度も書くと読みにくいため） */
 const FENCE = '```';
 const FENCE4 = '````';
+/** バックスラッシュ 1 文字（いくつ並べたかを読み取りやすくするため、repeat で並べる） */
+const BACKSLASH = '\\';
 
 test('要約は、コードの外にある最後の <speak> から、そのあとの最初の </speak> まで（なければ最後まで）を読み、</speak> の後ろは読まない', () => {
   // [説明, 返事, 読み上げる文章]
@@ -48,6 +50,26 @@ test('コードブロックとインラインコードの中の <speak> と </sp
     ['閉じないバッククォートがほかの行にあっても、要約を読む（ただの文字として扱う）', '記号 ` が1つだけ。\n\n<speak>要約です。</speak>', '要約です。'],
     ['閉じないバッククォートが同じ行にあっても、要約を読む', '記号 ` のあと <speak>要約です。</speak>', '要約です。'],
     ['閉じないフェンスのあとの要約は、コードの中なので読まない（全文を読む）', `本文\n\n${FENCE}\ncode\n\n<speak>要約です。</speak>`, '本文\n\nコードは省略します。'],
+  ];
+  for (const [label, message, expected] of cases) {
+    assert.equal(buildSpeechText(message), expected, label);
+  }
+});
+
+test('コードの外で、前に \\ が付いた（エスケープされた）バッククォートは、インラインコードの始まりにしない（CommonMark と同じ）', () => {
+  const summary = '<speak>要約です。</speak>\n\n';
+  // [説明, 返事, 読み上げる文章]
+  const cases = [
+    [
+      '\\` はただの文字なので、次のバッククォートから始まるインラインコードの中のタグは数えない',
+      `${summary}記号 ${BACKSLASH}\` と \`<speak>例</speak>\` の説明です。`,
+      '要約です。',
+    ],
+    ['\\ が 2 つ（\\ の文字）のあとのバッククォートは本物: 中のタグは数えない', `${summary}記号 ${BACKSLASH.repeat(2)}\`<speak>例</speak>\` の説明です。`, '要約です。'],
+    ['\\ が 3 つなら、またエスケープ: タグはコードの外', `${summary}記号 ${BACKSLASH.repeat(3)}\`<speak>例</speak>\` の説明です。`, '例'],
+    ['2 つの並びの先頭をエスケープ: 残りの 1 つの並びが始まりになり、1 つの並びで閉じる', `${summary}記号 ${BACKSLASH}\`\`<speak>例</speak>\` の説明です。`, '要約です。'],
+    ['2 つの並びの先頭をエスケープ: 残りの 1 つの並びは、2 つの並びでは閉じない（タグはコードの外）', `${summary}記号 ${BACKSLASH}\`\`<speak>例</speak>\`\` の説明です。`, '例'],
+    ['コードの中の \\ はただの文字: \\ のあとのバッククォートで閉じ、そのあとのタグはコードの外', `${summary}\`a${BACKSLASH}\` <speak>外</speak>`, '外'],
   ];
   for (const [label, message, expected] of cases) {
     assert.equal(buildSpeechText(message), expected, label);
