@@ -21,6 +21,7 @@
  *          WAV を読み込めてから、鳴らし始める（started）。読み込めない（ない、音声のファイルでない）ときは、何も鳴らさない
  *
  * どちらも、作った時点で再生のプロセスを起動しておく（最初の WAV ができるまでの間に、起動の時間を済ませるため）。
+ * 共通の作りは PersistentPlayer にまとめ、OS ごとのクラス（PowerShellPlayer、OsascriptPlayer）は、起動するものと止め方などだけを決める。
  */
 'use strict';
 
@@ -32,7 +33,111 @@ const NOT_PLAYED = Object.freeze({ played: false, started: false });
 
 /** 子プロセスがまだ動いているか */
 function isRunning(proc) {
-  return proc !== null && proc.exitCode === null && proc.signalCode === null;
+  return proc.exitCode === null && proc.signalCode === null;
+}
+
+/**
+ * 起動したままの再生のプロセス 1 つで、WAV を順に鳴らす（Windows と Mac で共通の作り）
+ *
+ * - 作った時点で再生のプロセスを起動しておく
+ * - play(file) は、WAV のパスを 1 行、標準入力に書く。プロセスは標準出力に、鳴らし始めたら started、鳴らし終えたら played と書く
+ * - プロセスが終わったら（起動できなかったときも）、鳴らしている WAV は鳴らせなかったことにし、このあとの play() は鳴らさない
+ *
+ * OS ごとのクラスが決めること（コンストラクターに渡す）:
+ *   command, args, options  起動するコマンドと、その引数と、spawn() の options
+ *   stopProcess(proc)       stop() の止め方
+ *   readyTimeoutMs          ready を待つ上限（ミリ秒）。上限までに ready が来なければ、stop() と同じ止め方で止める。
+ *                           null（初期値）なら ready を待たない
+ *   readsFailed             failed で始まる行を、鳴らせなかった知らせとして読むか（初期値 false）。
+ *                           started の前に届けば、started は false のまま
+ */
+class PersistentPlayer {
+  #proc;
+  #stopProcess;
+  #readsFailed;
+  #exited = false;
+  #stopped = false;
+  /** ready を待つタイマー。ready を待たないとき、ready が来たとき、タイマーが切れたとき、プロセスが終わったときは null */
+  #readyTimer = null;
+  /** 鳴らしている WAV: { resolve（play() の resolve）, started（started が届いたか） }。鳴らしていなければ null */
+  #playing = null;
+
+  constructor({ command, args, options, stopProcess, readyTimeoutMs = null, readsFailed = false }) {
+    this.#stopProcess = stopProcess;
+    this.#readsFailed = readsFailed;
+    this.#proc = spawn(command, args, options);
+    if (readyTimeoutMs !== null) {
+      // ready が来ないまま固まったプロセスは止める。止まると close が来て、鳴らしている WAV は鳴らせなかったことになる。
+      // タイマーは unref() しない（プロセスが動いている間は、どのみち Node は終わらない。終われば clearTimeout() する）
+      this.#readyTimer = setTimeout(() => {
+        this.#readyTimer = null;
+        this.#stopProcess(this.#proc);
+      }, readyTimeoutMs);
+    }
+    let pending = '';
+    this.#proc.stdout.setEncoding('utf8');
+    this.#proc.stdout.on('data', (chunk) => {
+      const lines = (pending + chunk).split('\n');
+      pending = lines.pop();
+      for (const line of lines) this.#read(line.trim());
+    });
+    const onExit = () => {
+      this.#exited = true;
+      this.#clearReadyTimer();
+      this.#settle(false);
+    };
+    this.#proc.on('error', onExit);
+    this.#proc.on('close', onExit);
+    this.#proc.stdin.on('error', () => {}); // プロセスが先に終了した場合の EPIPE を無視する
+  }
+
+  play(file) {
+    if (this.#stopped || this.#exited) return Promise.resolve(NOT_PLAYED);
+    return new Promise((resolve) => {
+      this.#playing = { resolve, started: false };
+      // ready を待つプロセスにも、ready を待たずに書いてよい（プロセスは、ready と書いてから読む）
+      this.#proc.stdin.write(`${file}\n`, 'utf8');
+    });
+  }
+
+  stop() {
+    this.#stopped = true;
+    if (isRunning(this.#proc)) this.#stopProcess(this.#proc);
+  }
+
+  close() {
+    this.#proc.stdin.end();
+  }
+
+  /** プロセスが標準出力に書いた 1 行（前後の空白を除いたもの）を読む。知らない行は読み飛ばす */
+  #read(message) {
+    if (message === 'ready') this.#clearReadyTimer();
+    if (message === 'started') this.#markStarted();
+    if (message === 'played') this.#settle(true);
+    if (this.#readsFailed && message.startsWith('failed')) this.#settle(false);
+  }
+
+  /**
+   * ready を待つのをやめる。タイマーがないときは clearTimeout() を呼ばない
+   * （Node のモックの時計は、古い版では止めるタイマーがないときの clearTimeout() で TypeError を投げるため。
+   *  lib/speech-limit.js の SpeechLimitTimer と同じ）
+   */
+  #clearReadyTimer() {
+    if (this.#readyTimer !== null) clearTimeout(this.#readyTimer);
+    this.#readyTimer = null;
+  }
+
+  /** プロセスが鳴らし始めた。鳴らしている WAV がないときに届いたら、何もしない */
+  #markStarted() {
+    if (this.#playing) this.#playing.started = true;
+  }
+
+  /** 鳴らしている WAV の play() を終わらせる。鳴らしている WAV がなければ、何もしない */
+  #settle(played) {
+    const playing = this.#playing;
+    this.#playing = null;
+    if (playing) playing.resolve({ played, started: playing.started });
+  }
 }
 
 /**
@@ -70,68 +175,19 @@ while ($null -ne ($file = $reader.ReadLine())) {
 }
 `;
 
-/** Windows: 起動したままの PowerShell 1 つで、順に鳴らす */
-class PowerShellPlayer {
-  #proc;
-  #exited = false;
-  #stopped = false;
-  /** 鳴らしている WAV: { resolve（play() の resolve）, started（started が届いたか） }。鳴らしていなければ null */
-  #playing = null;
-
-  /** 作った時点で PowerShell を起動しておく（最初の WAV ができるまでの間に、起動の時間を済ませるため） */
+/**
+ * Windows: 起動したままの PowerShell 1 つで、順に鳴らす。
+ * ready は待たず、failed も読まない（PLAY_SCRIPT は ready も failed も書かない。失敗したら PowerShell が終わる）
+ */
+class PowerShellPlayer extends PersistentPlayer {
   constructor() {
-    const encoded = Buffer.from(PLAY_SCRIPT, 'utf16le').toString('base64');
-    this.#proc = spawn(WIN_POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
-      stdio: ['pipe', 'pipe', 'ignore'],
-      windowsHide: true,
+    super({
+      command: WIN_POWERSHELL,
+      args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(PLAY_SCRIPT, 'utf16le').toString('base64')],
+      options: { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true },
+      // 引数なしの kill()（Windows では TerminateProcess で強制的に終わる）
+      stopProcess: (proc) => proc.kill(),
     });
-    let pending = '';
-    this.#proc.stdout.setEncoding('utf8');
-    this.#proc.stdout.on('data', (chunk) => {
-      const lines = (pending + chunk).split('\n');
-      pending = lines.pop();
-      for (const line of lines) {
-        const message = line.trim();
-        if (message === 'started') this.#markStarted();
-        if (message === 'played') this.#settle(true);
-      }
-    });
-    const onExit = () => {
-      this.#exited = true;
-      this.#settle(false);
-    };
-    this.#proc.on('error', onExit);
-    this.#proc.on('close', onExit);
-    this.#proc.stdin.on('error', () => {}); // PowerShell が先に終了した場合の EPIPE を無視する
-  }
-
-  play(file) {
-    if (this.#stopped || this.#exited) return Promise.resolve(NOT_PLAYED);
-    return new Promise((resolve) => {
-      this.#playing = { resolve, started: false };
-      this.#proc.stdin.write(`${file}\n`, 'utf8');
-    });
-  }
-
-  stop() {
-    this.#stopped = true;
-    if (isRunning(this.#proc)) this.#proc.kill();
-  }
-
-  close() {
-    this.#proc.stdin.end();
-  }
-
-  /** PowerShell が鳴らし始めた。鳴らしている WAV がないときに届いたら、何もしない */
-  #markStarted() {
-    if (this.#playing) this.#playing.started = true;
-  }
-
-  /** 鳴らしている WAV の play() を終わらせる。鳴らしている WAV がなければ、何もしない */
-  #settle(played) {
-    const playing = this.#playing;
-    this.#playing = null;
-    if (playing) playing.resolve({ played, started: playing.started });
   }
 }
 
@@ -244,84 +300,21 @@ function run() {
 }
 `;
 
-/** Mac: 起動したままの osascript 1 つで、順に鳴らす */
-class OsascriptPlayer {
-  #proc;
-  #exited = false;
-  #stopped = false;
-  /** ready を待つタイマー。ready が来たら、または osascript が終わったら null */
-  #readyTimer = null;
-  /** 鳴らしている WAV: { resolve（play() の resolve）, started（started が届いたか） }。鳴らしていなければ null */
-  #playing = null;
-
-  /** 作った時点で osascript を起動しておく（最初の WAV ができるまでの間に、起動と温めの時間を済ませるため） */
+/**
+ * Mac: 起動したままの osascript 1 つで、順に鳴らす。
+ * ready を READY_TIMEOUT_MS まで待ち、failed も読む（MAC_PLAY_SCRIPT は、読み込めない WAV に started の前に failed と書き、次の行を待つ）
+ */
+class OsascriptPlayer extends PersistentPlayer {
   constructor() {
-    this.#proc = spawn('osascript', ['-l', 'JavaScript', '-e', MAC_PLAY_SCRIPT], {
-      stdio: ['pipe', 'pipe', 'ignore'],
+    super({
+      command: 'osascript',
+      args: ['-l', 'JavaScript', '-e', MAC_PLAY_SCRIPT],
+      options: { stdio: ['pipe', 'pipe', 'ignore'] },
+      // 音は osascript の中で鳴るので、SIGKILL で止めれば音もすぐに止まる
+      stopProcess: (proc) => proc.kill('SIGKILL'),
+      readyTimeoutMs: READY_TIMEOUT_MS,
+      readsFailed: true,
     });
-    // ready が来ないまま固まった osascript は止める。止まると close が来て、鳴らしている WAV は鳴らせなかったことになる
-    this.#readyTimer = setTimeout(() => this.#proc.kill('SIGKILL'), READY_TIMEOUT_MS);
-    this.#readyTimer.unref();
-    let pending = '';
-    this.#proc.stdout.setEncoding('utf8');
-    this.#proc.stdout.on('data', (chunk) => {
-      const lines = (pending + chunk).split('\n');
-      pending = lines.pop();
-      for (const line of lines) {
-        const message = line.trim();
-        if (message === 'ready') this.#clearReadyTimer();
-        if (message === 'started') this.#markStarted();
-        if (message === 'played') this.#settle(true);
-        if (message.startsWith('failed')) this.#settle(false);
-      }
-    });
-    const onExit = () => {
-      this.#exited = true;
-      this.#clearReadyTimer();
-      this.#settle(false);
-    };
-    this.#proc.on('error', onExit);
-    this.#proc.on('close', onExit);
-    this.#proc.stdin.on('error', () => {}); // osascript が先に終了した場合の EPIPE を無視する
-  }
-
-  play(file) {
-    if (this.#stopped || this.#exited) return Promise.resolve(NOT_PLAYED);
-    return new Promise((resolve) => {
-      this.#playing = { resolve, started: false };
-      // ready を待たずに書いてよい（osascript は温め終えてから読む）
-      this.#proc.stdin.write(`${file}\n`, 'utf8');
-    });
-  }
-
-  stop() {
-    this.#stopped = true;
-    if (isRunning(this.#proc)) this.#proc.kill('SIGKILL');
-  }
-
-  close() {
-    this.#proc.stdin.end();
-  }
-
-  /**
-   * ready を待つのをやめる。タイマーがないときは clearTimeout() を呼ばない
-   * （Node のモックの時計は、古い版では clearTimeout(null) で TypeError を投げるため。lib/speech-limit.js の SpeechLimitTimer と同じ）
-   */
-  #clearReadyTimer() {
-    if (this.#readyTimer !== null) clearTimeout(this.#readyTimer);
-    this.#readyTimer = null;
-  }
-
-  /** osascript が鳴らし始めた。鳴らしている WAV がないときに届いたら、何もしない */
-  #markStarted() {
-    if (this.#playing) this.#playing.started = true;
-  }
-
-  /** 鳴らしている WAV の play() を終わらせる。鳴らしている WAV がなければ、何もしない */
-  #settle(played) {
-    const playing = this.#playing;
-    this.#playing = null;
-    if (playing) playing.resolve({ played, started: playing.started });
   }
 }
 
