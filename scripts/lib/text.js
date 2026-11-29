@@ -184,27 +184,44 @@ const SPEAK_CLOSE = '</speak>';
 const SPEAK_TAG = new RegExp(`${escapeRegExp(SPEAK_OPEN)}|${escapeRegExp(SPEAK_CLOSE)}`, 'g');
 
 /**
+ * text の index の文字が、前にある \ でエスケープされているか（前に続く \ の数が奇数か。\\ は \ の文字なので、偶数ならエスケープではない）。
+ * from より前は数えない。
+ */
+function isEscapedAt(text, index, from = 0) {
+  let backslashes = 0;
+  for (let k = index - 1; k >= from && text[k] === '\\'; k -= 1) backslashes += 1;
+  return backslashes % 2 === 1;
+}
+
+/**
  * 1 行の中のインラインコードの範囲（[始まり, 終わり) の並び。位置は offset を足した、文章の中での位置）。
- * CommonMark と同じく、バッククォートの並びは、同じ長さのバッククォートの並びで閉じる。閉じる並びがないものは、ただの文字として扱う。
+ * CommonMark と同じく、次のように見分ける。
+ * - バッククォートの並びは、同じ長さのバッククォートの並びで閉じる。閉じる並びがないものは、ただの文字として扱う
+ * - コードの外で、前に \ が付いた（エスケープされた）バッククォートは、ただの文字。並びが 2 つ以上なら、残りの 1 つ短い並びが始まりになる
+ * - コードの中の \ はただの文字なので、閉じる並びは、前に \ があっても閉じる
  * 行をまたぐインラインコードは考えない（閉じないバッククォートが、ほかの行のタグの見分けを狂わせないため）。
  */
 function inlineCodeRanges(line, offset) {
   const runs = [...line.matchAll(/`+/g)].map((m) => ({ start: m.index, end: m.index + m[0].length, length: m[0].length }));
-  // 並びごとに、そのあとで一番近い、同じ長さの並びの番号を、後ろから 1 回なめて求めておく（探し直さないため）
+  // 並びごとに、そのあとで一番近い「同じ長さの並び」と「1 つ短い並び」の番号を、後ろから 1 回なめて求めておく（探し直さないため）
   const nextSameLength = new Array(runs.length);
+  const nextOneShorter = new Array(runs.length);
   const nearest = new Map();
   for (let i = runs.length - 1; i >= 0; i--) {
     nextSameLength[i] = nearest.get(runs[i].length);
+    nextOneShorter[i] = nearest.get(runs[i].length - 1);
     nearest.set(runs[i].length, i);
   }
   const ranges = [];
   let i = 0;
   while (i < runs.length) {
-    const close = nextSameLength[i];
+    // エスケープされた並びは、先頭の 1 つがただの文字になり、残りの 1 つ短い並びが始まりになる
+    const escaped = isEscapedAt(line, runs[i].start);
+    const close = escaped ? nextOneShorter[i] : nextSameLength[i];
     if (close === undefined) {
-      i += 1; // 閉じる並びがない: ただの文字
+      i += 1; // 閉じる並びがない（エスケープされた 1 つだけの並びも）: ただの文字
     } else {
-      ranges.push([offset + runs[i].start, offset + runs[close].end]);
+      ranges.push([offset + runs[i].start + (escaped ? 1 : 0), offset + runs[close].end]);
       i = close + 1;
     }
   }
