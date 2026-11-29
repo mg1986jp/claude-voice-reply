@@ -1,0 +1,90 @@
+/**
+ * 読む文章を作る処理（scripts/lib/text.js）のテスト: 要約のタグの読み方と、コードブロックの置き換え
+ *   node --test test/*.test.js
+ *
+ * 公開している関数（buildSpeechText、TextProcessor）だけを通して確かめる。
+ */
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { buildSpeechText, TextProcessor } = require('../scripts/lib/text');
+
+/** コードブロックのフェンス（文字列の中に ``` を何度も書くと読みにくいため） */
+const FENCE = '```';
+const FENCE4 = '````';
+
+test('要約は、コードの外にある最後の <speak> から、そのあとの最初の </speak> まで（なければ最後まで）を読み、</speak> の後ろは読まない', () => {
+  // [説明, 返事, 読み上げる文章]
+  const cases = [
+    ['ふつうの形: 要約だけを読む', '本文の説明です。\n\n- 項目1\n- 項目2\n\n<speak>要約です。</speak>', '要約です。'],
+    ['</speak> の後ろに 1 文: その文は読まない', '本文の説明です。\n\n<speak>要約です。</speak>\n\nほかに気になることがあれば聞いてください。', '要約です。'],
+    ['</speak> の後ろにコードブロックだけ: 読まない', `本文の説明です。\n\n<speak>要約です。</speak>\n\n${FENCE}bash\necho hi\n${FENCE}`, '要約です。'],
+    ['本文の途中にコードの外の組があり、末尾にも要約: 最後の組を読む', '本文です。例えば <speak>途中の例</speak> のように書きます。\n\n<speak>末尾の要約です。</speak>', '末尾の要約です。'],
+    ['本文の途中にインラインコードの組があり、末尾にも要約: 末尾の要約を読む', '本文です。例えば `<speak>途中の例</speak>` のように書きます。\n\n<speak>末尾の要約です。</speak>', '末尾の要約です。'],
+    ['閉じ忘れ（途中で切れた要約）: <speak> から最後までを読む', '本文の説明です。\n\n<speak>要約が途中で終わる', '要約が途中で終わる'],
+    ['要約の中の改行は、そのまま残す', '本文\n\n<speak>1行目。\n2行目。</speak>', '1行目。\n2行目。'],
+    ['閉じるタグが 2 つ: 最初の </speak> までを読む', '<speak>A</speak>B</speak>', 'A'],
+    ['要約のあとに閉じない <speak>: 最後の <speak> から最後までを読む', '本文\n\n<speak>要約です。</speak>\n\n<speak>続き', '続き'],
+    ['<speak> が行の途中から始まっていても、要約として読む', '本文です。<speak>要約です。</speak>', '要約です。'],
+    ['要約の中身は Markdown を除かず、前後の空白だけを除いて読む', '本文\n\n<speak>\n  **そのまま**読みます。  \n</speak>', '**そのまま**読みます。'],
+  ];
+  for (const [label, message, expected] of cases) {
+    assert.equal(buildSpeechText(message), expected, label);
+  }
+});
+
+test('コードブロックとインラインコードの中の <speak> と </speak> は、要約の印として数えない', () => {
+  // [説明, 返事, 読み上げる文章]
+  const cases = [
+    [
+      'インラインコードの中の組だけ（タグの話をしている返事）: 全文を読み、コードの中のタグは残す',
+      'voice-reply は、返事の最後の `<speak>` と `</speak>` の間を読みます。タグがなければ全文を読みます。',
+      'voice-reply は、返事の最後の <speak> と </speak> の間を読みます。タグがなければ全文を読みます。',
+    ],
+    ['インラインコードの中の </speak> だけ: 全文を読む', 'タグは `</speak>` で閉じます。本文はここまでです。', 'タグは </speak> で閉じます。本文はここまでです。'],
+    ['コードブロックの中だけにタグ: 全文を読む（コードは省略する）', `例です。\n\n${FENCE}text\n<speak>例</speak>\n${FENCE}\n\nおわり。`, '例です。\n\nコードは省略します。\n\nおわり。'],
+    ['ダブルバッククォートの中のタグは数えず、末尾の要約を読む', '例: ``<speak>`` と書く。\n\n<speak>要約です。</speak>', '要約です。'],
+    ['閉じないバッククォートがほかの行にあっても、要約を読む（ただの文字として扱う）', '記号 ` が1つだけ。\n\n<speak>要約です。</speak>', '要約です。'],
+    ['閉じないバッククォートが同じ行にあっても、要約を読む', '記号 ` のあと <speak>要約です。</speak>', '要約です。'],
+    ['閉じないフェンスのあとの要約は、コードの中なので読まない（全文を読む）', `本文\n\n${FENCE}\ncode\n\n<speak>要約です。</speak>`, '本文\n\nコードは省略します。'],
+  ];
+  for (const [label, message, expected] of cases) {
+    assert.equal(buildSpeechText(message), expected, label);
+  }
+});
+
+test('要約が見つからないときと、要約が空のときは全文を読み、コードの外の <speak> と </speak> の文字だけを取り除く', () => {
+  // [説明, 返事, 読み上げる文章]
+  const cases = [
+    ['</speak> だけ（<speak> がない）: タグの文字を取り除いた全文', '本文の説明です。\n\n要約です。</speak>', '本文の説明です。\n\n要約です。'],
+    ['要約が空: <speak> より前の本文を読む', '本文の説明です。\n\n<speak></speak>', '本文の説明です。'],
+    ['要約が空白だけ: <speak> より前の本文を読み、その本文にあるコードの外のタグも取り除く', '本文<speak>です。\n\n<speak>  </speak>', '本文です。'],
+    ['要約が空: <speak> より前の本文にあるコードの中のタグは残す', '`<speak>` の話です。\n\n<speak></speak>', '<speak> の話です。'],
+    ['タグがない: Markdown を除いた全文', '# 見出し\n\n**強調**です。', '見出し\n\n強調です。'],
+    ['空の返事: 空', '', ''],
+  ];
+  for (const [label, message, expected] of cases) {
+    assert.equal(buildSpeechText(message), expected, label);
+  }
+});
+
+test('TextProcessor は、CommonMark と同じ行ごとのフェンスでコードブロックを見分け、「コードは省略します。」の 1 行に置き換える', () => {
+  // [説明, 文章, 置き換えたあと]
+  const cases = [
+    ['``` で囲んだもの', `前\n${FENCE}js\nconst a = 1;\n${FENCE}\n後`, '前\nコードは省略します。\n後'],
+    ['~~~ で囲んだもの', '前\n~~~\ncode\n~~~\n後', '前\nコードは省略します。\n後'],
+    ['4 つ以上のフェンス: 中の ``` では閉じない', `前\n${FENCE4}md\n${FENCE}js\ncode\n${FENCE}\n${FENCE4}\n後`, '前\nコードは省略します。\n後'],
+    ['開いたフェンスより短いフェンスでは閉じない', `前\n${FENCE4}\ncode\n${FENCE}\nまだコード\n${FENCE4}\n後`, '前\nコードは省略します。\n後'],
+    ['開いたフェンスより長いフェンスでは閉じる', `前\n${FENCE}\ncode\n${FENCE4}\n後`, '前\nコードは省略します。\n後'],
+    ['種類の違うフェンス（~~~ に対する ```）では閉じない', `前\n~~~\ncode\n${FENCE}\nまだコード\n~~~\n後`, '前\nコードは省略します。\n後'],
+    ['行頭の空白は 3 つまでならフェンス', `前\n   ${FENCE}\ncode\n   ${FENCE}\n後`, '前\nコードは省略します。\n後'],
+    ['行頭の空白が 4 つならフェンスではない（そのまま残す）', '前\n    ~~~\n    code\n    ~~~\n後', '前\n    ~~~\n    code\n    ~~~\n後'],
+    // 次の行がフェンスなら「後」はコードとして消える。残るのは、インラインコードの記号を外したあとの文字
+    ['情報文字列にバッククォートがある ``` の行はフェンスではない（あとの行も読む）', `前\n${FENCE}x\` は1行\n後`, '前\n``x は1行\n後'],
+    ['閉じないフェンスは、最後までをコードブロックにする', `前\n${FENCE}\ncode\n後`, '前\nコードは省略します。'],
+  ];
+  for (const [label, text, expected] of cases) {
+    assert.equal(new TextProcessor().process(text), expected, label);
+  }
+});
