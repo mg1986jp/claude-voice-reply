@@ -4,31 +4,56 @@
  * 設定（環境変数）:
  *   VOICE_REPLY_WIN_VOICE  声の名前（初期値: Microsoft Haruka Desktop）
  *                          指定した声が入っていなければ、日本語の声に切り替える
- *   VOICE_REPLY_WIN_RATE   速さ（System.Speech の Rate。-10〜10 の整数、初期値 3 ≒ 標準の約1.4倍）
+ *   VOICE_REPLY_OS_SPEED   速さの倍率（0.5〜2.0、初期値 1.4。Mac の声と共通）。lib/os-speed.js で 0.1 刻みに丸めて読み、
+ *                          RATE_BY_SPEED で System.Speech の Rate に変える
  */
 'use strict';
 
 const { spawn } = require('node:child_process');
 const { WIN_POWERSHELL } = require('../lib/windows');
+const { parseOsSpeed } = require('../lib/os-speed');
 
 const DEFAULT_VOICE = 'Microsoft Haruka Desktop';
-const DEFAULT_RATE = 3; // System.Speech の Rate（0 が標準の速さ。3 で約1.4倍）
-const RATE_MIN = -10;
-const RATE_MAX = 10;
 
 /**
- * Rate 3（初期値）のときに、1 秒に読む文字数。
+ * VOICE_REPLY_OS_SPEED の倍率（0.1 刻み）から、System.Speech の Rate（-10〜10 の整数。0 が標準の速さ）を引く表。
+ *
+ * 決め方: AivisSpeech の初期の声（まお）、Kyoko、Haruka を同じ 101 文字の文章で測り、倍率ごとに、まおのその倍率での 1 秒あたりの文字数に
+ *   一番近い Haruka（Microsoft Haruka Desktop）の Rate を選んだ（まおは 3 回作った平均。Haruka は Rate -10〜10 を 1 回ずつ測った）。
+ *   まおの速さは倍率に比例しない（2.0 でも 1.0 の約 1.75 倍）ので、計算式ではなく、この表で変える。
+ * Rate は整数で、1 段で約 11.6% 速くなる。そのため同じ速さになる倍率がある: 1.0 と 1.1、1.3 と 1.4、1.5 と 1.6、1.7 と 1.8 と 1.9。
+ * SSML の prosody rate で指定しても Rate の段にそろえられ、細かくならない（issue #10）。
+ * 初期値 1.4 は、0.3.0 までの初期値と同じ Rate 3。
+ * ほかの日本語の声に切り替わったときは、段が違う可能性があり、まおとのずれが大きくなることがある。
+ * 測った値は issue #10 を参照。各行のコメントは、まおの 1 秒あたりの文字数と、選んだ Rate の 1 秒あたりの文字数
+ */
+const RATE_BY_SPEED = new Map([
+  [0.5, -5], // まお 2.97、Haruka 2.98
+  [0.6, -4], // まお 3.51、Haruka 3.34
+  [0.7, -2], // まお 4.05、Haruka 4.15
+  [0.8, -1], // まお 4.58、Haruka 4.64
+  [0.9, 0], //  まお 5.05、Haruka 5.18
+  [1.0, 1], //  まお 5.51、Haruka 5.76
+  [1.1, 1], //  まお 5.98、Haruka 5.76
+  [1.2, 2], //  まお 6.45、Haruka 6.43
+  [1.3, 3], //  まお 6.86、Haruka 7.18
+  [1.4, 3], //  まお 7.36、Haruka 7.18
+  [1.5, 4], //  まお 7.74、Haruka 8.01
+  [1.6, 4], //  まお 8.14、Haruka 8.01
+  [1.7, 5], //  まお 8.56、Haruka 8.94
+  [1.8, 5], //  まお 8.87、Haruka 8.94
+  [1.9, 5], //  まお 9.25、Haruka 8.94
+  [2.0, 6], //  まお 9.57、Haruka 9.98
+]);
+
+/**
+ * Rate 3 のときに、1 秒に読む文字数（速さの見積もりの基準）。
  * Haruka で本物の返事の要約 14 件を測ると 7.91〜9.09 文字（中央値 8.36）だった。上限を長めに見積もる向きに、少し小さい 8 にする。
  */
-const CHARS_PER_SECOND_AT_DEFAULT_RATE = 8;
+const MEASURED_RATE = 3;
+const CHARS_PER_SECOND_AT_MEASURED_RATE = 8;
 /** Rate を 1 上げるごとに、1 秒に読む文字数が何倍になるか（Haruka で Rate -10〜10 を測った値） */
 const SPEED_STEP = 1.116;
-
-/** System.Speech の Rate に渡す速さ。-10〜10 の整数でなければ初期値を使う。 */
-function parseRate(value) {
-  const rate = Number.parseInt(value ?? '', 10);
-  return Number.isInteger(rate) && rate >= RATE_MIN && rate <= RATE_MAX ? rate : DEFAULT_RATE;
-}
 
 /**
  * Windows PowerShell 5.1 に -EncodedCommand で渡す読み上げスクリプト
@@ -101,13 +126,13 @@ class WindowsSapi {
    * （読み上げの時間の上限は、見積もりの 2.5 倍に 30 秒を足すので、2.5 倍までの遅さなら上限に届かない）。
    */
   charsPerSecond() {
-    return CHARS_PER_SECOND_AT_DEFAULT_RATE * SPEED_STEP ** (this.#rate - DEFAULT_RATE);
+    return CHARS_PER_SECOND_AT_MEASURED_RATE * SPEED_STEP ** (this.#rate - MEASURED_RATE);
   }
 }
 
 /** 環境変数の設定から作る */
 function create(env) {
-  return new WindowsSapi(env.VOICE_REPLY_WIN_VOICE || DEFAULT_VOICE, parseRate(env.VOICE_REPLY_WIN_RATE));
+  return new WindowsSapi(env.VOICE_REPLY_WIN_VOICE || DEFAULT_VOICE, RATE_BY_SPEED.get(parseOsSpeed(env.VOICE_REPLY_OS_SPEED)));
 }
 
 module.exports = { create };

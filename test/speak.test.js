@@ -204,20 +204,21 @@ test('止める処理が 2 回呼ばれても（時間切れのあとに差し�
   assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, 'ロックが残らない');
 });
 
-test('上限のタイマーの長さは、声の速さ（Mac の -r）と読む文字数から決まる', async (t) => {
-  // [VOICE_REPLY_MAC_RATE の値, 「短い返事」（4 文字）を読むときの上限（ミリ秒）]
-  //   -r 260 は 1 秒 8 文字: 4 ÷ 8 = 0.5 秒 → × 2.5 + 30 秒 = 31250
+test('上限のタイマーの長さは、声の速さ（VOICE_REPLY_OS_SPEED）と読む文字数から決まる', async (t) => {
+  // [環境変数, 「短い返事」（4 文字）を読むときの上限（ミリ秒）, 説明]
+  //   Mac（Kyoko）の見積もりは 8 × 段の 1 秒あたりの文字数 ÷ 7.29。上限は 4 文字 ÷ 見積もり × 2.5 + 30 秒（ミリ秒の端数は切り上げる）
   const cases = [
-    ['260', 31250],
-    ['520', 30625],
-    ['100', 33250],
+    [{ VOICE_REPLY_OS_SPEED: '1.4' }, 31250, '1.4（段 7.29）は 1 秒 8 文字: 4 ÷ 8 = 0.5 秒 → × 2.5 + 30 秒 = 31250'],
+    [{ VOICE_REPLY_OS_SPEED: '2.0' }, 30928, '2.0（段 9.83）は 1 秒 10.787 文字: 0.3708 秒 → × 2.5 + 30 秒 = 30927.01 → 30928'],
+    [{ VOICE_REPLY_OS_SPEED: '0.5' }, 32539, '0.5（段 3.59）は 1 秒 3.940 文字: 1.0153 秒 → × 2.5 + 30 秒 = 32538.30 → 32539'],
+    [{}, 31250, '設定なし → 初期値の 1.4'],
   ];
-  for (const [rate, expected] of cases) {
+  for (const [speedEnv, expected, label] of cases) {
     const env = setup(t);
-    const reading = runSpeak(env, 'tab-A', '短い返事', 200, { VOICE_REPLY_MAC_RATE: rate });
+    const reading = runSpeak(env, 'tab-A', '短い返事', 200, speedEnv);
     assert.equal(await reading.exited, 0);
-    assert.equal(timers(env.voiceDir, reading.pid).includes(expected), true, `-r ${rate} の上限は ${expected}ms`);
-    assert.equal(has(env.voiceDir, reading.pid, 'done'), true, `-r ${rate}: 最後まで読む`);
+    assert.deepEqual(limitTimers(env.voiceDir, reading.pid), [expected], label);
+    assert.equal(has(env.voiceDir, reading.pid, 'done'), true, `${label}: 最後まで読む`);
   }
 });
 
@@ -268,7 +269,7 @@ test('AivisSpeech が 1 文目を鳴らす前に失敗して OS の声に切り�
   assert.equal(content(env.voiceDir, reading.pid, 'started'), '一文目です。二文目は少し長い文章です。', 'OS の声で全部読む');
   assert.equal(has(env.voiceDir, reading.pid, 'done'), true);
   assert.equal(has(env.voiceDir, reading.pid, 'osascript'), false, 'AivisSpeech では何も鳴らしていない');
-  //   1 つ目は AivisSpeech の 1 文目（31869）、2 つ目は OS の声（Kyoko、1 秒 8 文字）の全体 19 文字: 19 ÷ 8 × 2.5 + 30 秒 = 35937.5 → 35938
+  //   1 つ目は AivisSpeech の 1 文目（31869）、2 つ目は OS の声（Kyoko、初期の倍率 1.4 で 1 秒 8 文字）の全体 19 文字: 19 ÷ 8 × 2.5 + 30 秒 = 35937.5 → 35938
   assert.deepEqual(limitTimers(env.voiceDir, reading.pid), [31869, 35938]);
 });
 
