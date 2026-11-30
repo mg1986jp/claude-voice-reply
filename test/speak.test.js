@@ -30,8 +30,8 @@ function setup(t) {
   return { dataDir, voiceDir, workDir: path.join(dataDir, 'tmp') };
 }
 
-/** speak.js を Stop フックとして起動する。終わったら終了コードで resolve する */
-function runSpeak({ dataDir, voiceDir }, session, text, durationMs, extraEnv = {}) {
+/** speak.js を Stop フックとして起動する（cwd はフックの入力の作業フォルダ）。終わったら終了コードで resolve する */
+function runSpeak({ dataDir, voiceDir }, session, text, durationMs, extraEnv = {}, cwd = '') {
   const child = spawn(process.execPath, ['--require', FAKE_SAY, SPEAK], {
     env: {
       ...h.envWithoutVoiceReply(),
@@ -43,7 +43,7 @@ function runSpeak({ dataDir, voiceDir }, session, text, durationMs, extraEnv = {
     },
     stdio: ['pipe', 'ignore', 'ignore'],
   });
-  child.stdin.end(JSON.stringify({ session_id: session, last_assistant_message: `本文です。<speak>${text}</speak>`, cwd: '' }));
+  child.stdin.end(JSON.stringify({ session_id: session, last_assistant_message: `本文です。<speak>${text}</speak>`, cwd }));
   const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
   return { pid: child.pid, exited };
 }
@@ -287,6 +287,24 @@ test('声を選んでいる最中（エンジンの応えを待っている間�
   assert.equal(content(env.voiceDir, second.pid, 'started'), '新しい返事');
   assert.equal(has(env.voiceDir, second.pid, 'done'), true);
   assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, 'ロックが残らない');
+});
+
+test('AI_NAME に名前があれば、声に渡す文章の頭で「はい、（名前）です。」と名乗り、なければ要約から読む。作業フォルダの名前は付けない', async (t) => {
+  // [説明, 環境変数, フックの入力の作業フォルダ（cwd）, 声に渡る文章]
+  //   AI_NAME を書かないときは、PC に設定された AI_NAME も受け継がない（runSpeak は h.envWithoutVoiceReply() から始める）
+  const cases = [
+    ['AI_NAME があれば名乗る', { AI_NAME: 'テスト' }, '', 'はい、テストです。\n\n要約です。'],
+    ['AI_NAME があり、作業フォルダ（Windows の形）があっても、フォルダの名前は付けない', { AI_NAME: 'テスト' }, 'C:\\Users\\someone\\_projects\\voice-reply', 'はい、テストです。\n\n要約です。'],
+    ['AI_NAME を書かなければ、要約から読む', {}, '', '要約です。'],
+    ['AI_NAME を書かず、作業フォルダ（Mac の形）があっても、フォルダの名前は付けない', {}, '/Users/someone/_projects/voice-reply', '要約です。'],
+    ['AI_NAME が空白だけなら名乗らず、要約から読む', { AI_NAME: '   ' }, '/Users/someone/_projects/voice-reply', '要約です。'],
+  ];
+  for (const [label, nameEnv, cwd, expected] of cases) {
+    const env = setup(t);
+    const reading = runSpeak(env, 'tab-A', '要約です。', 0, nameEnv, cwd);
+    assert.equal(await reading.exited, 0, label);
+    assert.equal(content(env.voiceDir, reading.pid, 'started'), expected, label);
+  }
 });
 
 test('読み上げが動かない OS では、順番待ちにも入らずに、何もせずに終わる', (t) => {
