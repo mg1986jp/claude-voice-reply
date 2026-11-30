@@ -1,0 +1,47 @@
+# テストとカバレッジ（npm run test:coverage）を、Mac と Windows で流す（issue #22）
+#
+# main の保護は、このワークフローのジョブの名前「test-coverage (mac)」「test-coverage (windows)」を、
+# 通らないと merge できないチェックとして指定する。名前を変えると、PR が「Expected」のまま merge できなくなるので、
+# ジョブの名前（jobs.test-coverage.name）と matrix の os の値は、main の保護の設定と合わせて変える。
+name: test
+
+on:
+  # PR を出したとき・PR に push したとき・閉じた PR を開き直したとき（pull_request の既定の種類）
+  pull_request:
+  # main に入ったとき（PR のあとで main が進んでいても、main そのものが通ることを確かめる）
+  push:
+    branches:
+      - main
+
+# GITHUB_TOKEN は、リポジトリを読むだけにする（ほかの権限は、書かないことで none になる）
+permissions:
+  contents: read
+
+jobs:
+  test-coverage:
+    name: test-coverage (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      # 片方の OS が落ちても、もう片方は最後まで流す（どちらで落ちたかを1回で分かるようにする）
+      fail-fast: false
+      matrix:
+        include:
+          - os: mac
+            runner: macos-latest
+          - os: windows
+            runner: windows-latest
+    steps:
+      # action は commit のハッシュで固定し、版はコメントに書く
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # git の操作はしないので、トークンを残さない
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # 開発用の PC と同じ版（npm run test:coverage は 26.7 以上が要る）
+          node-version: '26.13.1'
+          # 依存がなく、キャッシュするものがない
+          package-manager-cache: false
+      # package.json に依存がないので、npm ci（npm install）はしない
+      - run: npm run test:coverage
