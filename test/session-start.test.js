@@ -3,6 +3,7 @@
  *   node --test test/*.test.js
  *
  * OS は test/fixtures/platform.js で決める（どの OS でも、Mac・Windows・それ以外のふるまいを確かめるため）。
+ * 指示を読めないときと、思いがけない例外が起きたときは、test/fixtures/ の道具（no-prompt.js、stdout-throws.js）で起こす。
  */
 'use strict';
 
@@ -15,6 +16,8 @@ const { readSpeakPrompt } = require('../scripts/lib/prompts');
 
 const SESSION_START = path.join(__dirname, '..', 'scripts', 'session-start.js');
 const PLATFORM = path.join(__dirname, 'fixtures', 'platform.js');
+const NO_PROMPT = path.join(__dirname, 'fixtures', 'no-prompt.js');
+const STDOUT_THROWS = path.join(__dirname, 'fixtures', 'stdout-throws.js');
 
 test('読み上げが動く OS（Mac・Windows）では要約の指示を渡し、それ以外の OS では何も渡さない', (t) => {
   const dataDir = h.makeWorkDir(t);
@@ -33,5 +36,24 @@ test('読み上げが動く OS（Mac・Windows）では要約の指示を渡し�
     });
     assert.equal(result.status, 0, platform);
     assert.equal(result.stdout, expected, platform);
+  }
+});
+
+test('要約の指示を読めないときと、思いがけない例外が起きたときは、何も出さずに終了コード 0 で終わる（セッションの開始を止めない）', (t) => {
+  const dataDir = h.makeWorkDir(t);
+  // [説明, 一緒に読み込む道具]
+  const cases = [
+    ['要約の指示（speak.md）を読めない', NO_PROMPT],
+    ['標準出力に書くと例外が起きる', STDOUT_THROWS],
+  ];
+  for (const [label, fixture] of cases) {
+    const result = spawnSync(process.execPath, ['--require', PLATFORM, '--require', fixture, SESSION_START], {
+      env: { ...h.envWithoutVoiceReply(), CLAUDE_PLUGIN_DATA: dataDir, FAKE_PLATFORM: 'darwin' },
+      input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }),
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, label);
+    assert.equal(result.stdout, '', label);
+    assert.equal(result.stderr, '', `${label}: 例外を外に出さない`);
   }
 });
