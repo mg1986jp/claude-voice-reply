@@ -29,18 +29,21 @@ function lookup(table, key, fallback) {
   return { [key]: fallback, ...table }[key];
 }
 
-/** 環境変数の名前が、voice-reply の設定（VOICE_REPLY_ で始まる）か */
-const isVoiceReplySetting = (name) => name.startsWith('VOICE_REPLY_');
+/**
+ * 環境変数の名前が、読み上げを変える設定か: voice-reply の設定（VOICE_REPLY_ で始まる）と、頭で名乗る名前（AI_NAME。voice-reply の
+ * 設定ではなく、その PC の Claude の名前だが、読む文章の頭が変わる）
+ */
+const isVoiceReplySetting = (name) => name.startsWith('VOICE_REPLY_') || name === 'AI_NAME';
 
 /**
- * 環境変数から、voice-reply の設定（VOICE_REPLY_ で始まるもの）を除いた写しを返す。
+ * 環境変数から、読み上げを変える設定（VOICE_REPLY_ で始まるものと AI_NAME）を除いた写しを返す。
  * テストの子プロセスに渡す環境変数は、これにテストに要る値だけを足す（PC に設定された読み上げの設定を、テストが受け継がないため）
  */
 function envWithoutVoiceReply(env = process.env) {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !isVoiceReplySetting(name)));
 }
 
-/** このテストのプロセスの process.env から、voice-reply の設定（VOICE_REPLY_ で始まるもの）を消す（PC の設定は変わらない） */
+/** このテストのプロセスの process.env から、読み上げを変える設定（VOICE_REPLY_ で始まるものと AI_NAME）を消す（PC の設定は変わらない） */
 function clearVoiceReplyEnv() {
   for (const name of Object.keys(process.env).filter(isVoiceReplySetting)) delete process.env[name];
 }
