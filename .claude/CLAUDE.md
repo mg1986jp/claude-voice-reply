@@ -21,6 +21,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - `package.json` のスクリプトは、テストのファイルの指定で終わらせない。npm は `--` のあとの引数をスクリプトの最後に付け足し、Node はファイルの指定より後ろにあるものをオプションとして読まないので、付け足したオプションが何も言われずに無視される（issue #21）。
 - ファイルの指定なしの `node --test` は使わない。Node は、場所の指定がないと `test/` の下の `.js` をすべて拾い、`test/fixtures/` の偽物のスクリプトまでテストとして流して失敗する。
 - `npm run test:coverage` は、Node.js 26.7 以上で流す。テストが一度も読み込まないファイルも表に出すオプション（`--test-coverage-include-all`）が、26.7.0 で入ったため。
+- PR では、GitHub Actions（`.github/workflows/test.yml`）が Mac（`macos-latest`）と Windows（`windows-latest`）で `npm run test:coverage` を流す。Node の版は開発用の PC と同じ 26.13.1 に固定しているので、PC の Node を上げるときは、ワークフローの `node-version` も合わせて上げる。
 - プラグイン本体は Node.js 18 以上で動くが、古い版でテストを動かす仕組み（テストのファイルを自分で探して並べ、Node に渡すスクリプトなど）は足さない。テストを流すのは開発する人だけなので、新しい版で流せば足りる。`test/run.js` はオプションの順番を並べ直すだけで、ファイルは Node に探させる。
 - Windows の PowerShell から流すときも、`npm test` と `npm run test:coverage` のままで動く。`--` も、引用符で囲まずにそのまま書いてよい（PowerShell 7 で確かめた）。
 - 名前で絞ると、当たるテストがないファイルも、ファイルごとに1件と数えられる（たとえば1件に絞ると、テストは1件だけ流れ、件数は `tests 18` と出る）。
@@ -33,6 +34,9 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 
 ## カバレッジ
 
-- PR を出す前に、Mac と Windows の両方で `npm run test:coverage` を流し、`scripts/` の行・分岐・関数がすべて100%であることを確かめる（分岐の数え方が OS で変わるため、片方だけでは足りない）。100%を切ったら PR を出さない。
-- PR の「何を確かめたか」に、両方の OS の全体のカバレッジ（行・分岐・関数）を書く。
+- push する前に、手元の PC で `npm run test:coverage` を流し、`scripts/` の行・分岐・関数がすべて100%であることを確かめる。100%を切ったら push しない。
+- Mac と Windows の両方の確かめは、GitHub Actions に任せる（分岐の数え方が OS で変わるため、片方だけでは足りない）。チェック「test-coverage (mac)」と「test-coverage (windows)」の両方が通らないと、main に merge できない（main のルールセット）。もう1台の PC で流し直さなくてよい。
+- チェックが落ちたら、Actions のログで落ちたテストか足りないカバレッジを見て直す。ルールセットを止めて merge しない。
+- PR の「何を確かめたか」には、手元で流した OS の全体のカバレッジ（行・分岐・関数）と、Actions の両方のチェックが通ったことを書く。
+- ワークフローのジョブの名前を変えるときは、ルールセットの必須のチェックの名前も合わせて変える。
 - 起こりえない分岐は、プロダクトコードから消す。`node:coverage ignore` は使わない。
