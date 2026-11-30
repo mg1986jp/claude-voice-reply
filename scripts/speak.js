@@ -6,6 +6,7 @@
  *
  * 返事に <speak> タグがあれば、コードの外にある最後の <speak> から </speak> まで（なければ最後まで）の要約だけを読む。
  * </speak> の後ろの文章は読まない。タグがなければ、全文からタグの文字と Markdown を除去して読む（lib/text.js を参照）。
+ * 環境変数 AI_NAME に名前があれば、頭で「はい、（名前）です。」と名乗る（どの PC の Claude の返事かを聞き分けるため。lib/ai-name.js を参照）。
  *
  * 排他制御:
  *   同じタブ（同一セッション）→ 読んでいる本人が新しい返事に気づいて自分の声を止め、新しい方に差し替え
@@ -20,6 +21,7 @@
  *
  * 構成:
  *   lib/text.js          読む文章を作る（OS 非依存）
+ *   lib/ai-name.js       頭で名乗る名前（AI_NAME）を読む（OS 非依存）
  *   lib/speech-queue.js  mkdir ベースの排他制御（OS 非依存）
  *   lib/speech-limit.js  読み上げの時間の上限と、そのタイマー、止めるときの時間の決まり（OS 非依存）
  *   lib/sentences.js     読む文章を文に分ける（OS 非依存。AivisSpeech が使う）
@@ -35,8 +37,8 @@
 'use strict';
 
 const fs = require('node:fs');
-const path = require('node:path');
 const { buildSpeechText, extractLastTurnText } = require('./lib/text');
+const { aiNameGreeting } = require('./lib/ai-name');
 const { SpeechQueue } = require('./lib/speech-queue');
 const { getDataDir, getWorkDir } = require('./lib/paths');
 const { voiceTimeLimitMs, SpeechLimitTimer, STOP_GRACE_MS } = require('./lib/speech-limit');
@@ -71,8 +73,9 @@ async function main() {
   let speechText = buildSpeechText(message);
   if (!speechText) return;
 
-  const folderName = typeof input.cwd === 'string' && input.cwd ? path.basename(input.cwd) : '';
-  if (folderName) speechText = `${folderName}の作業です。\n\n${speechText}`;
+  // 頭で、その PC の Claude の名前（AI_NAME）を名乗る。名前がなければ何も付けない。頭の文も、読み上げの時間の上限の見積もりに入る
+  const greeting = aiNameGreeting(process.env.AI_NAME);
+  if (greeting) speechText = `${greeting}\n\n${speechText}`;
 
   // 読み上げが動かない OS では、何もせずに終わる（使う声を選ぶのは、ロックを取ってから）
   if (!getOsVoice()) return;
