@@ -227,12 +227,22 @@ test('TextProcessor は、CommonMark と同じ行ごとのフェンスでコー�
   }
 });
 
-test('TextProcessor は、長いパスを「ファイル（最後の名前）」にし、表は区切りの行を消して、ほかの行の | を「、」にする', () => {
+test('TextProcessor は、パスを長さにかかわらず置き換えず、そのまま残す', () => {
+  // [説明, 文章]（パスを置き換えないので、文章がそのまま返る）
+  const cases = [
+    ['/ のあとに「名前/」が 2 回以上続く長いパスも、そのまま残す', '設定は /Users/someone/project/README.md にある'],
+    ['末尾が / のパスも、そのまま残す', '出力は /tmp/voice-reply/out/ にできる'],
+    ['~/ で始まる長いパスも、~ ごとそのまま残す', '保存先は ~/.claude/plugins/data/voice-reply/state です'],
+    ['~/ のあとに「名前/」が 1 回だけの短いパスも、そのまま残す', '設定は ~/.claude/settings.json にある'],
+  ];
+  for (const [label, text] of cases) {
+    assert.equal(new TextProcessor().process(text), text, label);
+  }
+});
+
+test('TextProcessor は、表の区切りの行を消し、ほかの行は両端の | を外して、間の | を「、」にする', () => {
   // [説明, 文章, 置き換えたあと]
   const cases = [
-    ['/ のあとに「名前/」が 2 回以上続くパスは、最後の名前だけにする', '設定は /Users/someone/project/README.md にある', '設定は ファイル README.md にある'],
-    ['末尾が / のパスは、最後のフォルダの名前にする', '出力は /tmp/voice-reply/out/ にできる', '出力は ファイル out にできる'],
-    ['「名前/」が 1 回だけのパスは、そのまま残す', '設定は ~/.claude/settings.json にある', '設定は ~/.claude/settings.json にある'],
     ['表: 区切りの行は消し、ほかの行は両端の | を外して、間の | を「、」にする', '| 名前 | 値 |\n| --- | :-: |\n| 速さ | 1.4 |', '名前 、 値 \n\n 速さ 、 1.4'],
   ];
   for (const [label, text, expected] of cases) {
