@@ -61,7 +61,6 @@ class TextProcessor {
     text = this.#replaceCodeBlocks(text);
     text = this.#removeInsightDecoration(text);
     text = this.#replaceUrls(text);
-    text = this.#shortenLongPaths(text);
     text = this.#removeTableSeparators(text);
     text = this.#cleanTableRows(text);
     text = this.#removeHeadings(text);
@@ -96,15 +95,6 @@ class TextProcessor {
 
   #replaceUrls(text) {
     return text.replace(/https?:\/\/[^\s)>\]]+/g, 'URLは省略します');
-  }
-
-  #shortenLongPaths(text) {
-    // Python の \w は日本語も含むため、JS では \p{L}\p{N}_ で同じ範囲にする
-    return text.replace(/(?<![.\p{L}\p{N}_])[~/](?:[^\s/]+\/){2,}[^\s/]*/gu, (p) => {
-      const basename = p.replace(/\/+$/, '').split('/').pop();
-      // 「名前/」が2回以上続く文字列だけに一致するので、basename は空にならない
-      return `ファイル ${basename}`;
-    });
   }
 
   #removeTableSeparators(text) {
