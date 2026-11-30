@@ -1,14 +1,17 @@
 /**
- * 読む文章を作る処理（scripts/lib/text.js）のテスト: 要約のタグの読み方と、コードブロックの置き換え
+ * 読む文章を作る処理（scripts/lib/text.js）のテスト: 要約のタグの読み方、Markdown の除き方、transcript からの取り出し方
  *   node --test test/*.test.js
  *
- * 公開している関数（buildSpeechText、TextProcessor）だけを通して確かめる。
+ * 公開している関数（buildSpeechText、TextProcessor、extractLastTurnText）だけを通して確かめる。
  */
 'use strict';
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { buildSpeechText, TextProcessor } = require('../scripts/lib/text');
+const fs = require('node:fs');
+const path = require('node:path');
+const h = require('./helpers');
+const { buildSpeechText, TextProcessor, extractLastTurnText } = require('../scripts/lib/text');
 
 /** コードブロックのフェンス（文字列の中に ``` を何度も書くと読みにくいため） */
 const FENCE = '```';
@@ -221,5 +224,81 @@ test('TextProcessor は、CommonMark と同じ行ごとのフェンスでコー�
   ];
   for (const [label, text, expected] of cases) {
     assert.equal(new TextProcessor().process(text), expected, label);
+  }
+});
+
+test('TextProcessor は、長いパスを「ファイル（最後の名前）」にし、表は区切りの行を消して、ほかの行の | を「、」にする', () => {
+  // [説明, 文章, 置き換えたあと]
+  const cases = [
+    ['/ のあとに「名前/」が 2 回以上続くパスは、最後の名前だけにする', '設定は /Users/someone/project/README.md にある', '設定は ファイル README.md にある'],
+    ['末尾が / のパスは、最後のフォルダの名前にする', '出力は /tmp/voice-reply/out/ にできる', '出力は ファイル out にできる'],
+    ['「名前/」が 1 回だけのパスは、そのまま残す', '設定は ~/.claude/settings.json にある', '設定は ~/.claude/settings.json にある'],
+    ['表: 区切りの行は消し、ほかの行は両端の | を外して、間の | を「、」にする', '| 名前 | 値 |\n| --- | :-: |\n| 速さ | 1.4 |', '名前 、 値 \n\n 速さ 、 1.4'],
+  ];
+  for (const [label, text, expected] of cases) {
+    assert.equal(new TextProcessor().process(text), expected, label);
+  }
+});
+
+/** transcript の 1 行（JSON の文字列） */
+const line = (entry) => JSON.stringify(entry);
+const userPrompt = (content) => line({ type: 'user', message: { role: 'user', content } });
+const toolResult = () => line({ type: 'user', toolUseResult: { stdout: 'ok' }, message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] } });
+const assistant = (...content) => line({ type: 'assistant', message: { role: 'assistant', content } });
+const textBlock = (text) => ({ type: 'text', text });
+
+test('extractLastTurnText() は、transcript の最後のユーザーの発言より後にある、アシスタントの文章を順に空行でつないで返す', (t) => {
+  const dir = h.makeWorkDir(t);
+  /** transcript の行を改行でつないで書き、そのパスを返す */
+  const write = (name, lines) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, lines.join('\n'));
+    return file;
+  };
+  // [説明, transcript のパスを作る関数, 返す文章]
+  const cases = [
+    ['パスが空なら、空文字', () => '', ''],
+    ['ファイルがなければ、空文字', () => path.join(dir, 'missing.jsonl'), ''],
+    ['ファイルでなければ（フォルダ）、空文字', () => dir, ''],
+    ['空のファイルなら、空文字', () => write('empty.jsonl', []), ''],
+    [
+      '最後のユーザーの発言より後の文章だけを返す（前のターンの返事は返さない）',
+      () => write('turns.jsonl', [userPrompt('前の質問'), assistant(textBlock('前の返事')), userPrompt('今の質問'), assistant(textBlock('今の返事'))]),
+      '今の返事',
+    ],
+    [
+      'ツールの結果（toolUseResult のある user）は発言として数えず、その前の文章も同じターンとして返す。1 行に文章が 2 つあれば順に返す',
+      () => write('tools.jsonl', [
+        userPrompt('質問'),
+        assistant(textBlock('調べます。'), { type: 'tool_use', id: 'tool-1', name: 'Bash', input: {} }),
+        toolResult(),
+        assistant(textBlock('一つ目'), textBlock('二つ目')),
+      ]),
+      '調べます。\n\n一つ目\n\n二つ目',
+    ],
+    [
+      'JSON でない行、null や数の行、message や content が配列でない行、文章でないブロック、ほかの種類の行は飛ばす',
+      () => write('broken.jsonl', [
+        userPrompt('質問'),
+        '{壊れた行',
+        'null',
+        '42',
+        line({ type: 'assistant' }),
+        line({ type: 'assistant', message: { content: '配列でない' } }),
+        assistant(),
+        assistant(null, { type: 'text', text: 5 }, { type: 'thinking', thinking: '考え中' }),
+        line({ type: 'system', content: 'お知らせ' }),
+        assistant(textBlock('読む文章')),
+      ]),
+      '読む文章',
+    ],
+    [
+      'ユーザーの発言がなければ、最初の行までさかのぼる。空白だけの行は飛ばし、\\r\\n と \\r の改行でも行に分ける',
+      () => write('crlf.jsonl', [`${assistant(textBlock('一行目'))}\r`, '   ', `${assistant(textBlock('二行目'))}\r${assistant(textBlock('三行目'))}`]),
+      '一行目\n\n二行目\n\n三行目',
+    ],
+  ];
+  for (const [label, makePath, expected] of cases) {
+    assert.equal(extractLastTurnText(makePath()), expected, label);
   }
 });

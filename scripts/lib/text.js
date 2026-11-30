@@ -14,7 +14,8 @@ const fs = require('node:fs');
 const LINE_WITH_END = /[^\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]*(?:\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029])?/g;
 
 function splitLinesKeepEnds(text) {
-  return (text.match(LINE_WITH_END) || []).filter((line) => line !== '');
+  // LINE_WITH_END は空文字にも一致するので、match() は null を返さない
+  return text.match(LINE_WITH_END).filter((line) => line !== '');
 }
 
 function escapeRegExp(s) {
@@ -101,7 +102,8 @@ class TextProcessor {
     // Python の \w は日本語も含むため、JS では \p{L}\p{N}_ で同じ範囲にする
     return text.replace(/(?<![.\p{L}\p{N}_])[~/](?:[^\s/]+\/){2,}[^\s/]*/gu, (p) => {
       const basename = p.replace(/\/+$/, '').split('/').pop();
-      return basename ? `ファイル ${basename}` : '';
+      // 「名前/」が2回以上続く文字列だけに一致するので、basename は空にならない
+      return `ファイル ${basename}`;
     });
   }
 

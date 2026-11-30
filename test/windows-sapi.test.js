@@ -1,5 +1,6 @@
 /**
- * Windows の声（scripts/voices/windows-sapi.js）のテスト: 速さの倍率から Rate と 1 秒に読む文字数を決める、PowerShell の起動のしかた
+ * Windows の声（scripts/voices/windows-sapi.js）のテスト: 速さの倍率から Rate と 1 秒に読む文字数を決める、PowerShell の起動のしかた。
+ * PowerShell の絶対パス（scripts/lib/windows.js）が、SystemRoot がないときに C:\Windows の下になることも確かめる
  *   node --test test/*.test.js
  *
  * child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えてから読み込むので、PowerShell は起動せず、声も出ない。Windows 以外でも動く。
@@ -8,6 +9,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const h = require('./helpers');
 const fake = require('./fixtures/fake-spawn').install();
 // spawn を差し替えたあとに読み込む（windows-sapi.js は読み込んだ時点で spawn を受け取る）
@@ -137,4 +139,24 @@ test('PowerShell を起動できなかったとき（error）も読み終えた�
   });
   await windowsSapi.create({}).speak('読みます。');
   assert.equal(fake.spawned.length, 1);
+});
+
+test('SystemRoot がないときは、windows.js のパス（WIN_POWERSHELL など）を C:\\Windows\\System32 の下にする', (t) => {
+  const windowsPath = require.resolve('../scripts/lib/windows');
+  const cached = require.cache[windowsPath];
+  // SystemRoot は Windows にはあって Mac にはないので、名前と値の組で取っておき、あったときだけ戻す
+  const savedEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() === 'SYSTEMROOT'));
+  t.after(() => {
+    Object.assign(process.env, savedEnv);
+    require.cache[windowsPath] = cached;
+  });
+  delete process.env.SystemRoot;
+  delete require.cache[windowsPath];
+  const reloaded = require('../scripts/lib/windows');
+  assert.notEqual(reloaded, cached.exports, '読み込み直している');
+  assert.equal(reloaded.WIN_POWERSHELL, path.join('C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
+  const system32 = path.join('C:\\Windows', 'System32') + path.sep;
+  for (const [name, value] of Object.entries(reloaded)) {
+    assert.ok(value.startsWith(system32), `${name}: ${value}`);
+  }
 });

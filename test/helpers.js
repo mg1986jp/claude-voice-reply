@@ -76,6 +76,17 @@ function writeState(workDir, state) {
   writeRawState(workDir, JSON.stringify(state));
 }
 
+/** 読み上げのオン・オフの状態ごとの用意（本物と同じく、データフォルダに disabled があればオフ） */
+const PREPARE_STATE = {
+  on: () => {},
+  off: (dataDir) => realFs.writeFileSync(path.join(dataDir, 'disabled'), ''),
+};
+
+/** 読み上げのオン・オフの状態（'on' か 'off'）を用意する */
+function prepareState(dataDir, state) {
+  PREPARE_STATE[state](dataDir);
+}
+
 /** code を持つ Error（EBUSY など、わざと起こす失敗） */
 function fsError(code) {
   const err = new Error(`${code}: injected by test`);
@@ -157,5 +168,5 @@ function track(promise) {
 
 module.exports = {
   makeWorkDir, lockDir, stateFile, latestFile, readState, writeState, writeRawState, plantLock, plantEmptyLock, lockIdentity,
-  waitFor, track, hookFs, throws, passThrough, fsError, lookup, sleep, envWithoutVoiceReply, clearVoiceReplyEnv,
+  waitFor, track, hookFs, throws, passThrough, fsError, lookup, sleep, envWithoutVoiceReply, clearVoiceReplyEnv, prepareState,
 };

@@ -5,6 +5,7 @@
  * speak.js に渡す環境変数からは、PC に設定された voice-reply の設定（VOICE_REPLY_*）を取り除き、テストに要る値だけを入れる。
  * VOICE_REPLY_ENGINE は初めから os にする（本物の AivisSpeech Engine が動いている PC でも、本物の声を出さないため）。
  * AivisSpeech で読むテストは、テストの中で動く偽のエンジン（test/fixtures/fake-engine.js）につなぐ。
+ * 思いがけない例外は、test/fixtures/acquire-rejects.js で起こす。
  */
 'use strict';
 
@@ -19,6 +20,7 @@ const { startFakeEngine, fail, hold } = require('./fixtures/fake-engine');
 const SPEAK = path.join(__dirname, '..', 'scripts', 'speak.js');
 const FAKE_SAY = path.join(__dirname, 'fixtures', 'fake-say.js');
 const PLATFORM = path.join(__dirname, 'fixtures', 'platform.js');
+const ACQUIRE_REJECTS = path.join(__dirname, 'fixtures', 'acquire-rejects.js');
 
 /** データフォルダと、偽の声の印を書くフォルダを用意する */
 function setup(t) {
@@ -30,22 +32,31 @@ function setup(t) {
   return { dataDir, voiceDir, workDir: path.join(dataDir, 'tmp') };
 }
 
-/** speak.js を Stop フックとして起動する（cwd はフックの入力の作業フォルダ）。終わったら終了コードで resolve する */
-function runSpeak({ dataDir, voiceDir }, session, text, durationMs, extraEnv = {}, cwd = '') {
-  const child = spawn(process.execPath, ['--require', FAKE_SAY, SPEAK], {
+/**
+ * speak.js を Stop フックとして起動し、フックの入力として input（文字列）をそのまま渡す。
+ * fixtures は、偽の声と一緒に読み込む道具。終わったら終了コードで resolve する
+ */
+function startSpeak({ dataDir, voiceDir }, input, extraEnv = {}, fixtures = []) {
+  const child = spawn(process.execPath, ['--require', FAKE_SAY, ...fixtures.flatMap((fixture) => ['--require', fixture]), SPEAK], {
     env: {
       ...h.envWithoutVoiceReply(),
       CLAUDE_PLUGIN_DATA: dataDir,
       FAKE_VOICE_DIR: voiceDir,
-      FAKE_VOICE_MS: String(durationMs),
+      FAKE_VOICE_MS: '0',
       VOICE_REPLY_ENGINE: 'os',
       ...extraEnv,
     },
     stdio: ['pipe', 'ignore', 'ignore'],
   });
-  child.stdin.end(JSON.stringify({ session_id: session, last_assistant_message: `本文です。<speak>${text}</speak>`, cwd }));
+  child.stdin.end(input);
   const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
   return { pid: child.pid, exited };
+}
+
+/** speak.js を Stop フックとして起動する（cwd はフックの入力の作業フォルダ）。終わったら終了コードで resolve する */
+function runSpeak(env, session, text, durationMs, extraEnv = {}, cwd = '') {
+  const input = JSON.stringify({ session_id: session, last_assistant_message: `本文です。<speak>${text}</speak>`, cwd });
+  return startSpeak(env, input, { FAKE_VOICE_MS: String(durationMs), ...extraEnv });
 }
 
 const marker = (voiceDir, pid, name) => path.join(voiceDir, `${pid}.${name}`);
@@ -334,4 +345,86 @@ test('順番待ちの間（声を選ぶ前）に SIGTERM を受けたら、何�
   assert.equal(await waiting.exited, 0);
   assert.equal(has(env.voiceDir, waiting.pid, 'started'), false, '読まない');
   assert.equal(h.readState(env.workDir).requestId, 'other-tab', 'ほかのタブのロックのまま');
+});
+
+test('フックの入力が使えないとき、オフのとき、読む文章がないときは、順番待ちにも入らずに、何も読まずに終わる', async (t) => {
+  const readable = JSON.stringify({ session_id: 'tab-A', last_assistant_message: '<speak>読める返事</speak>' });
+  // [説明, 状態, 環境変数, フックの入力]
+  const cases = [
+    ['フックの入力が null', 'on', {}, 'null'],
+    ['フックの入力が JSON として読めない', 'on', {}, '{'],
+    ['はじめからオフ', 'off', {}, readable],
+    ['データフォルダが渡されない', 'on', { CLAUDE_PLUGIN_DATA: '' }, readable],
+    ['返事も transcript_path もない', 'on', {}, JSON.stringify({ session_id: 'tab-A' })],
+    ['返事が空白だけで、transcript_path が文字列でない', 'on', {}, JSON.stringify({ session_id: 'tab-A', last_assistant_message: ' \n ', transcript_path: 1 })],
+    ['読む文章が空になる返事（空の要約）', 'on', {}, JSON.stringify({ session_id: 'tab-A', last_assistant_message: '<speak></speak>' })],
+  ];
+  for (const [label, state, extraEnv, input] of cases) {
+    const env = setup(t);
+    h.prepareState(env.dataDir, state);
+    const reading = startSpeak(env, input, extraEnv);
+    assert.equal(await reading.exited, 0, label);
+    assert.equal(has(env.voiceDir, reading.pid, 'started'), false, `${label}: 読まない`);
+    assert.equal(fs.existsSync(env.workDir), false, `${label}: 順番待ちのフォルダも作らない`);
+  }
+});
+
+test('返事（last_assistant_message）がないか空白だけなら transcript の直近のターンの要約を読み、session_id がなくても読む', async (t) => {
+  /** transcript を書き、そのパスを返す（直近のターンの返事に要約がある） */
+  const writeTranscript = (env) => {
+    const file = path.join(path.dirname(env.dataDir), 'transcript.jsonl');
+    const lines = [
+      { type: 'user', message: { role: 'user', content: '質問' } },
+      { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '本文です。<speak>記録の要約です。</speak>' }] } },
+    ];
+    fs.writeFileSync(file, lines.map((entry) => JSON.stringify(entry)).join('\n'));
+    return file;
+  };
+  // [説明, フックの入力を作る関数, 声に渡る文章]
+  const cases = [
+    ['返事がなければ、transcript から読む', (env) => ({ session_id: 'tab-A', transcript_path: writeTranscript(env) }), '記録の要約です。'],
+    ['返事が空白だけなら、transcript から読む', (env) => ({ session_id: 'tab-A', last_assistant_message: ' \n ', transcript_path: writeTranscript(env) }), '記録の要約です。'],
+    ['session_id がなくても読む', () => ({ last_assistant_message: '<speak>タブのない返事</speak>' }), 'タブのない返事'],
+  ];
+  for (const [label, makeInput, expected] of cases) {
+    const env = setup(t);
+    const reading = startSpeak(env, JSON.stringify(makeInput(env)));
+    assert.equal(await reading.exited, 0, label);
+    assert.equal(content(env.voiceDir, reading.pid, 'started'), expected, label);
+    assert.equal(has(env.voiceDir, reading.pid, 'done'), true, `${label}: 最後まで読む`);
+    assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, `${label}: ロックが残らない`);
+  }
+});
+
+test('順番待ちの間に同じタブの新しい返事が来たら、前の返事は順番が来る前に読まずに終わり、新しい返事が読まれる', async (t) => {
+  const env = setup(t);
+  fs.mkdirSync(env.workDir);
+  const owner = { requestId: 'other-tab', session: 'tab-X' };
+  h.plantLock(env.workDir, { ...owner, beatAt: Date.now() });
+  const beat = setInterval(() => h.writeState(env.workDir, { ...owner, beatAt: Date.now() }), 300);
+  t.after(() => clearInterval(beat));
+
+  const first = runSpeak(env, 'tab-B', '前の返事', 300);
+  await h.waitFor(() => fs.existsSync(h.latestFile(env.workDir, 'tab-B')), 5000, '前の返事が順番待ちに入る');
+  const second = runSpeak(env, 'tab-B', '新しい返事', 300);
+  assert.equal(await first.exited, 0, '前の返事は、別のタブがロックを持ったままでも、自分で終わる');
+  assert.equal(has(env.voiceDir, first.pid, 'started'), false, '前の返事は読まない');
+  assert.equal(h.readState(env.workDir).requestId, 'other-tab', '別のタブのロックに触らない');
+
+  clearInterval(beat);
+  fs.rmSync(h.stateFile(env.workDir));
+  fs.rmdirSync(h.lockDir(env.workDir)); // 別のタブが読み終わってロックを返す
+  assert.equal(await second.exited, 0);
+  assert.equal(content(env.voiceDir, second.pid, 'started'), '新しい返事');
+  assert.equal(has(env.voiceDir, second.pid, 'done'), true);
+  assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, 'ロックが残らない');
+});
+
+test('思いがけない例外が起きても、何も読まずに終了コード 0 で終わる（例外を外に出すと、終了コードが 1 になる）', async (t) => {
+  const env = setup(t);
+  const input = JSON.stringify({ session_id: 'tab-A', last_assistant_message: '<speak>読まない返事</speak>' });
+  const reading = startSpeak(env, input, {}, [ACQUIRE_REJECTS]);
+  assert.equal(await reading.exited, 0);
+  assert.equal(has(env.voiceDir, reading.pid, 'started'), false, '読まない');
+  assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, 'ロックを残さない');
 });
