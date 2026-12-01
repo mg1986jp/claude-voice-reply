@@ -11,6 +11,8 @@
  *
  * オンにしたときは、読み上げ用の要約の指示（prompts/speak.md）もあわせて渡す。
  * そのセッションの始めにオフで、指示を受け取っていない場合があるため。
+ * オフにしたときと、オンにしたがこの OS に対応する声がないときは、要約は付けなくてよいという指示（prompts/no-speak.md）を渡す。
+ * どちらの指示も、したことを知らせる文のあとに、空行をはさんで付ける。
  * どんなときも終了コード 0 で終わる。
  */
 'use strict';
@@ -18,7 +20,7 @@
 const fs = require('node:fs');
 const { getDataDir } = require('./lib/paths');
 const { isEnabled, setEnabled } = require('./lib/state');
-const { readSpeakPrompt } = require('./lib/prompts');
+const { readSpeakPrompt, readNoSpeakPrompt } = require('./lib/prompts');
 const { getOsVoice } = require('./voices');
 
 function readHookInput() {
@@ -39,6 +41,11 @@ function decideEnabled(args, current) {
   return null;
 }
 
+/** したことを知らせる文に、Claude への指示を空行をはさんで付ける。指示が空なら、知らせる文だけにする */
+function withPrompt(notice, prompt) {
+  return prompt ? `${notice}\n\n${prompt}` : notice;
+}
+
 function buildMessage(input) {
   const dataDir = getDataDir();
   if (!dataDir) {
@@ -57,13 +64,12 @@ function buildMessage(input) {
     return `voice-reply の読み上げを切り替えられなかった（${err.message}）。読み上げは${current ? 'オン' : 'オフ'}のまま。`;
   }
   if (!next) {
-    return 'voice-reply の読み上げをオフにした。これ以降の返事は読み上げられないので、<speak> の要約は付けなくてよい。';
+    return withPrompt('voice-reply の読み上げをオフにした。', readNoSpeakPrompt());
   }
   if (!getOsVoice()) {
-    return 'voice-reply の読み上げをオンにした。ただし、この OS には対応する声がないため、読み上げは動かない。<speak> の要約は付けなくてよい。';
+    return withPrompt('voice-reply の読み上げをオンにした。ただし、この OS には対応する声がないため、読み上げは動かない。', readNoSpeakPrompt());
   }
-  const prompt = readSpeakPrompt();
-  return prompt ? `voice-reply の読み上げをオンにした。\n\n${prompt}` : 'voice-reply の読み上げをオンにした。';
+  return withPrompt('voice-reply の読み上げをオンにした。', readSpeakPrompt());
 }
 
 try {
