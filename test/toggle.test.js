@@ -20,10 +20,16 @@ const PLATFORM = path.join(__dirname, 'fixtures', 'platform.js');
 const NO_PROMPT = path.join(__dirname, 'fixtures', 'no-prompt.js');
 const STDOUT_THROWS = path.join(__dirname, 'fixtures', 'stdout-throws.js');
 
+/**
+ * 要約は付けなくてよいという指示（prompts/no-speak.md）の中身。オフにしたときと、声がないときに Claude に伝える文章の組み立てに使う。
+ * readNoSpeakPrompt() を使わずに、ここで直接読む（prompts.js の不具合を、このテストで見逃さないため）
+ */
+const NO_SPEAK = fs.readFileSync(path.join(__dirname, '..', 'prompts', 'no-speak.md'), 'utf8').replace(/\r\n?/g, '\n').trim();
+
 test('オンにしたとき、読み上げが動く OS（Mac・Windows）では要約の指示を渡し、それ以外の OS では「声がない」と伝える', (t) => {
   const dataDir = h.makeWorkDir(t);
   const withPrompt = `voice-reply の読み上げをオンにした。\n\n${readSpeakPrompt()}`;
-  const noVoice = 'voice-reply の読み上げをオンにした。ただし、この OS には対応する声がないため、読み上げは動かない。<speak> の要約は付けなくてよい。';
+  const noVoice = `voice-reply の読み上げをオンにした。ただし、この OS には対応する声がないため、読み上げは動かない。\n\n${NO_SPEAK}`;
   // [OS, Claude に伝える文章]
   const cases = [
     ['darwin', withPrompt],
@@ -58,7 +64,7 @@ function runToggle(env, input, fixtures = []) {
 const contextOf = (result) => JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
 
 const TURNED_ON = `voice-reply の読み上げをオンにした。\n\n${readSpeakPrompt()}`;
-const TURNED_OFF = 'voice-reply の読み上げをオフにした。これ以降の返事は読み上げられないので、<speak> の要約は付けなくてよい。';
+const TURNED_OFF = `voice-reply の読み上げをオフにした。\n\n${NO_SPEAK}`;
 /** 使えない引数のときの文章 */
 const unusable = (args, state) => `voice-reply の読み上げの切り替えで、引数「${args}」は使えない（使えるのは on と off、または引数なし）。読み上げは${state}のまま。`;
 
@@ -136,6 +142,22 @@ test('オンにしたとき、要約の指示を読めなければ、オンに�
   assert.equal(result.status, 0);
   assert.equal(contextOf(result), 'voice-reply の読み上げをオンにした。');
   assert.equal(stateOf(dataDir), 'on');
+});
+
+test('オフにしたときと、オンにしたが声がないとき、要約は付けなくてよいという指示を読めなければ、したことだけを伝える', (t) => {
+  // [説明, OS, 前の状態, 引数, Claude に伝える文章, あとの状態]
+  const cases = [
+    ['オフにしたとき', 'darwin', 'on', 'off', 'voice-reply の読み上げをオフにした。', 'off'],
+    ['オンにしたが、この OS に対応する声がないとき', 'linux', 'off', 'on', 'voice-reply の読み上げをオンにした。ただし、この OS には対応する声がないため、読み上げは動かない。', 'on'],
+  ];
+  for (const [label, platform, before, args, expected, after] of cases) {
+    const dataDir = h.makeWorkDir(t);
+    h.prepareState(dataDir, before);
+    const result = runToggle({ CLAUDE_PLUGIN_DATA: dataDir, FAKE_PLATFORM: platform }, inputWith({ command_args: args }), [NO_PROMPT]);
+    assert.equal(result.status, 0, label);
+    assert.equal(contextOf(result), expected, label);
+    assert.equal(stateOf(dataDir), after, label);
+  }
 });
 
 test('思いがけない例外が起きても、何も出さずに終了コード 0 で終わる（コマンドの実行を止めない）', (t) => {
