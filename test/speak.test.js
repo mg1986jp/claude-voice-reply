@@ -6,6 +6,7 @@
  * VOICE_REPLY_ENGINE は初めから os にする（本物の AivisSpeech Engine が動いている PC でも、本物の声を出さないため）。
  * AivisSpeech で読むテストは、テストの中で動く偽のエンジン（test/fixtures/fake-engine.js）につなぐ。
  * 思いがけない例外は、test/fixtures/acquire-rejects.js で起こす。
+ * 作業の場所のテストで書き留める「触ったファイル」は、ホームの下の、ないパス（ファイルは作らない）。
  */
 'use strict';
 
@@ -13,9 +14,11 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const h = require('./helpers');
 const { startFakeEngine, fail, hold } = require('./fixtures/fake-engine');
+const { recordTouchedFile, PLACE_MAX_AGE_MS } = require('../scripts/lib/touched-files');
 
 const SPEAK = path.join(__dirname, '..', 'scripts', 'speak.js');
 const FAKE_SAY = path.join(__dirname, 'fixtures', 'fake-say.js');
@@ -316,6 +319,83 @@ test('AI_NAME に名前があれば、声に渡す文章の頭で「はい、（
     const reading = runSpeak(env, 'tab-A', '要約です。', 0, nameEnv, cwd);
     assert.equal(await reading.exited, 0, label);
     assert.equal(content(env.voiceDir, reading.pid, 'started'), expected, label);
+  }
+});
+
+/**
+ * 触ったことにするファイル（ホームの下の、ないパス。ファイルは作らない）と、その場所の読み方。
+ * ホームが git のリポジトリだと、場所がホームになって数えないため、作業の場所のテストは落ちる
+ */
+const PLACE_FILE = path.join(os.homedir(), 'voice-reply-test-place', 'notes', 'a.md');
+const PLACE_READING = 'voice reply test place、notes';
+
+test('その返事で触ったファイルから作業の場所を決め、名乗りに続けて「（場所）の作業です。」と読む。書き留めは取り出して消し、場所は覚えておく', async (t) => {
+  // [説明, 環境変数, 声に渡る文章]
+  const cases = [
+    ['AI_NAME があれば、名乗ってから場所を読む', { AI_NAME: 'テスト' }, `はい、テストです。${PLACE_READING}の作業です。\n\n要約です。`],
+    ['AI_NAME がなくても、場所は読む', {}, `${PLACE_READING}の作業です。\n\n要約です。`],
+  ];
+  for (const [label, nameEnv, expected] of cases) {
+    const env = setup(t);
+    recordTouchedFile(env.workDir, 'tab-A', PLACE_FILE);
+    const reading = runSpeak(env, 'tab-A', '要約です。', 0, nameEnv);
+    assert.equal(await reading.exited, 0, label);
+    assert.equal(content(env.voiceDir, reading.pid, 'started'), expected, label);
+    assert.equal(fs.existsSync(h.touchedFile(env.workDir, 'tab-A')), false, `${label}: 書き留めは取り出して消す`);
+    assert.equal(fs.readFileSync(h.placeFile(env.workDir, 'tab-A'), 'utf8'), PLACE_READING, `${label}: 場所を覚えておく`);
+  }
+});
+
+test('ファイルを触らない返事では、そのタブで最後に分かった場所を読み、ほかのタブの場所は使わない', async (t) => {
+  const env = setup(t);
+  recordTouchedFile(env.workDir, 'tab-A', PLACE_FILE);
+  // [説明, タブ, 声に渡る文章]。順に読ませる
+  const cases = [
+    ['ファイルを触った返事', 'tab-A', `はい、テストです。${PLACE_READING}の作業です。\n\n要約です。`],
+    ['同じタブの、ファイルを触らない返事', 'tab-A', `はい、テストです。${PLACE_READING}の作業です。\n\n要約です。`],
+    ['ほかのタブの、ファイルを触らない返事', 'tab-B', 'はい、テストです。\n\n要約です。'],
+  ];
+  for (const [label, session, expected] of cases) {
+    const reading = runSpeak(env, session, '要約です。', 0, { AI_NAME: 'テスト' });
+    assert.equal(await reading.exited, 0, label);
+    assert.equal(content(env.voiceDir, reading.pid, 'started'), expected, label);
+  }
+});
+
+test('読む文章がない返事でも、書き留めは取り出して場所を覚え、次の返事で使う（次の返事の書き留めに混ざらない）', async (t) => {
+  const env = setup(t);
+  recordTouchedFile(env.workDir, 'tab-A', PLACE_FILE);
+  const silent = startSpeak(env, JSON.stringify({ session_id: 'tab-A', last_assistant_message: '<speak></speak>' }));
+  assert.equal(await silent.exited, 0);
+  assert.equal(has(env.voiceDir, silent.pid, 'started'), false, '読まない');
+  assert.equal(fs.existsSync(h.touchedFile(env.workDir, 'tab-A')), false, '書き留めは取り出してある');
+
+  const next = runSpeak(env, 'tab-A', '要約です。', 0);
+  assert.equal(await next.exited, 0);
+  assert.equal(content(env.voiceDir, next.pid, 'started'), `${PLACE_READING}の作業です。\n\n要約です。`, '覚えておいた場所を読む');
+});
+
+test('古くなった書き留めと場所は、読み上げの最後（読み終わったときも、SIGTERM で終わるときも）に片付け、新しいものは残す', async (t) => {
+  // [説明, 読む時間（ミリ秒）, 環境変数]
+  const cases = [
+    ['読み終わった（finally）', 0, {}],
+    ['SIGTERM を受けた（finishNow）', 10000, { FAKE_SIGTERM_AFTER_START: '200' }],
+  ];
+  const old = (Date.now() - PLACE_MAX_AGE_MS - 60 * 1000) / 1000;
+  for (const [label, durationMs, extraEnv] of cases) {
+    const env = setup(t);
+    fs.mkdirSync(env.workDir);
+    const oldFiles = [h.touchedFile(env.workDir, 'tab-old'), h.placeFile(env.workDir, 'tab-old')];
+    for (const file of oldFiles) {
+      fs.writeFileSync(file, '');
+      fs.utimesSync(file, old, old);
+    }
+    fs.writeFileSync(h.placeFile(env.workDir, 'tab-new'), PLACE_READING);
+
+    const reading = runSpeak(env, 'tab-A', '要約です。', durationMs, extraEnv);
+    assert.equal(await reading.exited, 0, label);
+    for (const file of oldFiles) assert.equal(fs.existsSync(file), false, `${label}: ${path.basename(file)} を片付ける`);
+    assert.equal(fs.existsSync(h.placeFile(env.workDir, 'tab-new')), true, `${label}: 新しいものは残す`);
   }
 });
 

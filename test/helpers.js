@@ -57,8 +57,13 @@ function makeWorkDir(t) {
 
 const lockDir = (workDir) => path.join(workDir, 'lock');
 const stateFile = (workDir) => path.join(workDir, 'state');
-const latestFile = (workDir, session) =>
-  path.join(workDir, `latest-${crypto.createHash('sha256').update(session).digest('hex').slice(0, 16)}`);
+/** タブごとのファイルの名前に使う印（本物と同じく、セッション番号の sha256 の頭 16 文字） */
+const sessionHash = (session) => crypto.createHash('sha256').update(session).digest('hex').slice(0, 16);
+const latestFile = (workDir, session) => path.join(workDir, `latest-${sessionHash(session)}`);
+/** 触ったファイルの書き留め（scripts/lib/touched-files.js） */
+const touchedFile = (workDir, session) => path.join(workDir, `touched-${sessionHash(session)}`);
+/** タブで最後に分かった場所の読み方（scripts/lib/touched-files.js） */
+const placeFile = (workDir, session) => path.join(workDir, `place-${sessionHash(session)}`);
 
 function readState(workDir) {
   return JSON.parse(realFs.readFileSync(stateFile(workDir), 'utf8'));
@@ -167,6 +172,6 @@ function track(promise) {
 }
 
 module.exports = {
-  makeWorkDir, lockDir, stateFile, latestFile, readState, writeState, writeRawState, plantLock, plantEmptyLock, lockIdentity,
+  makeWorkDir, lockDir, stateFile, latestFile, touchedFile, placeFile, readState, writeState, writeRawState, plantLock, plantEmptyLock, lockIdentity,
   waitFor, track, hookFs, throws, passThrough, fsError, lookup, sleep, envWithoutVoiceReply, clearVoiceReplyEnv, prepareState,
 };

@@ -1,11 +1,15 @@
 /**
- * 読み上げの頭で名乗る、その PC の Claude の名前（環境変数 AI_NAME）を読む
+ * 読み上げの頭で名乗る文（その PC の Claude の名前と、作業の場所）を組み立てる
  *
  * 机に何台か PC を並べて声でやり取りしていると、読み上げを聞いても、どの PC の Claude の返事か分からない。
  * そこで、AI_NAME に名前（例：マイ）があれば、読み上げの頭で「はい、マイです。」と名乗る。
  * 頭の 2、3 文字が欠けることがあるので、名前の前に「はい、」を置き、欠けても名前が残るようにする。
  * AI_NAME は voice-reply の設定ではなく「その PC の Claude の名前」なので、VOICE_REPLY_ は付けない（持ち主は claude-sync）。
  * 名前は読み上げの文章にだけ使い、コマンドの引数には入れない（声へは、標準入力や環境変数で文章を渡す）。
+ *
+ * いくつかの作業を並べて進めていると、どの作業の返事かも分からないので、作業の場所が分かれば「（場所）の作業です。」と続ける
+ * （場所の決め方は lib/work-place.js、読み方は lib/place-reading.js を参照）。
+ * 名前と場所は役目が別なので、それぞれ別に読み、空のほうだけ省く。
  */
 'use strict';
 
@@ -30,10 +34,20 @@ function parseAiName(value) {
   return name;
 }
 
-/** 読み上げの頭の文（「はい、（名前）です。」）。名前を使えないときは空文字（何も付けない） */
-function aiNameGreeting(value) {
-  const name = parseAiName(value);
-  return name === null ? '' : `はい、${name}です。`;
+/**
+ * 読み上げの頭の文
+ *   名前と場所がある  「はい、（名前）です。（場所）の作業です。」
+ *   名前だけ          「はい、（名前）です。」
+ *   場所だけ          「（場所）の作業です。」
+ *   どちらもない      空文字（何も付けない）
+ * @param {unknown} aiName AI_NAME の値
+ * @param {string} place   場所の読み方（lib/place-reading.js の joinPlaces() の結果）。分からないときは空文字
+ */
+function buildGreeting(aiName, place = '') {
+  const name = parseAiName(aiName);
+  const nameSentence = name === null ? '' : `はい、${name}です。`;
+  const placeSentence = place === '' ? '' : `${place}の作業です。`;
+  return nameSentence + placeSentence;
 }
 
-module.exports = { parseAiName, aiNameGreeting, AI_NAME_MAX_CHARS };
+module.exports = { parseAiName, buildGreeting, AI_NAME_MAX_CHARS };
