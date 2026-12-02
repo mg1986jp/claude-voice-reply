@@ -7,6 +7,9 @@
  * 返事に <speak> タグがあれば、コードの外にある最後の <speak> から </speak> まで（なければ最後まで）の要約だけを読む。
  * </speak> の後ろの文章は読まない。タグがなければ、全文からタグの文字と Markdown を除去して読む（lib/text.js を参照）。
  * 環境変数 AI_NAME に名前があれば、頭で「はい、（名前）です。」と名乗る（どの PC の Claude の返事かを聞き分けるため。lib/ai-name.js を参照）。
+ * 作業の場所が分かれば、続けて「（場所）の作業です。」と読む（どの作業の返事かを聞き分けるため）。場所は、その返事で Claude が
+ * 読んだり直したりしたファイル（PostToolUse フックの record-touched-file.js が書き留めたもの）から決める（lib/touched-files.js を参照）。
+ * 場所を決められないときや失敗したときは、場所を読まずに、そのまま読み上げる。
  *
  * 排他制御:
  *   同じタブ（同一セッション）→ 読んでいる本人が新しい返事に気づいて自分の声を止め、新しい方に差し替え
@@ -27,7 +30,10 @@
  *
  * 構成:
  *   lib/text.js          読む文章を作る（OS 非依存）
- *   lib/ai-name.js       頭で名乗る名前（AI_NAME）を読む（OS 非依存）
+ *   lib/ai-name.js       頭で名乗る文（AI_NAME の名前と、作業の場所）を組み立てる（OS 非依存）
+ *   lib/touched-files.js 触ったファイルの書き留めを取り出し、その返事の作業の場所を決める（OS 非依存）
+ *   lib/work-place.js    触ったファイルから作業の場所を決める（OS 非依存）
+ *   lib/place-reading.js 作業の場所を読む文字に直す（OS 非依存）
  *   lib/speech-queue.js  mkdir ベースの排他制御（OS 非依存）
  *   lib/speech-limit.js  読み上げの時間の上限と、そのタイマー、止めるときの時間の決まり（OS 非依存）
  *   lib/sentences.js     読む文章を文に分ける（OS 非依存。AivisSpeech が使う）
@@ -37,7 +43,8 @@
  *
  * 読み上げがオフ（/voice-reply:toggle off）のときは、何もせずにすぐ終わる。
  * 順番待ちのあいだにオフにされたときも、順番が来た時点で確かめ直して、読まずに終わる。
- * 一時ファイルはプラグインのデータフォルダ（CLAUDE_PLUGIN_DATA）の tmp/ に置き、読み上げの最後に、古くなったものを片付ける。
+ * 一時ファイル（順番待ちのファイル、触ったファイルの書き留め、最後に分かった場所）はプラグインのデータフォルダ（CLAUDE_PLUGIN_DATA）の
+ * tmp/ に置き、読み上げの最後に、古くなったものを片付ける。
  * AivisSpeech の WAV は audio/ に置き、鳴らし終えたらすぐに消す。
  * 声と速さの設定は voices/ の各ファイルを参照。Node の標準モジュールだけで動く（npm パッケージ不要）。
  */
@@ -45,7 +52,8 @@
 
 const fs = require('node:fs');
 const { buildSpeechText, extractLastTurnText } = require('./lib/text');
-const { aiNameGreeting } = require('./lib/ai-name');
+const { buildGreeting } = require('./lib/ai-name');
+const { replyPlace, cleanupPlaceFiles } = require('./lib/touched-files');
 const { SpeechQueue } = require('./lib/speech-queue');
 const { getDataDir, getWorkDir } = require('./lib/paths');
 const { voiceTimeLimitMs, SpeechLimitTimer, STOP_GRACE_MS } = require('./lib/speech-limit');
@@ -72,6 +80,14 @@ async function main() {
 
   const sessionId = typeof input.session_id === 'string' ? input.session_id : '';
 
+  // 読み上げが動かない OS では、何もせずに終わる（使う声を選ぶのは、ロックを取ってから）
+  if (!getOsVoice()) return;
+  const workDir = getWorkDir(dataDir);
+
+  // その返事の作業の場所。返事の文章がなくて読まないときも、書き留めは先に取り出す（次の返事の分に混ざらないため）。
+  // 順番待ちの前に決める（待っている間に、次の返事の書き留めが始まるため）
+  const place = replyPlace(workDir, sessionId);
+
   let message = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : '';
   if (!message.trim()) {
     message = extractLastTurnText(typeof input.transcript_path === 'string' ? input.transcript_path : '');
@@ -81,13 +97,11 @@ async function main() {
   let speechText = buildSpeechText(message);
   if (!speechText) return;
 
-  // 頭で、その PC の Claude の名前（AI_NAME）を名乗る。名前がなければ何も付けない。頭の文も、読み上げの時間の上限の見積もりに入る
-  const greeting = aiNameGreeting(process.env.AI_NAME);
+  // 頭で、その PC の Claude の名前（AI_NAME）と、作業の場所を名乗る。どちらもなければ何も付けない。頭の文も、読み上げの時間の上限の見積もりに入る
+  const greeting = buildGreeting(process.env.AI_NAME, place);
   if (greeting) speechText = `${greeting}\n\n${speechText}`;
 
-  // 読み上げが動かない OS では、何もせずに終わる（使う声を選ぶのは、ロックを取ってから）
-  if (!getOsVoice()) return;
-  const queue = new SpeechQueue(sessionId, getWorkDir(dataDir));
+  const queue = new SpeechQueue(sessionId, workDir);
   let voice = null;
   // ターミナルでのコピーの見張り。読み上げの間だけ動かす
   let copyWatcher = null;
@@ -97,6 +111,7 @@ async function main() {
     copyWatcher?.stop();
     queue.release();
     queue.cleanupTempFiles();
+    cleanupPlaceFiles(workDir);
     process.exit(0);
   };
   const handleSignal = () => {
@@ -147,6 +162,7 @@ async function main() {
     clearTimeout(graceTimer);
     queue.release();
     queue.cleanupTempFiles();
+    cleanupPlaceFiles(workDir);
   }
 }
 

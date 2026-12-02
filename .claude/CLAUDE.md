@@ -2,18 +2,20 @@
 
 ## 仕組み
 
-フックを3つ使います（`hooks/hooks.json`）。
+フックを4つ使います（`hooks/hooks.json`）。
 
 | フック | スクリプト | 役割 |
 | :- | :- | :- |
 | SessionStart | `scripts/session-start.js` | 要約の指示（`prompts/speak.md`）を Claude に渡す。新しいセッション、再開、`/clear`、圧縮のたびに動く |
 | UserPromptExpansion | `scripts/toggle.js` | `/voice-reply:toggle` を受けて、オン・オフを切り替える |
-| Stop | `scripts/speak.js` | 返事を読み上げる（バックグラウンドで動く） |
+| PostToolUse | `scripts/record-touched-file.js` | Read・Edit・Write・NotebookEdit で扱ったファイルのパスを書き留める（バックグラウンドで動く。matcher でこの4つに絞る） |
+| Stop | `scripts/speak.js` | 返事を読み上げる（バックグラウンドで動く）。読む前に、書き留めたファイルから作業の場所を決める |
 
 | ファイル・フォルダ | 内容 |
 | :- | :- |
 | `prompts/` | Claude への指示。`speak.md` は要約の指示（セッションの始めと、オンにしたときに渡す）、`no-speak.md` は要約は付けなくてよいという指示（オフにしたときと、オンにしたがこの OS に対応する声がないときに渡す）。指示を直すときは、ここのファイルだけを直します。フックがしたことを知らせる文（切り替えた、切り替えられなかった など）は、スクリプトに書きます |
-| `scripts/lib/` | 読む文章を作る処理、文に分ける処理（`sentences.js`）、WAV を鳴らす処理（`wav-player.js`）、OS の声の速さの倍率を読む処理（`os-speed.js`）、頭で名乗る名前を読む処理（`ai-name.js`）、排他制御（差し替え・順番待ち）、読み上げの時間の上限、オン・オフの状態など |
+| `scripts/lib/` | 読む文章を作る処理、文に分ける処理（`sentences.js`）、WAV を鳴らす処理（`wav-player.js`）、OS の声の速さの倍率を読む処理（`os-speed.js`）、頭で名乗る文を組み立てる処理（`ai-name.js`）、排他制御（差し替え・順番待ち）、読み上げの時間の上限、オン・オフの状態など |
+| `scripts/lib/work-place.js`、`place-reading.js`、`touched-files.js` | 作業の場所を読む処理。`work-place.js` は触ったファイルから場所を決め、`place-reading.js` は場所を読む文字に直す（どちらも OS に依存せず、パスの扱いとファイルを調べる処理を引数で受け取るので、テストでは偽のパスで確かめる）。`touched-files.js` は書き留めの書き足しと取り出し、最後に分かった場所の保存をする |
 | `scripts/lib/terminal-copy-watcher.js` | 読み上げの間だけ、ターミナルでのコピーを見張る処理（Mac は `osascript`、Windows は Windows PowerShell の子プロセスで見張る）。ターミナルとして扱うアプリの一覧（`TERMINAL_APPS`）もここに置きます。アプリを足すときは、この一覧だけを直します |
 | `scripts/voices/` | 声ごとの読み上げ処理（`mac-say.js`、`windows-sapi.js`、`aivisspeech.js`）と、倍率から OS の声の速さ（`say -r` の値、Rate）を引く表、速さの設定から1秒に読む文字数を見積もる処理。どの声で読むかは `index.js` で決めます。声を足すときは、ここにファイルを足して `index.js` で選べるようにします。1秒に読む文字数（`charsPerSecond()`）を持たない声では、時間の上限を設けません |
 | `skills/toggle/` | `/voice-reply:toggle` コマンド |
@@ -74,6 +76,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - テストでは本物の声も音も出さない。声を出す子プロセス（`say`、PowerShell、`osascript`）は偽物にし、Mac として動いていることにするテストもあるので、Windows でも Mac 向けの処理まで確かめられる。
 - AivisSpeech Engine は、テストの中で動く偽のエンジンを使う。本物のエンジンが動いている PC でも、本物にはつながない。
 - PC に `VOICE_REPLY_*` や `AI_NAME` の環境変数を設定していても、テストはそれを受け継がない（テストに要る値だけを使う）。
+- 作業の場所のテストのうち、本物の PC の決め方で確かめるもの（`speak.js` と `touched-files.js` のテストの一部）は、ホームの下の、ないパス（`~/voice-reply-test-place/notes/a.md`）を触ったことにする。ファイルは作らない。ホームそのものが git のリポジトリの PC では、場所がホームになって数えないため、これらのテストは落ちる。
 
 ## カバレッジ
 
