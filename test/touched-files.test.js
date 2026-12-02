@@ -136,6 +136,32 @@ test('replyPlace は、env を作れないときや、場所を書いておけ�
   assert.equal(replyPlace(workDir, 'tab-A', macEnv), '', '場所を書いておけない');
 });
 
+test('replyPlace は、最後に分かった場所を使ったときも、その時刻を新しくする（片付けまでの時間は、最後に使ってから数える）', (t) => {
+  const workDir = h.makeWorkDir(t);
+  const old = (Date.now() - PLACE_MAX_AGE_MS - 60 * 1000) / 1000;
+  const used = h.placeFile(workDir, 'tab-A');
+  const unused = h.placeFile(workDir, 'tab-B');
+  for (const file of [used, unused]) {
+    fs.writeFileSync(file, 'notes');
+    fs.utimesSync(file, old, old);
+  }
+  const before = Date.now();
+  assert.equal(replyPlace(workDir, 'tab-A', macEnv), 'notes', 'ファイルを触らない返事は、最後に分かった場所を読む');
+  // ファイルの時刻は、ファイルシステムによっては秒より細かく持たないので、1 秒の幅で比べる
+  assert.ok(fs.statSync(used).mtimeMs >= before - 1000, '使った場所の時刻を新しくする');
+  cleanupPlaceFiles(workDir);
+  assert.equal(fs.existsSync(used), true, '使った場所は、片付けで消えない');
+  assert.equal(fs.existsSync(unused), false, '使わなかった古い場所は、片付けで消える');
+});
+
+test('replyPlace は、最後に分かった場所の時刻を新しくできないときは、場所を読まない（空文字）', (t) => {
+  const workDir = h.makeWorkDir(t);
+  fs.writeFileSync(h.placeFile(workDir, 'tab-A'), 'notes');
+  const restore = h.hookFs('utimesSync', { [h.placeFile(workDir, 'tab-A')]: { other: h.throws('EPERM') } });
+  t.after(restore);
+  assert.equal(replyPlace(workDir, 'tab-A', macEnv), '');
+});
+
 test('replyPlace の env の初期値は、この PC の本物（ホームの下の、ないパスでも、ホームのあとから読む）', (t) => {
   const workDir = h.makeWorkDir(t);
   // ないパスなので、ファイルは作らない。ホームが git のリポジトリだと、場所がホームになって数えないため、このテストは落ちる

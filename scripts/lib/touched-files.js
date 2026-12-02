@@ -4,7 +4,9 @@
  * PostToolUse フック（record-touched-file.js）が、Claude が読んだり直したりしたファイルのパスを、タブ（セッション）ごとの
  * touched-<タブ> に1行ずつ書き足す。Stop フック（speak.js）が replyPlace() で取り出して、その返事の作業の場所を決める。
  *   取り出すときは、名前を変えてから読んで消す。名前を変えたあとに書き足された分は新しい touched-<タブ> に入り、次の返事の分になる
- *   場所が分かった返事では、その読み方を place-<タブ> に書いておき、場所が分からない返事（ファイルを触らない返事など）で使う
+ *   場所が分かった返事では、その読み方を place-<タブ> に書いておき、場所が分からない返事（ファイルを触らない返事など）で使う。
+ *   使ったときも、place-<タブ> の時刻を新しくする（片付けまでの時間を「最後に使ってから」数え、ファイルを触らずに話すだけのタブでも、
+ *   場所が消えないようにするため）
  * どちらもデータフォルダの tmp/ に置き、PLACE_MAX_AGE_MS より長く更新されていなければ、読み上げの最後に片付ける。
  * OS に依存しない（Node の標準モジュールだけ）。
  */
@@ -16,7 +18,10 @@ const path = require('node:path');
 const { workPlaces, systemPlaceEnv } = require('./work-place');
 const { readPlace, joinPlaces } = require('./place-reading');
 
-/** これより長く更新されていない書き留めと「最後に分かった場所」は片付ける（lib/speech-queue.js のタブごとの一時ファイルと同じ） */
+/**
+ * これより長く更新されていない書き留めと「最後に分かった場所」は片付ける（lib/speech-queue.js のタブごとの一時ファイルと同じ）。
+ * 「最後に分かった場所」は使うたびに時刻を新しくするので、最後に使ってから数える
+ */
 const PLACE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 /** 片付けの対象: touched-<タブ>、その取り出し中のもの（touched-<タブ>.<PID>）、place-<タブ>、その書きかけ（place-<タブ>.<PID>） */
 const PLACE_FILE_PATTERN = /^(?:touched|place)-[0-9a-f]{16}(?:\.\d+)?$/;
@@ -69,18 +74,28 @@ function saveLastPlace(workDir, sessionId, place) {
   fs.renameSync(tmp, file);
 }
 
-/** 書いておいた場所の読み方。なければ空文字 */
-function loadLastPlace(workDir, sessionId) {
+/**
+ * 書いておいた場所の読み方を使う。なければ空文字。
+ * 使ったときは、ファイルの時刻を新しくする（片付けまでの時間を、最後に使ってから数えるため）。時刻を新しくできないときは例外を出す
+ * （場所を書いておけないときと同じく、replyPlace() は場所を読まない）
+ */
+function useLastPlace(workDir, sessionId) {
+  const file = placePath(workDir, sessionId);
+  let place;
   try {
-    return fs.readFileSync(placePath(workDir, sessionId), 'utf8');
+    place = fs.readFileSync(file, 'utf8');
   } catch {
     return '';
   }
+  const now = new Date();
+  fs.utimesSync(file, now, now);
+  return place;
 }
 
 /**
  * その返事の作業の場所の読み方（触った順に「と」でつないだもの）。
- * その返事で場所が分からないときは、そのタブで最後に分かった場所。それもないときや、途中で失敗したときは空文字（場所を読まない）
+ * その返事で場所が分からないときは、そのタブで最後に分かった場所（使ったら、その時刻を新しくする）。
+ * それもないときや、途中で失敗したときは空文字（場所を読まない）
  * @param {() => object} makeEnv lib/work-place.js の workPlaces() に渡す env を作る。テストで差し替える
  */
 function replyPlace(workDir, sessionId, makeEnv = systemPlaceEnv) {
@@ -88,7 +103,7 @@ function replyPlace(workDir, sessionId, makeEnv = systemPlaceEnv) {
     const files = takeTouchedFiles(workDir, sessionId);
     const env = makeEnv();
     const place = joinPlaces(workPlaces(files, env).map((p) => readPlace(p.dir, env)));
-    if (place === '') return loadLastPlace(workDir, sessionId);
+    if (place === '') return useLastPlace(workDir, sessionId);
     saveLastPlace(workDir, sessionId, place);
     return place;
   } catch {

@@ -21,6 +21,7 @@ const realFs = {
   mkdirSync: fs.mkdirSync,
   readdirSync: fs.readdirSync,
   rmSync: fs.rmSync,
+  utimesSync: fs.utimesSync,
 };
 const realStatSync = realFs.statSync;
 

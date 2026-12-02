@@ -362,6 +362,19 @@ test('ファイルを触らない返事では、そのタブで最後に分か�
   }
 });
 
+test('ファイルを触らずに話すだけのタブでは、最後に分かった場所を読むときに時刻を新しくするので、読み上げの最後の片付けで消さない', async (t) => {
+  const env = setup(t);
+  fs.mkdirSync(env.workDir);
+  const old = (Date.now() - PLACE_MAX_AGE_MS - 60 * 1000) / 1000;
+  fs.writeFileSync(h.placeFile(env.workDir, 'tab-A'), PLACE_READING);
+  fs.utimesSync(h.placeFile(env.workDir, 'tab-A'), old, old);
+
+  const reading = runSpeak(env, 'tab-A', '要約です。', 0);
+  assert.equal(await reading.exited, 0);
+  assert.equal(content(env.voiceDir, reading.pid, 'started'), `${PLACE_READING}の作業です。\n\n要約です。`, '最後に分かった場所を読む');
+  assert.equal(fs.existsSync(h.placeFile(env.workDir, 'tab-A')), true, '読み上げの最後の片付けで消さない');
+});
+
 test('読む文章がない返事でも、書き留めは取り出して場所を覚え、次の返事で使う（次の返事の書き留めに混ざらない）', async (t) => {
   const env = setup(t);
   recordTouchedFile(env.workDir, 'tab-A', PLACE_FILE);
