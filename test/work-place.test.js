@@ -35,19 +35,23 @@ const PLACE_PATH = new Map([
 
 /**
  * 偽の env。repos は git のリポジトリの一番上のフォルダ（その下に .git があることにする）。
- * realPath は、表にあるパスだけ置き換え、ほかはそのまま返す（短い名前を長い名前にそろえる、シンボリックリンクをたどる、などをまねる）
+ * realPath は、表にあるパスだけ置き換え、ほかはそのまま返す（短い名前を長い名前にそろえる、シンボリックリンクをたどる、などをまねる）。
+ * home は OS が返すホーム（os.homedir() にあたる）で、本物の systemPlaceEnv() と同じく、本当のパスのホーム（env.home）と、
+ * 場所を決めるパスの形のホーム（env.homePlacePath）の 2 つにする
  */
 function fakeEnv({ pathApi, home, repos = [], ignoredDirs = [], realPaths = {} }) {
   const key = COMPARE_KEY.get(pathApi);
   const gitEntries = new Set(repos.map((repo) => key(pathApi.join(repo, '.git'))));
   const fakeRealPath = (p) => h.lookup(realPaths, p, p);
+  const placePath = PLACE_PATH.get(pathApi)(fakeRealPath);
   return {
     pathApi,
-    home,
+    home: fakeRealPath(home),
+    homePlacePath: placePath(home),
     ignoredDirs,
     exists: (p) => gitEntries.has(key(p)),
     realPath: fakeRealPath,
-    placePath: PLACE_PATH.get(pathApi)(fakeRealPath),
+    placePath,
   };
 }
 
@@ -321,6 +325,66 @@ test('Mac の形: NFC と NFD（濁点を分けた形）のどちらの形で渡
   }
 });
 
+/** 触ったファイルから場所を決め、その読み方を並べる（workPlaces() と readPlace() を続けて使う） */
+const readPlaces = (files, env) => workPlaces(files, env).map((p) => readPlace(p.dir, env));
+
+test('Mac の形: ホームがほかの場所へのリンクの PC でも、ホームの下とグーグルドライブを、ホームのあとから読む', () => {
+  const myDrive = '/Users/taro/Library/CloudStorage/GoogleDrive-taro1234@gmail.com/マイドライブ';
+  const env = fakeEnv({
+    pathApi: path.posix,
+    home: MAC_HOME,
+    repos: ['/Users/taro/_projects/voice-reply'],
+    // /Users/taro は /Volumes/Data/taro へのリンク
+    realPaths: {
+      '/Users/taro': '/Volumes/Data/taro',
+      '/Users/taro/_projects/voice-reply': '/Volumes/Data/taro/_projects/voice-reply',
+      [`${myDrive}/020_家族共有`]: '/Volumes/Data/taro/Library/CloudStorage/GoogleDrive-taro1234@gmail.com/マイドライブ/020_家族共有',
+    },
+  });
+  assert.equal(env.home, '/Volumes/Data/taro', '数えない場所とホームそのものを外すときのホームは、本当のパス');
+  assert.equal(env.homePlacePath, MAC_HOME, '読み方用のホームは、場所と同じ形');
+  // [説明, 触ったファイル（触った順）, 読み方]
+  const cases = [
+    ['ホームの下のリポジトリ', ['/Users/taro/_projects/voice-reply/README.md'], ['projects、voice reply']],
+    ['グーグルドライブ', [`${myDrive}/020_家族共有/メモ.md`], ['グーグルドライブ、taro 1 2 3 4、家族共有']],
+    ['ホームの直下（本当のパスでホームそのものと比べて、数えない）', ['/Users/taro/.zshrc'], []],
+  ];
+  for (const [label, files, expected] of cases) {
+    assert.deepEqual(readPlaces(files, env), expected, label);
+  }
+});
+
+test('Mac の形: ホームの名前が NFD の PC でも、NFC と NFD のどちらの形で渡したファイルも、ホームのあとから読む', () => {
+  // OS が返すホームも、ディスクの上の名前も NFD
+  const nfdHome = '/Users/じろう'.normalize('NFD');
+  const nfcHome = nfdHome.normalize('NFC');
+  const myDrive = `${nfcHome}/Library/CloudStorage/GoogleDrive-taro1234@gmail.com/マイドライブ`;
+  const env = fakeEnv({ pathApi: path.posix, home: nfdHome, realPaths: { [nfcHome]: nfdHome } });
+  assert.equal(env.home, nfdHome, '数えない場所とホームそのものを外すときのホームは、本当のパス（NFD のまま）');
+  assert.equal(env.homePlacePath, nfcHome, '読み方用のホームは、場所と同じく NFC');
+  // [説明, 触ったファイル（触った順）, 読み方]
+  const cases = [
+    ['NFC の形で渡したファイル', [`${nfcHome}/notes/a.md`], ['notes']],
+    ['NFD の形で渡したファイル', [`${nfcHome}/notes/a.md`.normalize('NFD')], ['notes']],
+    ['グーグルドライブ（NFD の形で渡した）', [`${myDrive}/020_家族共有/メモ.md`.normalize('NFD')], ['グーグルドライブ、taro 1 2 3 4、家族共有']],
+    ['ホームの直下（本当のパスでホームそのものと比べて、数えない）', [`${nfcHome}/.zshrc`], []],
+  ];
+  for (const [label, files, expected] of cases) {
+    assert.deepEqual(readPlaces(files, env), expected, label);
+  }
+});
+
+test('Windows の形: ホームが短い名前で返る PC でも、読み方用のホームは本当のパスにそろえ、ホームのあとから読む', () => {
+  const env = fakeEnv({
+    pathApi: path.win32,
+    home: 'C:\\Users\\TARO~1',
+    realPaths: { 'C:\\Users\\TARO~1': WIN_HOME, 'C:\\Users\\TARO~1\\notes\\a.md': 'C:\\Users\\taro\\notes\\a.md' },
+  });
+  assert.equal(env.home, WIN_HOME, '数えない場所とホームそのものを外すときのホームは、本当のパス');
+  assert.equal(env.homePlacePath, WIN_HOME, '読み方用のホームも、Windows は本当のパス');
+  assert.deepEqual(readPlaces(['C:\\Users\\TARO~1\\notes\\a.md'], env), ['notes']);
+});
+
 test('givenPath は、渡されたパスを絶対パスにして（「.」と「..」と終わりの区切りをまとめる）、NFC にそろえる', () => {
   // [説明, 渡すパス, 結果]
   const cases = [
@@ -375,6 +439,7 @@ test('systemPlaceEnv は、一時フォルダと記憶を書く場所（Mac な�
     assert.equal(placeEnv.exists, fs.existsSync, `${label}: .git は本物の fs で探す`);
     assert.equal(placeEnv.realPath, realPath, label);
     assert.equal(placeEnv.placePath, SYSTEM_PLACE_PATH.get(path), `${label}: 場所を決めるパスも、OS を偽っても変わらない`);
+    assert.equal(placeEnv.homePlacePath, SYSTEM_PLACE_PATH.get(path)(os.homedir()), `${label}: 読み方用のホームは、ホームを場所を決めるパスにしたもの`);
   }
   // 初期値は、このプロセスの環境変数と OS
   assert.equal(systemPlaceEnv().home, realPath(os.homedir()));

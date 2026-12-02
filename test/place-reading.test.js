@@ -11,8 +11,8 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { readPlace, joinPlaces, readAccount, readFolderName } = require('../scripts/lib/place-reading');
 
-const MAC = { pathApi: path.posix, home: '/Users/taro' };
-const WIN = { pathApi: path.win32, home: 'C:\\Users\\taro' };
+const MAC = { pathApi: path.posix, homePlacePath: '/Users/taro' };
+const WIN = { pathApi: path.win32, homePlacePath: 'C:\\Users\\taro' };
 const CLOUD = '/Users/taro/Library/CloudStorage';
 /** 濁点を分けた形（NFD）の「マイドライブ」。Mac のファイル名はこの形のことがある */
 const MY_DRIVE_NFD = 'マイドライブ'.normalize('NFD');

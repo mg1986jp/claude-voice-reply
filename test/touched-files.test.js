@@ -17,10 +17,14 @@ const h = require('./helpers');
 const { recordTouchedFile, takeTouchedFiles, replyPlace, cleanupPlaceFiles, PLACE_MAX_AGE_MS } = require('../scripts/lib/touched-files');
 const { givenPath } = require('../scripts/lib/work-place');
 
-/** 偽の env（Mac の形）。.git は voice-reply にだけあり、本当のパスはそのまま。場所を決めるパスは、本物と同じく渡されたパス */
+/**
+ * 偽の env（Mac の形）。.git は voice-reply にだけあり、本当のパスはそのまま。場所を決めるパスは、本物と同じく渡されたパス
+ * （ホームはリンクでも NFD でもないので、本当のパスのホームと、読み方用のホームは同じ）
+ */
 const macEnv = () => ({
   pathApi: path.posix,
   home: '/Users/taro',
+  homePlacePath: '/Users/taro',
   ignoredDirs: ['/private/tmp'],
   exists: (p) => p === '/Users/taro/_projects/voice-reply/.git',
   realPath: (p) => p,
@@ -29,7 +33,8 @@ const macEnv = () => ({
 /** 偽の env（Windows の形）。.git はどこにもなく、本当のパスはそのまま。場所を決めるパスは、本物と同じく本当のパス */
 const winEnv = () => {
   const realPath = (p) => p;
-  return { pathApi: path.win32, home: 'C:\\Users\\taro', ignoredDirs: [], exists: () => false, realPath, placePath: realPath };
+  const home = 'C:\\Users\\taro';
+  return { pathApi: path.win32, home, homePlacePath: home, ignoredDirs: [], exists: () => false, realPath, placePath: realPath };
 };
 
 /** テストごとの、まだない作業フォルダ（データフォルダの tmp/ にあたる） */
