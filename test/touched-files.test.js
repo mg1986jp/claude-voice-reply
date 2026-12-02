@@ -19,12 +19,13 @@ const { givenPath } = require('../scripts/lib/work-place');
 
 /**
  * 偽の env（Mac の形）。.git は voice-reply にだけあり、本当のパスはそのまま。場所を決めるパスは、本物と同じく渡されたパス
- * （ホームはリンクでも NFD でもないので、本当のパスのホームと、読み方用のホームは同じ）
+ * （ホームはリンクでも NFD でもないので、本当のパスのホームと、読み方用の 2 つのホームは同じ）
  */
 const macEnv = () => ({
   pathApi: path.posix,
   home: '/Users/taro',
   homePlacePath: '/Users/taro',
+  realHomePlacePath: '/Users/taro',
   ignoredDirs: ['/private/tmp'],
   exists: (p) => p === '/Users/taro/_projects/voice-reply/.git',
   realPath: (p) => p,
@@ -34,7 +35,7 @@ const macEnv = () => ({
 const winEnv = () => {
   const realPath = (p) => p;
   const home = 'C:\\Users\\taro';
-  return { pathApi: path.win32, home, homePlacePath: home, ignoredDirs: [], exists: () => false, realPath, placePath: realPath };
+  return { pathApi: path.win32, home, homePlacePath: home, realHomePlacePath: home, ignoredDirs: [], exists: () => false, realPath, placePath: realPath };
 };
 
 /** テストごとの、まだない作業フォルダ（データフォルダの tmp/ にあたる） */

@@ -17,10 +17,12 @@
  *                                  同じフォルダをショートカットとふつうの道の両方で触ると、2 つの場所になる。
  *                                  Windows は本当のパス（短い名前と大文字・小文字をそろえる。グーグルドライブのショートカットは .lnk のファイルで、
  *                                  パスの途中に入らないので、本当のパスにしても先の場所へ移らない）
- * ホームも 2 つの形で持つ。数えないフォルダとホームそのものを外すときは本当のパス（home）、読み方でホームの下かを見るときは、
- * まず場所と同じ形（homePlacePath。lib/place-reading.js の readPlace() が使う）。ホームがほかの場所へのリンクの PC や、
- * ホームの名前が NFD の PC でも、場所とホームの形が食い違わないようにするため。読み方では、homePlacePath の下でなければ
- * home の下かも見る（ホームがリンクの PC で、Claude がリンク先の形のパスを渡したときのため）。
+ * ホームは、本当のパスと、場所と同じ作り方（場所を決めるパス）にしたものの両方で持つ。数えないフォルダとホームそのものを外すときは、
+ * 本当のパス（home）。読み方でホームの下かを見るとき（lib/place-reading.js の readPlace()）は、場所と同じ作り方にしたもので、
+ * まず OS が返すホームから作ったもの（homePlacePath）で見て、その下でなければ本当のパスのホームから作ったもの（realHomePlacePath）で見る。
+ * 場所とホームの形が食い違わないようにするため。homePlacePath は、ホームがほかの場所へのリンクの PC や、ホームの名前が NFD の PC のため。
+ * realHomePlacePath は、ホームがリンクの PC で、Claude がリンク先の形のパスを渡したときのため（Mac などでは NFC にそろえるので、
+ * リンク先のフォルダの名前が NFD の PC でも、場所と形が食い違わない）。
  *
  * OS に依存しない。パスの扱い（区切り、大文字と小文字）と、ファイルを調べる処理（.git があるか、本当のパス、場所を決めるパス）は
  * env から受け取るので、テストでは偽のパスで確かめられる。本物の PC の env は systemPlaceEnv() で作る。
@@ -73,10 +75,11 @@ function addPlace(places, place, api) {
  * @param {string[]} files 触ったファイルの絶対パス
  * @param {object} env
  *   pathApi      パスの扱い（path.win32 か path.posix）。Windows の path.win32 は、大文字と小文字を区別せずに比べる
- *   home         ホームフォルダ（本当のパス）。ホームそのものとそれより上を外すときに使う。lib/place-reading.js の readPlace() も、
- *                homePlacePath の下でないときに、ホームの下かを見るのに使う
+ *   home         ホームフォルダ（本当のパス）。ホームそのものとそれより上を外すときに使う
  *   homePlacePath ホームフォルダを、場所を決めるパス（placePath）の形にしたもの。workPlaces() は使わず、lib/place-reading.js の
  *                readPlace() が、読み方でホームの下かを見るときに、まず使う
+ *   realHomePlacePath 本当のパスのホーム（home）を、場所を決めるパスの形にしたもの。workPlaces() は使わず、lib/place-reading.js の
+ *                readPlace() が、homePlacePath の下でないときに使う
  *   ignoredDirs  中のファイルを数えないフォルダ（本当のパス）。一時フォルダ、Claude Code が記憶を書く場所
  *   exists(p)    そのパスに何かあるか（.git を探すのに使う）
  *   realPath(p)  本当のパス（Windows の短い名前、大文字と小文字、Mac のリンクをそろえる）。数えないフォルダとホームと比べるときに使う
@@ -142,7 +145,8 @@ const PLACE_PATHS = new Map([
  * この PC の env（workPlaces() に渡すもの）
  * パスの扱いは、本当のパスを作る Node の path（realPath() と os が使うもの）にそろえる（process.platform からは決めない。
  * テストで OS を偽っても、パスは本物の OS の形のままのため）。場所を決めるパスの作り方も、そのパスの扱いで決める。
- * ホームは、本当のパス（home）と、場所を決めるパスの形（homePlacePath）の 2 つを持つ（ファイルの先頭のコメントを参照）。
+ * ホームは、本当のパス（home）と、場所を決めるパスの形にしたもの 2 つ（OS が返すホームから作った homePlacePath と、
+ * 本当のパスのホームから作った realHomePlacePath）を持つ（ファイルの先頭のコメントを参照）。
  * 数えないフォルダ: OS の一時フォルダ（Windows の Claude Code の作業用のフォルダもこの中）、Mac などでは /tmp も、
  * Claude Code が記憶を書く場所（CLAUDE_CONFIG_DIR、なければ ~/.claude の下の projects）
  */
@@ -151,10 +155,12 @@ function systemPlaceEnv(env = process.env, platform = process.platform) {
   const ignoredDirs = [os.tmpdir(), path.join(configDir, 'projects')];
   if (platform !== 'win32') ignoredDirs.push('/tmp');
   const placePath = PLACE_PATHS.get(path);
+  const home = realPath(os.homedir());
   return {
     pathApi: path,
-    home: realPath(os.homedir()),
+    home,
     homePlacePath: placePath(os.homedir()),
+    realHomePlacePath: placePath(home),
     ignoredDirs: ignoredDirs.map((dir) => realPath(dir)),
     exists: fs.existsSync,
     realPath,

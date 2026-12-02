@@ -36,18 +36,21 @@ const PLACE_PATH = new Map([
 /**
  * 偽の env。repos は git のリポジトリの一番上のフォルダ（その下に .git があることにする）。
  * realPath は、表にあるパスだけ置き換え、ほかはそのまま返す（短い名前を長い名前にそろえる、シンボリックリンクをたどる、などをまねる）。
- * home は OS が返すホーム（os.homedir() にあたる）で、本物の systemPlaceEnv() と同じく、本当のパスのホーム（env.home）と、
- * 場所を決めるパスの形のホーム（env.homePlacePath）の 2 つにする
+ * home は OS が返すホーム（os.homedir() にあたる）で、本物の systemPlaceEnv() と同じく、本当のパスのホーム（env.home）、
+ * OS が返すホームを場所を決めるパスの形にしたもの（env.homePlacePath）、本当のパスのホームを場所を決めるパスの形にしたもの
+ * （env.realHomePlacePath）の 3 つにする
  */
 function fakeEnv({ pathApi, home, repos = [], ignoredDirs = [], realPaths = {} }) {
   const key = COMPARE_KEY.get(pathApi);
   const gitEntries = new Set(repos.map((repo) => key(pathApi.join(repo, '.git'))));
   const fakeRealPath = (p) => h.lookup(realPaths, p, p);
   const placePath = PLACE_PATH.get(pathApi)(fakeRealPath);
+  const realHome = fakeRealPath(home);
   return {
     pathApi,
-    home: fakeRealPath(home),
+    home: realHome,
     homePlacePath: placePath(home),
+    realHomePlacePath: placePath(realHome),
     ignoredDirs,
     exists: (p) => gitEntries.has(key(p)),
     realPath: fakeRealPath,
@@ -381,6 +384,23 @@ test('Mac の形: ホームの名前が NFD の PC でも、NFC と NFD のど�
   }
 });
 
+test('Mac の形: ホームが NFD の名前のフォルダへのリンクの PC でも、リンク先の形で渡したファイルを、ホームのあとから読む', () => {
+  // /Users/taro は /Volumes/Data/じろう へのリンクで、リンク先のフォルダの名前は、ディスクの上では NFD
+  const nfdTarget = '/Volumes/Data/じろう'.normalize('NFD');
+  const nfcTarget = nfdTarget.normalize('NFC');
+  const env = fakeEnv({ pathApi: path.posix, home: MAC_HOME, realPaths: { [MAC_HOME]: nfdTarget } });
+  assert.equal(env.home, nfdTarget, '数えない場所とホームそのものを外すときのホームは、本当のパス（NFD のまま）');
+  assert.equal(env.realHomePlacePath, nfcTarget, '本当のパスのホームも、読み方では場所と同じく NFC');
+  // [説明, 触ったファイル（触った順）, 読み方]
+  const cases = [
+    ['NFC の形で渡したリンク先のファイル', [`${nfcTarget}/notes/a.md`], ['notes']],
+    ['NFD の形で渡したリンク先のファイル', [`${nfdTarget}/notes/a.md`], ['notes']],
+  ];
+  for (const [label, files, expected] of cases) {
+    assert.deepEqual(readPlaces(files, env), expected, label);
+  }
+});
+
 test('Windows の形: ホームが短い名前で返る PC でも、読み方用のホームは本当のパスにそろえ、ホームのあとから読む', () => {
   const env = fakeEnv({
     pathApi: path.win32,
@@ -447,6 +467,11 @@ test('systemPlaceEnv は、一時フォルダと記憶を書く場所（Mac な�
     assert.equal(placeEnv.realPath, realPath, label);
     assert.equal(placeEnv.placePath, SYSTEM_PLACE_PATH.get(path), `${label}: 場所を決めるパスも、OS を偽っても変わらない`);
     assert.equal(placeEnv.homePlacePath, SYSTEM_PLACE_PATH.get(path)(os.homedir()), `${label}: 読み方用のホームは、ホームを場所を決めるパスにしたもの`);
+    assert.equal(
+      placeEnv.realHomePlacePath,
+      SYSTEM_PLACE_PATH.get(path)(realPath(os.homedir())),
+      `${label}: 読み方用のもう 1 つのホームは、本当のパスのホームを場所を決めるパスにしたもの`,
+    );
   }
   // 初期値は、このプロセスの環境変数と OS
   assert.equal(systemPlaceEnv().home, realPath(os.homedir()));
