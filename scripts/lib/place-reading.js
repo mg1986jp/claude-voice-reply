@@ -5,7 +5,8 @@
  *   グーグルドライブのマイドライブ  Mac は「グーグルドライブ、（アカウント）、」、Windows は「（文字）ドライブ、グーグルドライブ、」のあとに、
  *                                  マイドライブより下を読む（マイドライブは読まない）
  *   グーグルドライブの共有ドライブ  マイドライブと同じ頭に「共有ドライブ、」を足し、その下を読む
- *   ホームの下                      ホームのあとから読む（ユーザー名は読まない）。ホームの下かは、場所と同じ形のホーム（env.homePlacePath）で見る
+ *   ホームの下                      ホームのあとから読む（ユーザー名は読まない）。ホームの下かは、場所と同じ形のホーム（env.homePlacePath）で見て、
+ *                                  見つからなければ本当のパスのホーム（env.home）でも見る
  *   それ以外                        Mac は一番上から読む。Windows は「（文字）ドライブ、」から読む（例：D:\data → Dドライブ、data）
  *
  * グーグルドライブの場所:
@@ -77,7 +78,7 @@ function googleDriveNames(head, rest) {
 }
 
 function placeNames(dir, env, api) {
-  const fromHome = namesBelow(env.homePlacePath, dir, api);
+  const fromHome = namesBelow(env.homePlacePath, dir, api) ?? namesBelow(env.home, dir, api);
   if (fromHome !== null) {
     const [library, cloudStorage, drive = '', ...rest] = fromHome;
     if (library === 'Library' && cloudStorage === 'CloudStorage' && drive.startsWith(GOOGLE_DRIVE_PREFIX)) {
@@ -100,9 +101,10 @@ function placeNames(dir, env, api) {
 /**
  * 場所の読み方。名前は「、」でつなぐ。読む名前がないときは空文字
  * @param {string} dir 場所のフォルダ（lib/work-place.js の workPlaces() が返したもの。Mac などは渡されたパス、Windows は本当のパス）
- * @param {{ pathApi: object, homePlacePath: string }} env lib/work-place.js の workPlaces() と同じ env。
- *   pathApi は path.win32 か path.posix。homePlacePath は、ホームを場所と同じ形（場所を決めるパス）にしたもので、ホームの下かを見るのに使う
- *   （本当のパスのホーム env.home と比べると、ホームがほかの場所へのリンクの PC や、ホームの名前が NFD の PC で、場所と形が食い違うため）
+ * @param {{ pathApi: object, homePlacePath: string, home: string }} env lib/work-place.js の workPlaces() と同じ env。
+ *   pathApi は path.win32 か path.posix。ホームの下かは、まず homePlacePath（ホームを場所と同じ形（場所を決めるパス）にしたもの）で見る
+ *   （本当のパスのホーム home とだけ比べると、ホームがほかの場所へのリンクの PC や、ホームの名前が NFD の PC で、場所と形が食い違うため）。
+ *   見つからなければ home でも見る（ホームがリンクの PC で、Claude がリンク先の形のパスを渡したときも、ホームのあとから読むため）
  */
 function readPlace(dir, env) {
   return placeNames(dir, env, env.pathApi)

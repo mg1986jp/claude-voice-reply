@@ -348,6 +348,13 @@ test('Mac の形: ホームがほかの場所へのリンクの PC でも、ホ�
     ['ホームの下のリポジトリ', ['/Users/taro/_projects/voice-reply/README.md'], ['projects、voice reply']],
     ['グーグルドライブ', [`${myDrive}/020_家族共有/メモ.md`], ['グーグルドライブ、taro 1 2 3 4、家族共有']],
     ['ホームの直下（本当のパスでホームそのものと比べて、数えない）', ['/Users/taro/.zshrc'], []],
+    ['リンク先の形で渡したファイル（本当のパスのホームの下としても読む）', ['/Volumes/Data/taro/notes/a.md'], ['notes']],
+    [
+      'リンク先の形で渡したグーグルドライブのファイル',
+      ['/Volumes/Data/taro/Library/CloudStorage/GoogleDrive-taro1234@gmail.com/マイドライブ/020_家族共有/メモ.md'],
+      ['グーグルドライブ、taro 1 2 3 4、家族共有'],
+    ],
+    ['リンク先の形で渡したホームの直下（数えない）', ['/Volumes/Data/taro/.zshrc'], []],
   ];
   for (const [label, files, expected] of cases) {
     assert.deepEqual(readPlaces(files, env), expected, label);

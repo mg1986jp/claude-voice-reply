@@ -18,8 +18,9 @@
  *                                  Windows は本当のパス（短い名前と大文字・小文字をそろえる。グーグルドライブのショートカットは .lnk のファイルで、
  *                                  パスの途中に入らないので、本当のパスにしても先の場所へ移らない）
  * ホームも 2 つの形で持つ。数えないフォルダとホームそのものを外すときは本当のパス（home）、読み方でホームの下かを見るときは、
- * 場所と同じ形（homePlacePath。lib/place-reading.js の readPlace() が使う）。ホームがほかの場所へのリンクの PC や、
- * ホームの名前が NFD の PC でも、場所とホームの形が食い違わないようにするため。
+ * まず場所と同じ形（homePlacePath。lib/place-reading.js の readPlace() が使う）。ホームがほかの場所へのリンクの PC や、
+ * ホームの名前が NFD の PC でも、場所とホームの形が食い違わないようにするため。読み方では、homePlacePath の下でなければ
+ * home の下かも見る（ホームがリンクの PC で、Claude がリンク先の形のパスを渡したときのため）。
  *
  * OS に依存しない。パスの扱い（区切り、大文字と小文字）と、ファイルを調べる処理（.git があるか、本当のパス、場所を決めるパス）は
  * env から受け取るので、テストでは偽のパスで確かめられる。本物の PC の env は systemPlaceEnv() で作る。
@@ -72,9 +73,10 @@ function addPlace(places, place, api) {
  * @param {string[]} files 触ったファイルの絶対パス
  * @param {object} env
  *   pathApi      パスの扱い（path.win32 か path.posix）。Windows の path.win32 は、大文字と小文字を区別せずに比べる
- *   home         ホームフォルダ（本当のパス）。ホームそのものとそれより上を外すときに使う
+ *   home         ホームフォルダ（本当のパス）。ホームそのものとそれより上を外すときに使う。lib/place-reading.js の readPlace() も、
+ *                homePlacePath の下でないときに、ホームの下かを見るのに使う
  *   homePlacePath ホームフォルダを、場所を決めるパス（placePath）の形にしたもの。workPlaces() は使わず、lib/place-reading.js の
- *                readPlace() が、読み方でホームの下かを見るときに使う
+ *                readPlace() が、読み方でホームの下かを見るときに、まず使う
  *   ignoredDirs  中のファイルを数えないフォルダ（本当のパス）。一時フォルダ、Claude Code が記憶を書く場所
  *   exists(p)    そのパスに何かあるか（.git を探すのに使う）
  *   realPath(p)  本当のパス（Windows の短い名前、大文字と小文字、Mac のリンクをそろえる）。数えないフォルダとホームと比べるときに使う
