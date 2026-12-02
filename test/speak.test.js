@@ -471,6 +471,41 @@ test('ターミナルでないアプリでのコピー、前のアプリが取�
   }
 });
 
+/** 印のファイルを書いた時刻（ミリ秒） */
+const markedAt = (voiceDir, pid, name) => fs.statSync(marker(voiceDir, pid, name)).mtimeMs;
+
+test('見張りの準備（ready）ができてから読み始める。ready が届かなければ、上限の 1 秒で読み始める', async (t) => {
+  // [説明, 環境変数, 見張りを起動してから読み始めるまでの時間の下限と上限（ミリ秒）]
+  const cases = [
+    ['見張りがすぐに ready と書く（本物と同じ）', {}, 0, 900],
+    ['見張りが 500 ミリ秒後に ready と書く', { FAKE_WATCHER_READY_MS: '500' }, 450, 950],
+    ['見張りが ready と書かない', { FAKE_WATCHER_READY_MS: 'never' }, 950, Number.POSITIVE_INFINITY],
+  ];
+  for (const [label, readyEnv, minMs, maxMs] of cases) {
+    const env = setup(t);
+    const reading = runSpeak(env, 'tab-A', '待ってから読む返事', 0, readyEnv);
+    assert.equal(await reading.exited, 0, label);
+    const waited = markedAt(env.voiceDir, reading.pid, 'started') - markedAt(env.voiceDir, reading.pid, 'watcher-started');
+    assert.ok(waited >= minMs, `${label}: 見張りの準備を待ってから読み始める（${Math.round(waited)}ms 待った）`);
+    assert.ok(waited < maxMs, `${label}: 準備ができたら、それ以上は待たない（${Math.round(waited)}ms 待った）`);
+    assert.equal(has(env.voiceDir, reading.pid, 'done'), true, `${label}: 最後まで読む`);
+  }
+});
+
+test('見張りの準備を待っている間に、ターミナルでコピーされたら（ready より前に届いたコピーの行）、読まずに終わり、見張りも止める', async (t) => {
+  const env = setup(t);
+  const reading = runSpeak(env, 'tab-A', '読まない返事', 300, {
+    FAKE_WATCHER_READY_MS: 'never',
+    FAKE_COPY_AT_SPAWN: '1',
+    FAKE_COPY_APP: 'com.apple.Terminal',
+  });
+
+  assert.equal(await reading.exited, 0);
+  assert.equal(has(env.voiceDir, reading.pid, 'started'), false, '読まない');
+  assert.equal(content(env.voiceDir, reading.pid, 'watcher-killed'), 'SIGKILL', '見張りを止める');
+  assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, 'ロックが残らない');
+});
+
 test('finishNow() で終わるとき（SIGTERM を受けたとき、止めても声が終わらず待つ上限を過ぎたとき）も、見張りを止める', async (t) => {
   // [説明, 環境変数]。どちらも process.exit() で終わり finally は動かないので、見張りを止めるのは finishNow() だけ
   const cases = [

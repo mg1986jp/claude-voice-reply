@@ -11,9 +11,13 @@
  *
  * ターミナルでのコピーを見張る osascript（scripts/lib/terminal-copy-watcher.js）も偽物にする。どちらの osascript かは、
  * 渡されたスクリプト（最後の引数）で分ける（クリップボードを読む NSPasteboard があれば見張り）。偽の見張りは、起動したら
- * <PID>.watcher-started を書き、何も書かずに動き続け、止められたら <PID>.watcher-killed に、止めたシグナルを書く。次の環境変数で動きを変える:
+ * <PID>.watcher-started を書き、本物と同じくすぐに ready と書いて、動き続ける。止められたら <PID>.watcher-killed に、止めたシグナルを書く。
+ * 次の環境変数で動きを変える:
+ *   FAKE_WATCHER_READY_MS  起動してから ready と書くまでのミリ秒（初期値 0）。never なら ready と書かない
+ *   FAKE_COPY_AT_SPAWN     起動してすぐ（ready より前に）、「changed <FAKE_COPY_APP>」を書く
  *   FAKE_COPY_AFTER_START  読み始めてからこのミリ秒後に、「changed <FAKE_COPY_APP>」を FAKE_COPY_TIMES 行（初期値 1）まとめて書く
- *   FAKE_WATCHER           error なら、起動できなかったことにする（error を出す）。exit なら、起動してすぐに終わる（終了コード 1）
+ *   FAKE_WATCHER           error なら、起動できなかったことにする（error を出す）。exit なら、起動してすぐに終わる（終了コード 1）。
+ *                          どちらも ready は書かない
  *
  * FAKE_SIGTERM_AFTER_START を付けると、読み始めてからそのミリ秒後に、プロセスに SIGTERM が届いたことにする
  * （Windows では外から送るとハンドラーが動かずに終わるため、process.emit で起こす）。
@@ -150,11 +154,28 @@ function fakeOsascript(args) {
   return child;
 }
 
+/**
+ * 偽の見張りが ready と書く（FAKE_WATCHER_READY_MS。never なら書かない）。
+ * 待つタイマーは本物の setTimeout で作り（<PID>.timers に書かないため）、unref() する（このタイマーだけでプロセスを残さないため）
+ */
+const writeReady = {
+  true: () => {},
+  false: (child) => realSetTimeout(() => writeLines(child, 'ready'), Number(process.env.FAKE_WATCHER_READY_MS || 0)).unref(),
+}[String(process.env.FAKE_WATCHER_READY_MS === 'never')];
+/** 偽の見張りが、起動してすぐ（ready より前に）コピーされた行を書くか（FAKE_COPY_AT_SPAWN） */
+const copyAtSpawn = {
+  true: (child) => setImmediate(() => writeLines(child, ...copyLines)),
+  false: () => {},
+}[String('FAKE_COPY_AT_SPAWN' in process.env)];
+
 /** 偽の見張りの、起動したあとの動き（FAKE_WATCHER）。spawn した側が error などを受け取れるのは spawn() から戻ったあとなので、setImmediate() で起こす */
 const WATCHER_BEHAVIORS = {
   error: (child) => setImmediate(() => child.emit('error', new Error('spawn osascript ENOENT: injected by test'))),
   exit: (child) => setImmediate(() => child.finish(1)),
-  run: () => {},
+  run: (child) => {
+    copyAtSpawn(child);
+    writeReady(child);
+  },
 };
 
 /** 偽の見張り（ターミナルでのコピーを見張る osascript）。起動したら <PID>.watcher-started、止められたら <PID>.watcher-killed に、止めたシグナルを書く */

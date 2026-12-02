@@ -15,7 +15,7 @@ const vm = require('node:vm');
 const h = require('./helpers');
 const fake = require('./fixtures/fake-spawn').install();
 // spawn を差し替えたあとに読み込む（terminal-copy-watcher.js は読み込んだ時点で spawn を受け取る）
-const { startTerminalCopyWatcher, TERMINAL_APPS } = require('../scripts/lib/terminal-copy-watcher');
+const { startTerminalCopyWatcher, TERMINAL_APPS, READY_TIMEOUT_MS } = require('../scripts/lib/terminal-copy-watcher');
 const { WIN_POWERSHELL } = require('../scripts/lib/windows');
 
 /** 偽の子プロセスの記録を空にし、spawn されたときの動きを決める */
@@ -43,6 +43,11 @@ function startOn(platform, onSpawn) {
 
 /** その OS の、ターミナルの一覧の最初のアプリでコピーされた行 */
 const terminalLine = (platform) => `changed ${TERMINAL_APPS[platform][0]}\n`;
+/**
+ * 動いているタイマーの数（ready を待つ上限のタイマーが残っていないかを確かめる）。
+ * どのテストも、終わるまでに見張りを止めるか ready を解決して、上限のタイマーを残さない（数えるときに、前のテストのタイマーが混ざらないため）
+ */
+const activeTimeouts = () => process.getActiveResourcesInfo().filter((name) => name === 'Timeout').length;
 
 test('ターミナルとして扱うアプリは、Mac と Windows で分けた一覧の 1 か所で決まっている', () => {
   assert.deepEqual(TERMINAL_APPS, {
@@ -78,7 +83,7 @@ test('OS ごとに見張りの子プロセスを 1 つ起動する。Windows は
   watcher?.stop();
 });
 
-test('Windows: 見張りのスクリプトは、クリップボードの番号を 0.2 秒ごとに読み、変わったときだけ前のアプリのプロセスの名前を書く。中身は読まない', () => {
+test('Windows: 見張りのスクリプトは、番号の初期値を読んだ直後に ready と書き、0.2 秒ごとに番号を読み、変わったときだけ前のアプリのプロセスの名前を書く。中身は読まない', () => {
   const { watcher, child } = startOn('win32');
   const script = decodeScript(child);
   watcher.stop();
@@ -102,9 +107,9 @@ test('Windows: 見張りのスクリプトは、クリップボードの番号�
   for (const fragment of ['GetClipboardData', 'OpenClipboard', 'Get-Clipboard', 'Windows.Forms.Clipboard']) {
     assert.equal(script.includes(fragment), false, `クリップボードの中身は読まない（${fragment}）`);
   }
-  // 標準入力を読み始める → 最初の番号を読む → 待つ → 番号を読む → 変わったかを見る → 前のアプリを書く、の順
+  // 標準入力を読み始める → 最初の番号を読む → ready と書く → 待つ → 番号を読む → 変わったかを見る → 前のアプリを書く、の順
   const steps = [
-    '.ReadAsync(', '$last = [VoiceReplyCopyWatch]::GetClipboardSequenceNumber()', 'Start-Sleep',
+    '.ReadAsync(', '$last = [VoiceReplyCopyWatch]::GetClipboardSequenceNumber()', "$out.WriteLine('ready')", 'Start-Sleep',
     '$current = [VoiceReplyCopyWatch]::GetClipboardSequenceNumber()', 'if ($current -ne $last)',
     "$out.WriteLine('changed ' + [VoiceReplyCopyWatch]::ForegroundProcessName())",
   ];
@@ -123,7 +128,8 @@ const STOP = new Error('stop the loop: injected by test');
  * Mac の見張りのスクリプトを node:vm で読み込み、偽の JavaScript for Automation の上で run() を動かして、書いた行と様子を返す。
  *   counts  changeCount が返す値（読んだ順。最初の 1 つは見張りを始めたときの値で、そのあとは 0.2 秒ごとに 1 つずつ）
  *   apps    frontmostApplication が返すもの（番号が変わったときにだけ、読んだ順に返す）
- * delay() を counts の数だけ呼んだところで STOP を投げて、繰り返しを抜ける。writeLine は、書いた行を記録するものに差し替える
+ * delay() を counts の数だけ呼んだところで STOP を投げて、繰り返しを抜ける。
+ * writeLine は、書いた行と、書いたときまでに番号を読んだ回数・待った回数を記録するものに差し替える
  */
 function runMacWatch(script, { counts, apps }) {
   const reads = { changeCount: 0 };
@@ -157,13 +163,13 @@ function runMacWatch(script, { counts, apps }) {
   };
   const context = { ObjC: { import: () => {} }, $, delay };
   vm.runInNewContext(script, context);
-  const lines = [];
-  context.writeLine = (line) => lines.push(line);
+  const written = [];
+  context.writeLine = (line) => written.push({ line, reads: reads.changeCount, waits: delays.length });
   assert.throws(() => context.run(), (err) => err === STOP);
-  return { lines, delays, runLoopSeconds, reads };
+  return { lines: written.map((entry) => entry.line), written, delays, runLoopSeconds };
 }
 
-test('Mac: 見張りのスクリプトを動かすと、0.2 秒ごとに番号を読み、変わったら前のアプリのバンドル ID を、変わらなければ 1 秒ごとに alive を書く。中身は読まない', () => {
+test('Mac: 見張りのスクリプトを動かすと、番号の初期値を読んだ直後に ready と書き、0.2 秒ごとに番号を読み、変わったら前のアプリのバンドル ID を、変わらなければ 1 秒ごとに alive を書く。中身は読まない', () => {
   const { watcher, child } = startOn('darwin');
   const script = child.args[3];
   watcher.stop();
@@ -180,7 +186,9 @@ test('Mac: 見張りのスクリプトを動かすと、0.2 秒ごとに番号�
     appWithBundleId(bundleId('com.google.Chrome')), //   10 回目
   ];
   const result = runMacWatch(script, { counts, apps });
+  assert.deepEqual(result.written[0], { line: 'ready', reads: 1, waits: 0 }, '番号の初期値を読んだ直後（待ち始める前）に ready と書く');
   assert.deepEqual(result.lines, [
+    'ready',
     'changed com.apple.Terminal', // 2 回目
     'alive', //                      5 回目: 変わらなかったので、1 秒ごとの alive
     'changed ', //                   7 回目: アプリが取れなかったときは、名前を空にする
@@ -281,4 +289,62 @@ test('見張りが起動できない（spawn が例外を投げる、error が�
     assert.equal(copies.count, 0, `${label}: onCopy は呼ばない`);
     assert.deepEqual(child.kills, kills, label);
   }
+});
+
+test('ready は、ready の行が届いたとき、起動できないとき、子プロセスが終わったとき、stop() のときに解決し（失敗にはしない）、上限のタイマーを消す', async () => {
+  const throwing = () => {
+    throw new Error('spawn EINVAL: injected by test');
+  };
+  // [説明, spawn されたときの動き, 解決させること, 見張りを始めた時点で解決しているか, 上限のタイマーを作るか（作る数）]
+  const cases = [
+    ['ready の行が届いた', undefined, (child) => child.stdout.write('ready\n'), false, 1],
+    ['ready の行が CRLF の改行で届いた', undefined, (child) => child.stdout.write('ready\r\n'), false, 1],
+    ['spawn が例外を投げた', throwing, () => {}, true, 0],
+    ['起動できなかった（error が来た）', undefined, (child) => child.emit('error', new Error('spawn ENOENT: injected by test')), false, 1],
+    ['子プロセスが終わった', undefined, (child) => child.finish(1), false, 1],
+    ['stop() が呼ばれた', undefined, (_child, watcher) => watcher.stop(), false, 1],
+    ['ターミナルでのコピーで止めた', undefined, (child) => child.stdout.write(terminalLine('win32')), false, 1],
+  ];
+  for (const [label, onSpawn, resolveBy, settledAtStart, timers] of cases) {
+    const before = activeTimeouts();
+    const { watcher, child } = startOn('win32', onSpawn);
+    assert.equal(activeTimeouts(), before + timers, `${label}: 上限のタイマー`);
+    const ready = h.track(watcher.ready);
+    await flush();
+    assert.equal(ready.settled, settledAtStart, `${label}: 見張りを始めた時点`);
+    resolveBy(child, watcher);
+    await flush();
+    assert.equal(ready.settled, true, `${label}: 解決する`);
+    assert.equal(activeTimeouts(), before, `${label}: 解決したら、上限のタイマーを消す`);
+    watcher.stop();
+  }
+});
+
+test('ready の行が上限（1 秒）までに届かなければ、上限で解決する', async (t) => {
+  assert.equal(READY_TIMEOUT_MS, 1000, '上限は 1 秒');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { watcher } = startOn('win32');
+  const ready = h.track(watcher.ready);
+
+  t.mock.timers.tick(READY_TIMEOUT_MS - 1);
+  await flush();
+  assert.equal(ready.settled, false, '上限までは待つ');
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(ready.settled, true, '上限で解決する');
+  watcher.stop();
+});
+
+test('ready より前に届いた changed の行も、今までどおり扱う（ターミナルでなければ止めずに ready を待ち、ターミナルなら止めて ready も解決する）', async () => {
+  const { watcher, child, copies } = startOn('win32');
+  const ready = h.track(watcher.ready);
+  child.stdout.write('changed chrome\n');
+  await flush();
+  assert.equal(copies.count, 0, 'ターミナルでないアプリでは止めない');
+  assert.equal(ready.settled, false, 'ready はまだ解決しない');
+  child.stdout.write(terminalLine('win32'));
+  await flush();
+  assert.equal(copies.count, 1, 'ターミナルでのコピーで止める');
+  assert.equal(ready.settled, true, '止めたので、ready も解決する');
+  assert.deepEqual(child.kills, ['SIGKILL']);
 });

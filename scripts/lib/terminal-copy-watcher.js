@@ -3,10 +3,17 @@
  *
  *   startTerminalCopyWatcher(onCopy, platform)  見張りの子プロセスを起動して、見張りを返す。対応していない OS では null
  *
- * 返す見張りは stop() を持つ。stop() は見張りの子プロセスを止める（何度呼んでもよい）。
+ * 返す見張りは、次の 2 つを持つ:
+ *   ready   見張りの準備ができたら解決する Promise（失敗にはしない）。次のどれかで解決する:
+ *             見張りが「ready」の行を書いた / 起動できなかった（spawn の例外、error）/ 子プロセスが終わった /
+ *             stop() が呼ばれた / READY_TIMEOUT_MS が過ぎた
+ *           解決したら、上限のタイマーは消す（タイマーが残って、プロセスが上限まで終われなくならないため）
+ *   stop()  見張りの子プロセスを止める（何度呼んでもよい）
  *
- * 見張りの子プロセスは、0.2 秒ごとにクリップボードの番号を読み、番号が変わったら、そのとき前に出ているアプリを読んで
- * 「changed <アプリ>」の 1 行を標準出力に書く（アプリが取れなかったときは「changed」だけ）。クリップボードの中身は読まない。
+ * 見張りの子プロセスは、クリップボードの番号の初期値を読んだ直後に「ready」の 1 行を書く。そのあとは 0.2 秒ごとに番号を読み、
+ * 番号が変わったら、そのとき前に出ているアプリを読んで「changed <アプリ>」の 1 行を標準出力に書く
+ * （アプリが取れなかったときは「changed」だけ）。クリップボードの中身は読まない。
+ * 初期値を読む前のコピーは、初期値に入ってしまい気づけない。読み上げる側は、ready を待ってから読み始める。
  * 前のアプリがターミナル（TERMINAL_APPS）なら、見張りを止めてから onCopy() を 1 回だけ呼ぶ。
  * 1 回のコピーで番号が何回か変わっても、止めたあとは見ない。
  * ターミナルでないアプリでのコピーや、前のアプリが取れなかったとき（前に出ている窓が一瞬ないときなど）は、止めずに見張り続ける。
@@ -25,6 +32,12 @@
 
 const { spawn } = require('node:child_process');
 const { WIN_POWERSHELL } = require('./windows');
+
+/**
+ * 見張りの準備（ready）を待つ上限（ミリ秒）。過ぎたら、準備ができていなくても ready を解決する（読み上げをそれ以上待たせない）。
+ * Windows の PowerShell は、起動して API の準備（Add-Type）を終え、ready を書くまでに約 0.4 秒かかる（Core i7-14650HX で測った値）
+ */
+const READY_TIMEOUT_MS = 1000;
 
 /**
  * ターミナルとして扱うアプリ。ターミナルの見分けは、ここだけで決める（足すときは、ここに足す）。
@@ -50,6 +63,7 @@ const TERMINAL_APPS = {
  *
  * - 標準入力を 1 バイト読む処理を、先に裏で始めておく。標準入力が閉じられると（Node が止めずに落ちたときも）その処理が終わるので、
  *   見張るたびにそれを確かめ、終わっていたら見張りをやめる
+ * - クリップボードの番号の初期値を読んだ直後に、ready と書く
  * - 標準出力には UTF-8 で書く（PowerShell 5.1 は、そのままだと OEM コードページで書くため）
  */
 const WINDOWS_WATCH_SCRIPT = `
@@ -81,6 +95,7 @@ $out = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), (New-O
 $out.AutoFlush = $true
 $stdinClosed = [Console]::OpenStandardInput().ReadAsync((New-Object byte[] 1), 0, 1)
 $last = [VoiceReplyCopyWatch]::GetClipboardSequenceNumber()
+$out.WriteLine('ready')
 while (-not $stdinClosed.IsCompleted) {
   Start-Sleep -Milliseconds 200
   $current = [VoiceReplyCopyWatch]::GetClipboardSequenceNumber()
@@ -94,6 +109,7 @@ while (-not $stdinClosed.IsCompleted) {
 /**
  * osascript -l JavaScript -e に渡す見張りのスクリプト（JavaScript for Automation）
  *
+ * - クリップボードの番号の初期値を読んだ直後に、ready と書く
  * - 0.2 秒待つたびに、実行ループを少しだけ回す。前のアプリが切り替わった知らせは実行ループで届くので、
  *   回さないと frontmostApplication が古いままになるおそれがある
  * - 番号が変わらなかったときは、5 回に 1 回（1 秒ごとに）alive と書く。Node が止めずに落ちていると書けずに終わる
@@ -125,6 +141,7 @@ function run() {
   const pasteboard = $.NSPasteboard.generalPasteboard;
   const runLoop = $.NSRunLoop.currentRunLoop;
   let last = Number(pasteboard.changeCount);
+  writeLine('ready');
   for (let tick = 1; ; tick++) {
     delay(INTERVAL_SECONDS);
     runLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(RUN_LOOP_SECONDS));
@@ -166,14 +183,25 @@ const WATCHES = new Map([
 class TerminalCopyWatcher {
   #proc = null;
   #stopped = false;
+  #resolveReady;
+  /** ready を待つ上限のタイマー。解決したら null */
+  #readyTimer = null;
+  /** 見張りの準備ができたら解決する Promise（失敗にはしない） */
+  ready = new Promise((resolve) => {
+    this.#resolveReady = resolve;
+  });
 
   constructor({ command, args, options, isTerminal }, onCopy) {
     try {
       this.#proc = spawn(command, args, options);
     } catch {
-      return; // 起動できなければ見張らない（読み上げは続ける）
+      this.#markReady(); // 起動できなければ見張らず、読み上げを待たせない
+      return;
     }
-    this.#proc.on('error', () => {}); // 起動できなかったとき（コマンドがないときなど）も、見張らないだけにする
+    this.#readyTimer = setTimeout(() => this.#markReady(), READY_TIMEOUT_MS);
+    // 起動できなかったとき（コマンドがないときなど）や、子プロセスが終わったときは、見張らないだけにして、読み上げを待たせない
+    this.#proc.on('error', () => this.#markReady());
+    this.#proc.on('close', () => this.#markReady());
     let pending = '';
     this.#proc.stdout.setEncoding('utf8');
     this.#proc.stdout.on('data', (chunk) => {
@@ -182,6 +210,7 @@ class TerminalCopyWatcher {
       for (const line of lines) {
         if (this.#stopped) return; // 止めたあとに届いた行は見ない
         const [kind, ...app] = line.trim().split(' ');
+        if (kind === 'ready') this.#markReady();
         if (kind !== 'changed' || !isTerminal(app.join(' '))) continue;
         this.stop();
         onCopy();
@@ -191,7 +220,18 @@ class TerminalCopyWatcher {
 
   stop() {
     this.#stopped = true;
+    this.#markReady();
     this.#proc?.kill('SIGKILL');
+  }
+
+  /**
+   * ready を解決し、上限のタイマーを消す（何度呼んでもよい）。タイマーがないときは clearTimeout() を呼ばない
+   * （Node のモックの時計は、古い版では止めるタイマーがないときの clearTimeout() で TypeError を投げるため。lib/wav-player.js と同じ）
+   */
+  #markReady() {
+    if (this.#readyTimer !== null) clearTimeout(this.#readyTimer);
+    this.#readyTimer = null;
+    this.#resolveReady();
   }
 }
 
@@ -205,4 +245,4 @@ function startTerminalCopyWatcher(onCopy, platform = process.platform) {
   return watch ? new TerminalCopyWatcher(watch, onCopy) : null;
 }
 
-module.exports = { startTerminalCopyWatcher, TERMINAL_APPS };
+module.exports = { startTerminalCopyWatcher, TERMINAL_APPS, READY_TIMEOUT_MS };
