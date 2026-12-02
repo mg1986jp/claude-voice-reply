@@ -10,22 +10,24 @@
  *           解決したら、上限のタイマーは消す（タイマーが残って、プロセスが上限まで終われなくならないため）
  *   stop()  見張りの子プロセスを止める（何度呼んでもよい）
  *
- * 見張りの子プロセスは、クリップボードの番号の初期値を読んだ直後に「ready」の 1 行を書く。そのあとは 0.2 秒ごとに番号を読み、
- * 番号が変わったら、そのとき前に出ているアプリを読んで「changed <アプリ>」の 1 行を標準出力に書く
- * （アプリが取れなかったときは「changed」だけ）。クリップボードの中身は読まない。
+ * 見張りの子プロセスは、クリップボードの番号の初期値と、前に出ている窓（Mac は前のアプリ）を読んだ直後に「ready」の 1 行を書く。
+ * そのあとは 0.2 秒ごとに番号と前に出ている窓を読み、番号が変わったら「changed <アプリ>」の 1 行を標準出力に書く。
+ * 前に出ている窓が前の回と同じなら、その窓のアプリを書く。窓が前の回から変わっていたら、「changed」だけ書く
+ * （コピーしたのは、切り替える前のアプリかもしれないため）。アプリが取れなかったときも「changed」だけ。クリップボードの中身は読まない。
  * 初期値を読む前のコピーは、初期値に入ってしまい気づけない。読み上げる側は、ready を待ってから読み始める。
  * 前のアプリがターミナル（TERMINAL_APPS）なら、見張りを止めてから onCopy() を 1 回だけ呼ぶ。
  * 1 回のコピーで番号が何回か変わっても、止めたあとは見ない。
- * ターミナルでないアプリでのコピーや、前のアプリが取れなかったとき（前に出ている窓が一瞬ないときなど）は、止めずに見張り続ける。
+ * ターミナルでないアプリでのコピーや、アプリが書かれていないとき（窓が変わった、前に出ている窓が一瞬ないときなど）は、止めずに見張り続ける。
  *
- * Windows: Windows PowerShell 5.1 に -EncodedCommand で渡す。番号は GetClipboardSequenceNumber、前のアプリは
- *          GetForegroundWindow → GetWindowThreadProcessId で分かるプロセスの名前（.exe を除いたもの）。
+ * Windows: Windows PowerShell 5.1 に -EncodedCommand で渡す。番号は GetClipboardSequenceNumber、前に出ている窓は GetForegroundWindow、
+ *          前のアプリは GetWindowThreadProcessId で分かるプロセスの名前（.exe を除いたもの）。
  *          標準入力が閉じられたら終わる（Node が止めずに落ちたときも、パイプが閉じて終わる）
  * Mac:     osascript（JavaScript for Automation）で動かす。番号は NSPasteboard の changeCount、前のアプリは
- *          NSWorkspace の frontmostApplication の bundleIdentifier。
+ *          NSWorkspace の frontmostApplication（前の回と比べるのは processIdentifier、書くのは bundleIdentifier）。
  *          1 秒ごとに alive と書く。Node が止めずに落ちたときは、パイプが閉じていて書けずに終わる
  *
- * 前のアプリは、番号が変わったときにだけ読む（Windows でプロセスの名前を引くのに約 6 ミリ秒かかるため）。
+ * 前の回と比べるのは、すぐ読める値（Windows は窓の値、Mac はプロセス ID）にする。Windows のプロセスの名前は、
+ * 番号が変わって窓が前の回と同じ回にだけ引く（引くのに約 6 ミリ秒かかるため）。
  * 見張りが起動できない、途中で落ちたときは、何もしない（読み上げはそのまま続き、コピーで止まらなくなるだけ）。
  */
 'use strict';
@@ -63,7 +65,9 @@ const TERMINAL_APPS = {
  *
  * - 標準入力を 1 バイト読む処理を、先に裏で始めておく。標準入力が閉じられると（Node が止めずに落ちたときも）その処理が終わるので、
  *   見張るたびにそれを確かめ、終わっていたら見張りをやめる
- * - クリップボードの番号の初期値を読んだ直後に、ready と書く
+ * - クリップボードの番号の初期値と、前に出ている窓を読んだ直後に、ready と書く
+ * - 0.2 秒ごとに番号と前に出ている窓を読み、窓は毎回、今の値で置き換える。番号が変わったら、窓が前の回と同じで 0 でないときだけ、
+ *   その窓のプロセスの名前を引いて書く（ProcessNameIfSameWindow。窓が変わった、窓がない、名前を引けないときは空）
  * - 標準出力には UTF-8 で書く（PowerShell 5.1 は、そのままだと OEM コードページで書くため）
  */
 const WINDOWS_WATCH_SCRIPT = `
@@ -75,13 +79,13 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 public static class VoiceReplyCopyWatch {
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
-  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
-  public static string ForegroundProcessName() {
-    IntPtr window = GetForegroundWindow();
-    if (window == IntPtr.Zero) return "";
+  public static string ProcessNameIfSameWindow(IntPtr previous, IntPtr current) {
+    if (current == IntPtr.Zero) return "";
+    if (current != previous) return "";
     uint processId;
-    GetWindowThreadProcessId(window, out processId);
+    GetWindowThreadProcessId(current, out processId);
     if (processId == 0) return "";
     try {
       using (Process process = Process.GetProcessById((int)processId)) { return process.ProcessName; }
@@ -95,23 +99,28 @@ $out = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), (New-O
 $out.AutoFlush = $true
 $stdinClosed = [Console]::OpenStandardInput().ReadAsync((New-Object byte[] 1), 0, 1)
 $last = [VoiceReplyCopyWatch]::GetClipboardSequenceNumber()
+$lastWindow = [VoiceReplyCopyWatch]::GetForegroundWindow()
 $out.WriteLine('ready')
 while (-not $stdinClosed.IsCompleted) {
   Start-Sleep -Milliseconds 200
   $current = [VoiceReplyCopyWatch]::GetClipboardSequenceNumber()
+  $window = [VoiceReplyCopyWatch]::GetForegroundWindow()
   if ($current -ne $last) {
     $last = $current
-    $out.WriteLine('changed ' + [VoiceReplyCopyWatch]::ForegroundProcessName())
+    $out.WriteLine('changed ' + [VoiceReplyCopyWatch]::ProcessNameIfSameWindow($lastWindow, $window))
   }
+  $lastWindow = $window
 }
 `;
 
 /**
  * osascript -l JavaScript -e に渡す見張りのスクリプト（JavaScript for Automation）
  *
- * - クリップボードの番号の初期値を読んだ直後に、ready と書く
+ * - クリップボードの番号の初期値と、前のアプリのプロセス ID を読んだ直後に、ready と書く
  * - 0.2 秒待つたびに、実行ループを少しだけ回す。前のアプリが切り替わった知らせは実行ループで届くので、
  *   回さないと frontmostApplication が古いままになるおそれがある
+ * - 0.2 秒ごとに番号と前のアプリを読み、プロセス ID は毎回、今の値で置き換える。番号が変わったら、プロセス ID が前の回と同じときだけ
+ *   バンドル ID を書く（違えば空。前に出ているアプリがないときのプロセス ID は -1 とする）
  * - 番号が変わらなかったときは、5 回に 1 回（1 秒ごとに）alive と書く。Node が止めずに落ちていると書けずに終わる
  *
  * JavaScript for Automation の注意（lib/wav-player.js の再生のスクリプトと同じ）:
@@ -130,8 +139,15 @@ function writeLine(line) {
   stdout.writeData($(line + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
 }
 
-function frontmostBundleId() {
-  const app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+function frontmostApp() {
+  return $.NSWorkspace.sharedWorkspace.frontmostApplication;
+}
+
+function processIdOf(app) {
+  return app.isNil() ? -1 : Number(app.processIdentifier);
+}
+
+function bundleIdOf(app) {
   if (app.isNil()) return '';
   const id = app.bundleIdentifier;
   return id.isNil() ? '' : id.js;
@@ -141,17 +157,21 @@ function run() {
   const pasteboard = $.NSPasteboard.generalPasteboard;
   const runLoop = $.NSRunLoop.currentRunLoop;
   let last = Number(pasteboard.changeCount);
+  let lastProcessId = processIdOf(frontmostApp());
   writeLine('ready');
   for (let tick = 1; ; tick++) {
     delay(INTERVAL_SECONDS);
     runLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(RUN_LOOP_SECONDS));
     const count = Number(pasteboard.changeCount);
+    const app = frontmostApp();
+    const processId = processIdOf(app);
     if (count !== last) {
       last = count;
-      writeLine('changed ' + frontmostBundleId());
+      writeLine('changed ' + (processId === lastProcessId ? bundleIdOf(app) : ''));
     } else if (tick % ALIVE_EVERY_TICKS === 0) {
       writeLine('alive');
     }
+    lastProcessId = processId;
   }
 }
 `;

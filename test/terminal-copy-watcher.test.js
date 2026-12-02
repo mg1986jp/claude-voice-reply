@@ -83,17 +83,18 @@ test('OS ごとに見張りの子プロセスを 1 つ起動する。Windows は
   watcher?.stop();
 });
 
-test('Windows: 見張りのスクリプトは、番号の初期値を読んだ直後に ready と書き、0.2 秒ごとに番号を読み、変わったときだけ前のアプリのプロセスの名前を書く。中身は読まない', () => {
+test('Windows: 見張りのスクリプトは、番号の初期値と前に出ている窓を読んだ直後に ready と書き、0.2 秒ごとに番号と窓を読み、番号が変わって窓が前の回と同じときだけプロセスの名前を引いて書く。中身は読まない', () => {
   const { watcher, child } = startOn('win32');
   const script = decodeScript(child);
   watcher.stop();
   // [スクリプトに入っているはずのもの, 説明]
   const expectations = [
     ['GetClipboardSequenceNumber()', 'クリップボードの番号を読む'],
-    ['GetForegroundWindow()', '前に出ている窓を読む'],
-    ['GetWindowThreadProcessId(window, out processId)', '窓からプロセスを引く'],
+    ['public static extern IntPtr GetForegroundWindow()', '前に出ている窓を、PowerShell の側から読めるようにする'],
+    ['GetWindowThreadProcessId(current, out processId)', '窓からプロセスを引く'],
     ['process.ProcessName', 'プロセスの名前（.exe を除いたもの）を書く'],
-    ['if (window == IntPtr.Zero) return "";', '前に出ている窓がないときは、アプリの名前を空にする'],
+    ['if (current == IntPtr.Zero) return "";', '前に出ている窓がない（0）ときは、アプリの名前を空にする'],
+    ['if (current != previous) return "";', '窓が前の回から変わっていたら、アプリの名前を空にする'],
     ['if (processId == 0) return "";', 'プロセスが分からないときは、アプリの名前を空にする'],
     ['catch (Exception) {\n      return "";', 'プロセスの名前を引けないときは、アプリの名前を空にする'],
     ['Start-Sleep -Milliseconds 200', '0.2 秒ごとに見る'],
@@ -107,32 +108,56 @@ test('Windows: 見張りのスクリプトは、番号の初期値を読んだ�
   for (const fragment of ['GetClipboardData', 'OpenClipboard', 'Get-Clipboard', 'Windows.Forms.Clipboard']) {
     assert.equal(script.includes(fragment), false, `クリップボードの中身は読まない（${fragment}）`);
   }
-  // 標準入力を読み始める → 最初の番号を読む → ready と書く → 待つ → 番号を読む → 変わったかを見る → 前のアプリを書く、の順
-  const steps = [
-    '.ReadAsync(', '$last = [VoiceReplyCopyWatch]::GetClipboardSequenceNumber()', "$out.WriteLine('ready')", 'Start-Sleep',
-    '$current = [VoiceReplyCopyWatch]::GetClipboardSequenceNumber()', 'if ($current -ne $last)',
-    "$out.WriteLine('changed ' + [VoiceReplyCopyWatch]::ForegroundProcessName())",
+  // 名前を引く前に、窓が 0 でないこと → 窓が前の回と同じこと、を確かめる
+  const nameSteps = [
+    'public static string ProcessNameIfSameWindow(IntPtr previous, IntPtr current) {',
+    'if (current == IntPtr.Zero) return "";', 'if (current != previous) return "";',
+    'GetWindowThreadProcessId(current, out processId);', 'Process.GetProcessById(',
   ];
-  assert.ok(positionsInOrder(script, steps).every((position) => position >= 0), '手順がこの順に並んでいる');
+  assert.ok(positionsInOrder(script, nameSteps).every((position) => position >= 0), '窓を確かめてから、名前を引く');
+  // 標準入力を読み始める → 最初の番号と窓を読む → ready と書く → 待つ → 番号と窓を読む（毎回）→ 番号が変わったかを見る
+  // → 変わっていたら、前の回の窓と今の窓を渡して名前を書く → if の外で、窓を今の値で置き換える（毎回）、の順
+  const loopSteps = [
+    '.ReadAsync(',
+    '$last = [VoiceReplyCopyWatch]::GetClipboardSequenceNumber()',
+    '$lastWindow = [VoiceReplyCopyWatch]::GetForegroundWindow()',
+    "$out.WriteLine('ready')",
+    'Start-Sleep',
+    '$current = [VoiceReplyCopyWatch]::GetClipboardSequenceNumber()',
+    '$window = [VoiceReplyCopyWatch]::GetForegroundWindow()',
+    'if ($current -ne $last) {',
+    "$out.WriteLine('changed ' + [VoiceReplyCopyWatch]::ProcessNameIfSameWindow($lastWindow, $window))",
+    '  }\n  $lastWindow = $window\n}',
+  ];
+  assert.ok(positionsInOrder(script, loopSteps).every((position) => position >= 0), '手順がこの順に並んでいる');
+  assert.equal(
+    script.split('[VoiceReplyCopyWatch]::ProcessNameIfSameWindow(').length - 1,
+    1,
+    '名前を引くのは、番号が変わった回の 1 か所だけ（毎回読むのは窓だけ）',
+  );
 });
 
 /** JavaScript for Automation の nil（isNil() が true） */
 const NIL = { isNil: () => true };
-/** frontmostApplication が返すアプリ（bundleIdentifier が nil のアプリも作れる） */
-const appWithBundleId = (bundleIdentifier) => ({ isNil: () => false, bundleIdentifier });
+/** frontmostApplication が返すアプリ（プロセス ID とバンドル ID を持つ。bundleIdentifier が nil のアプリも作れる） */
+const appOf = (processIdentifier, bundleIdentifier) => ({ isNil: () => false, processIdentifier, bundleIdentifier });
 const bundleId = (js) => ({ isNil: () => false, js });
+/** 毎回、別のもの（同じプロセス ID を持つ別のもの）を作る。見張りは、ものが同じかではなく、プロセス ID で比べる */
+const terminalApp = () => appOf(101, bundleId('com.apple.Terminal'));
+const chromeApp = () => appOf(202, bundleId('com.google.Chrome'));
+const noBundleIdApp = () => appOf(303, NIL);
 /** run() の繰り返しを抜けるために、偽の delay() が投げるもの */
 const STOP = new Error('stop the loop: injected by test');
 
 /**
  * Mac の見張りのスクリプトを node:vm で読み込み、偽の JavaScript for Automation の上で run() を動かして、書いた行と様子を返す。
  *   counts  changeCount が返す値（読んだ順。最初の 1 つは見張りを始めたときの値で、そのあとは 0.2 秒ごとに 1 つずつ）
- *   apps    frontmostApplication が返すもの（番号が変わったときにだけ、読んだ順に返す）
+ *   apps    frontmostApplication が返すもの（読んだ順。counts と同じく、最初の 1 つは見張りを始めたときのもの）
  * delay() を counts の数だけ呼んだところで STOP を投げて、繰り返しを抜ける。
- * writeLine は、書いた行と、書いたときまでに番号を読んだ回数・待った回数を記録するものに差し替える
+ * writeLine は、書いた行と、書いたときまでに番号を読んだ回数・前のアプリを読んだ回数・待った回数を記録するものに差し替える
  */
 function runMacWatch(script, { counts, apps }) {
-  const reads = { changeCount: 0 };
+  const reads = { changeCount: 0, frontmostApplication: 0 };
   const delays = [];
   const runLoopSeconds = [];
   const pasteboard = {
@@ -143,6 +168,7 @@ function runMacWatch(script, { counts, apps }) {
   };
   const workspace = {
     get frontmostApplication() {
+      reads.frontmostApplication += 1;
       return apps.shift();
     },
   };
@@ -164,40 +190,67 @@ function runMacWatch(script, { counts, apps }) {
   const context = { ObjC: { import: () => {} }, $, delay };
   vm.runInNewContext(script, context);
   const written = [];
-  context.writeLine = (line) => written.push({ line, reads: reads.changeCount, waits: delays.length });
+  context.writeLine = (line) =>
+    written.push({ line, reads: reads.changeCount, appReads: reads.frontmostApplication, waits: delays.length });
   assert.throws(() => context.run(), (err) => err === STOP);
   return { lines: written.map((entry) => entry.line), written, delays, runLoopSeconds };
 }
 
-test('Mac: 見張りのスクリプトを動かすと、番号の初期値を読んだ直後に ready と書き、0.2 秒ごとに番号を読み、変わったら前のアプリのバンドル ID を、変わらなければ 1 秒ごとに alive を書く。中身は読まない', () => {
+/** Mac の見張りのスクリプト */
+function macScript() {
   const { watcher, child } = startOn('darwin');
-  const script = child.args[3];
   watcher.stop();
+  return child.args[3];
+}
+
+test('Mac: 見張りのスクリプトを動かすと、番号の初期値と前のアプリを読んだ直後に ready と書き、0.2 秒ごとに番号と前のアプリを読み、番号が変わったら changed を、変わらなければ 1 秒ごとに alive を書く。中身は読まない', () => {
+  const script = macScript();
   for (const fragment of ['stringForType', 'dataForType', 'readObjectsForClasses', 'pasteboardItems']) {
     assert.equal(script.includes(fragment), false, `クリップボードの中身は読まない（${fragment}）`);
   }
 
-  // 見張りを始めたときの番号が 5。2 回目に 6、7 回目に 7、8 回目に 8、10 回目に 9 に変わる
+  // 見張りを始めたときの番号が 5。2 回目に 6、7 回目に 7、8 回目に 8、10 回目に 9 に変わる。前のアプリは、ずっとターミナル
   const counts = [5, 5, 6, 6, 6, 6, 6, 7, 8, 8, 9];
-  const apps = [
-    appWithBundleId(bundleId('com.apple.Terminal')), // 2 回目
-    NIL, //                                              7 回目: 前に出ているアプリがない
-    appWithBundleId(NIL), //                             8 回目: バンドル ID のないアプリ
-    appWithBundleId(bundleId('com.google.Chrome')), //   10 回目
-  ];
+  const apps = counts.map(terminalApp);
   const result = runMacWatch(script, { counts, apps });
-  assert.deepEqual(result.written[0], { line: 'ready', reads: 1, waits: 0 }, '番号の初期値を読んだ直後（待ち始める前）に ready と書く');
+  assert.deepEqual(
+    result.written[0],
+    { line: 'ready', reads: 1, appReads: 1, waits: 0 },
+    '番号の初期値と前のアプリを読んだ直後（待ち始める前）に ready と書く',
+  );
   assert.deepEqual(result.lines, [
     'ready',
     'changed com.apple.Terminal', // 2 回目
     'alive', //                      5 回目: 変わらなかったので、1 秒ごとの alive
-    'changed ', //                   7 回目: アプリが取れなかったときは、名前を空にする
-    'changed ', //                   8 回目
-    'changed com.google.Chrome', //  10 回目: 変わったときは、5 回ごとでも alive ではなく changed を書く
+    'changed com.apple.Terminal', // 7 回目
+    'changed com.apple.Terminal', // 8 回目
+    'changed com.apple.Terminal', // 10 回目: 変わったときは、5 回ごとでも alive ではなく changed を書く
   ]);
   assert.deepEqual(result.delays, Array(11).fill(0.2), '0.2 秒ずつ待つ');
   assert.deepEqual(result.runLoopSeconds, Array(10).fill(0.01), '待つたびに、実行ループを少しだけ回す（前のアプリの切り替えの知らせを受け取るため）');
-  assert.equal(apps.length, 0, '前のアプリは、番号が変わったときにだけ読む');
+  assert.equal(apps.length, 0, '前のアプリは、番号を読むたびに毎回読む');
+  assert.ok(result.written.every((entry) => entry.appReads === entry.reads), '前のアプリを読む回数は、番号を読む回数と同じ');
+});
+
+test('Mac: 番号が変わった回は、前のアプリのプロセス ID が前の回と同じならバンドル ID を書き、違えば空にする（前の回の値は毎回置き換える）', () => {
+  const script = macScript();
+  // [説明, changeCount が返す値, frontmostApplication が返すもの（どちらも、最初の 1 つは見張りを始めたとき）, ready のあとに書く行]
+  const cases = [
+    ['前の回と同じアプリ（ターミナル）', [5, 6], [terminalApp(), terminalApp()], ['changed com.apple.Terminal']],
+    ['前の回と同じアプリ（ターミナルでないアプリ。止めるかは Node の側で決める）', [5, 6], [chromeApp(), chromeApp()], ['changed com.google.Chrome']],
+    ['ほかのアプリでコピーしてすぐターミナルに切り替えた（見張りを始めたときの値と比べる）', [5, 6], [chromeApp(), terminalApp()], ['changed ']],
+    ['ターミナルでコピーしてすぐほかのアプリに切り替えた', [5, 6], [terminalApp(), chromeApp()], ['changed ']],
+    ['番号が変わらない回に切り替わっていたら、次の回は切り替えたあとのアプリと比べる', [5, 5, 6], [chromeApp(), terminalApp(), terminalApp()], ['changed com.apple.Terminal']],
+    ['同じアプリに戻っても、間に別のアプリの回があれば、すぐあとの回は空にする', [5, 5, 6], [terminalApp(), chromeApp(), terminalApp()], ['changed ']],
+    ['前に出ているアプリがない回が続いた', [5, 6], [NIL, NIL], ['changed ']],
+    ['前に出ているアプリがない回から、アプリが出た回', [5, 6], [NIL, terminalApp()], ['changed ']],
+    ['前の回と同じアプリでも、バンドル ID がない', [5, 6], [noBundleIdApp(), noBundleIdApp()], ['changed ']],
+  ];
+  for (const [label, counts, apps, lines] of cases) {
+    const result = runMacWatch(script, { counts, apps });
+    assert.deepEqual(result.lines, ['ready', ...lines], label);
+    assert.equal(apps.length, 0, `${label}: 前のアプリは毎回読む`);
+  }
 });
 
 test('前のアプリがターミナルのときにコピーされたら、見張りを止めて（SIGKILL）から、onCopy を 1 回だけ呼ぶ', async () => {
@@ -217,18 +270,18 @@ test('前のアプリがターミナルのときにコピーされたら、見�
   }
 });
 
-test('ターミナルでないアプリ、前のアプリが取れないとき、changed でない行では止めずに見張り続け、そのあとのターミナルでのコピーで止める', async () => {
+test('ターミナルでないアプリ、アプリが書かれていないとき、changed でない行では止めずに見張り続け、そのあとのターミナルでのコピーで止める', async () => {
   // [OS, 見張りが書く行, 説明]
   const cases = [
     ['win32', 'changed chrome\n', 'Windows: ターミナルでないアプリ'],
-    ['win32', 'changed\n', 'Windows: 前のアプリが取れなかった（名前がない）'],
-    ['win32', 'changed \n', 'Windows: 前のアプリが取れなかった（名前が空）'],
+    ['win32', 'changed\n', 'Windows: アプリが書かれていない（名前がない）'],
+    ['win32', 'changed \n', 'Windows: アプリが書かれていない（名前が空。窓が前の回から変わった、窓がない、名前を引けなかった）'],
     ['win32', 'changed Code - Insiders\n', 'Windows: 名前の頭がターミナルと同じでも、名前の全体が一覧になければ止めない'],
     ['win32', 'changedWindowsTerminal\n', 'Windows: changed の行でない'],
     ['darwin', 'alive\n', 'Mac: 1 秒ごとの alive の行'],
     ['darwin', 'changed com.google.Chrome\n', 'Mac: ターミナルでないアプリ'],
     ['darwin', 'changed com.apple.terminal\n', 'Mac: バンドル ID は大文字と小文字を区別する'],
-    ['darwin', 'changed \n', 'Mac: 前のアプリが取れなかった'],
+    ['darwin', 'changed \n', 'Mac: アプリが書かれていない（前のアプリが前の回から変わった、取れなかった）'],
   ];
   for (const [platform, line, label] of cases) {
     const { child, copies } = startOn(platform);
