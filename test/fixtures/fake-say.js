@@ -9,6 +9,16 @@
  * AivisSpeech の音を鳴らす osascript も偽物（fake-osascript.js）にする。鳴らした WAV の中身を、鳴らした順に 1 行ずつ <PID>.osascript に書き、
  * FAKE_VOICE_MS ミリ秒で鳴らし終えたことにする（止められたら、そこで終わる）。
  *
+ * ターミナルでのコピーを見張る osascript（scripts/lib/terminal-copy-watcher.js）も偽物にする。どちらの osascript かは、
+ * 渡されたスクリプト（最後の引数）で分ける（クリップボードを読む NSPasteboard があれば見張り）。偽の見張りは、起動したら
+ * <PID>.watcher-started を書き、本物と同じくすぐに ready と書いて、動き続ける。止められたら <PID>.watcher-killed に、止めたシグナルを書く。
+ * 次の環境変数で動きを変える:
+ *   FAKE_WATCHER_READY_MS  起動してから ready と書くまでのミリ秒（初期値 0）。never なら ready と書かない
+ *   FAKE_COPY_AT_SPAWN     起動してすぐ（ready より前に）、「changed <FAKE_COPY_APP>」を書く
+ *   FAKE_COPY_AFTER_START  読み始めてからこのミリ秒後に、「changed <FAKE_COPY_APP>」を FAKE_COPY_TIMES 行（初期値 1）まとめて書く
+ *   FAKE_WATCHER           error なら、起動できなかったことにする（error を出す）。exit なら、起動してすぐに終わる（終了コード 1）。
+ *                          どちらも ready は書かない
+ *
  * FAKE_SIGTERM_AFTER_START を付けると、読み始めてからそのミリ秒後に、プロセスに SIGTERM が届いたことにする
  * （Windows では外から送るとハンドラーが動かずに終わるため、process.emit で起こす）。
  * FAKE_SIGTERM_ON_FILE を付けると、そのファイルができたときに、プロセスに SIGTERM が届いたことにする（読み始める前に起こすため）。
@@ -71,6 +81,16 @@ globalThis.setTimeout = (callback, delay, ...args) => {
 };
 process.on('exit', () => mark('timers', JSON.stringify(timerDelays)));
 
+/** 偽の見張り（最後に起動したもの）。読み始めてから、ここに「changed <アプリ>」を書く */
+let watcherChild = null;
+const copyLines = Array.from({ length: Number(process.env.FAKE_COPY_TIMES || 1) }, () => `changed ${process.env.FAKE_COPY_APP ?? ''}`);
+// 読み始めたあと、偽の見張りにコピーされたことを書かせるかどうか（環境変数があるときだけ）。
+// 待つタイマーは本物の setTimeout で作る（speak.js のタイマーとして <PID>.timers に書かないため）
+const copyAfterStart = {
+  true: () => realSetTimeout(() => writeLines(watcherChild, ...copyLines), Number(process.env.FAKE_COPY_AFTER_START)),
+  false: () => {},
+}[String('FAKE_COPY_AFTER_START' in process.env)];
+
 const killIgnored = String('FAKE_KILL_IGNORED' in process.env);
 let ignoredKills = 0;
 
@@ -101,6 +121,7 @@ function fakeSay() {
       mark('started', Buffer.concat(chunks).toString('utf8'));
       callback();
       afterStart();
+      copyAfterStart();
       timer = setTimeout(() => {
         child.exitCode = 0;
         mark('done');
@@ -133,8 +154,49 @@ function fakeOsascript(args) {
   return child;
 }
 
+/**
+ * 偽の見張りが ready と書く（FAKE_WATCHER_READY_MS。never なら書かない）。
+ * 待つタイマーは本物の setTimeout で作り（<PID>.timers に書かないため）、unref() する（このタイマーだけでプロセスを残さないため）
+ */
+const writeReady = {
+  true: () => {},
+  false: (child) => realSetTimeout(() => writeLines(child, 'ready'), Number(process.env.FAKE_WATCHER_READY_MS || 0)).unref(),
+}[String(process.env.FAKE_WATCHER_READY_MS === 'never')];
+/** 偽の見張りが、起動してすぐ（ready より前に）コピーされた行を書くか（FAKE_COPY_AT_SPAWN） */
+const copyAtSpawn = {
+  true: (child) => setImmediate(() => writeLines(child, ...copyLines)),
+  false: () => {},
+}[String('FAKE_COPY_AT_SPAWN' in process.env)];
+
+/** 偽の見張りの、起動したあとの動き（FAKE_WATCHER）。spawn した側が error などを受け取れるのは spawn() から戻ったあとなので、setImmediate() で起こす */
+const WATCHER_BEHAVIORS = {
+  error: (child) => setImmediate(() => child.emit('error', new Error('spawn osascript ENOENT: injected by test'))),
+  exit: (child) => setImmediate(() => child.finish(1)),
+  run: (child) => {
+    copyAtSpawn(child);
+    writeReady(child);
+  },
+};
+
+/** 偽の見張り（ターミナルでのコピーを見張る osascript）。起動したら <PID>.watcher-started、止められたら <PID>.watcher-killed に、止めたシグナルを書く */
+function fakeWatcher(args) {
+  const child = new FakeChild('osascript', args, {});
+  mark('watcher-started');
+  const kill = child.kill.bind(child);
+  child.kill = (signal) => {
+    mark('watcher-killed', signal);
+    return kill(signal);
+  };
+  watcherChild = child;
+  WATCHER_BEHAVIORS[process.env.FAKE_WATCHER ?? 'run'](child);
+  return child;
+}
+
+/** osascript は、渡されたスクリプト（最後の引数）で分ける。クリップボードを読む NSPasteboard があれば偽の見張り、なければ偽の再生のプロセス */
+const fakeOsascriptByScript = (args) => ({ true: fakeWatcher, false: fakeOsascript })[String(args.at(-1).includes('NSPasteboard'))](args);
+
 /** コマンドごとの偽物。表にないコマンド（say）は偽の say にする */
-const FAKE_COMMANDS = { osascript: fakeOsascript };
+const FAKE_COMMANDS = { osascript: fakeOsascriptByScript };
 childProcess.spawn = (command, args) => ({ [command]: fakeSay, ...FAKE_COMMANDS })[command](args);
 
 // 速さを見積もれない声にする（環境変数があるときだけ）。speak.js は voices/index.js を通して mac-say.create() を呼ぶ。

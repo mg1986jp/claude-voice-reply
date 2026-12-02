@@ -15,6 +15,12 @@
  *   声が読む区切り（OS の声は全体、AivisSpeech は文）ごとに、文字数と声の速さから決めた時間の上限があり、超えたら自分の声を止める
  *   自分の声を止めても読み上げが終わらないときは、少し待って、ロックを返して終わる
  *
+ * ターミナルでコピーしたら止める:
+ *   読み上げの間だけ、クリップボードの変化と前に出ているアプリを見張り、ターミナルのアプリが前に出ているときにコピーされたら、
+ *   自分の声を止める（その返事の残りは読まない）。見張りの準備ができてから（長くても 1 秒待って）読み始める。
+ *   見張りは、読み終わったとき、途中で止めて終わるとき、シグナルを受けたときの
+ *   どの終わり方でも止める（見張りの子プロセスを残さないため。lib/terminal-copy-watcher.js を参照）
+ *
  * 声の選択:
  *   ロックを取ってから選ぶ（AivisSpeech Engine が応答すれば AivisSpeech、しなければ OS の声。voices/index.js を参照）。
  *   ほかのタブがエンジンで音声を作っている最中に問い合わせると、応答が遅れて OS の声に切り替わるおそれがあるため
@@ -26,6 +32,7 @@
  *   lib/speech-limit.js  読み上げの時間の上限と、そのタイマー、止めるときの時間の決まり（OS 非依存）
  *   lib/sentences.js     読む文章を文に分ける（OS 非依存。AivisSpeech が使う）
  *   lib/wav-player.js    WAV を鳴らす（OS ごとの鳴らし方。AivisSpeech が使う）
+ *   lib/terminal-copy-watcher.js  ターミナルでのコピーを見張る（OS ごとの見張り方）
  *   voices/              声ごとの読み上げ処理と、使う声の選択
  *
  * 読み上げがオフ（/voice-reply:toggle off）のときは、何もせずにすぐ終わる。
@@ -43,6 +50,7 @@ const { SpeechQueue } = require('./lib/speech-queue');
 const { getDataDir, getWorkDir } = require('./lib/paths');
 const { voiceTimeLimitMs, SpeechLimitTimer, STOP_GRACE_MS } = require('./lib/speech-limit');
 const { isEnabled } = require('./lib/state');
+const { startTerminalCopyWatcher } = require('./lib/terminal-copy-watcher');
 const { getOsVoice, chooseVoice } = require('./voices');
 
 function readHookInput() {
@@ -81,9 +89,12 @@ async function main() {
   if (!getOsVoice()) return;
   const queue = new SpeechQueue(sessionId, getWorkDir(dataDir));
   let voice = null;
+  // ターミナルでのコピーの見張り。読み上げの間だけ動かす
+  let copyWatcher = null;
 
-  // ロックを返し、後片付けをして、すぐに終わる。process.exit() は finally を飛ばすため、必ずその直前で行う
+  // 見張りを止め、ロックを返し、後片付けをして、すぐに終わる。process.exit() は finally を飛ばすため、必ずその直前で行う
   const finishNow = () => {
+    copyWatcher?.stop();
     queue.release();
     queue.cleanupTempFiles();
     process.exit(0);
@@ -115,8 +126,14 @@ async function main() {
     if (!isEnabled(dataDir)) return;
     // 同じタブの新しい返事が来たとき、またはロックを失ったとき（合図が途切れた間にほかのタブに取られたとき）は、自分の声を止める
     queue.startWatching(stopVoice);
+    // ターミナルでコピーされたら、自分の声を止める（その返事の残りは読まない）。見張りが動かなくても、読み上げは続ける
+    copyWatcher = startTerminalCopyWatcher(stopVoice);
     // 読み上げが動く OS であることは確かめてあるので、ここで声が見つからないことはない
     voice = await chooseVoice();
+    // 見張りの準備ができてから読み始める（読み始めた直後のコピーを見逃さないため）。見張りの起動は、声を選ぶ間に進めておく。
+    // 見張りが起動できない、落ちたときや、上限（READY_TIMEOUT_MS）を過ぎたときは、それ以上待たずに読む。
+    // 読み上げが動く OS は、見張りも動く OS なので、copyWatcher は null にならない
+    await copyWatcher.ready;
     if (stopped) return;
     // 時間の上限は、声が区切り（OS の声は全体、AivisSpeech は文）に取りかかるたびに、その区切りの文字数と、
     // その区切りを読む声の速さから決め直す（AivisSpeech から OS の声に切り替わったときは、OS の声の速さで決める）。
@@ -125,6 +142,7 @@ async function main() {
       onSegment: (segment, segmentVoice) => limitTimer.restart(voiceTimeLimitMs(segmentVoice, segment)),
     });
   } finally {
+    copyWatcher?.stop();
     limitTimer.clear();
     clearTimeout(graceTimer);
     queue.release();
