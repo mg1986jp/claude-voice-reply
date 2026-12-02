@@ -14,6 +14,7 @@
 | :- | :- |
 | `prompts/` | Claude への指示。`speak.md` は要約の指示（セッションの始めと、オンにしたときに渡す）、`no-speak.md` は要約は付けなくてよいという指示（オフにしたときと、オンにしたがこの OS に対応する声がないときに渡す）。指示を直すときは、ここのファイルだけを直します。フックがしたことを知らせる文（切り替えた、切り替えられなかった など）は、スクリプトに書きます |
 | `scripts/lib/` | 読む文章を作る処理、文に分ける処理（`sentences.js`）、WAV を鳴らす処理（`wav-player.js`）、OS の声の速さの倍率を読む処理（`os-speed.js`）、頭で名乗る名前を読む処理（`ai-name.js`）、排他制御（差し替え・順番待ち）、読み上げの時間の上限、オン・オフの状態など |
+| `scripts/lib/terminal-copy-watcher.js` | 読み上げの間だけ、ターミナルでのコピーを見張る処理（Mac は `osascript`、Windows は Windows PowerShell の子プロセスで見張る）。ターミナルとして扱うアプリの一覧（`TERMINAL_APPS`）もここに置きます。アプリを足すときは、この一覧だけを直します |
 | `scripts/voices/` | 声ごとの読み上げ処理（`mac-say.js`、`windows-sapi.js`、`aivisspeech.js`）と、倍率から OS の声の速さ（`say -r` の値、Rate）を引く表、速さの設定から1秒に読む文字数を見積もる処理。どの声で読むかは `index.js` で決めます。声を足すときは、ここにファイルを足して `index.js` で選べるようにします。1秒に読む文字数（`charsPerSecond()`）を持たない声では、時間の上限を設けません |
 | `skills/toggle/` | `/voice-reply:toggle` コマンド |
 

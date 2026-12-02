@@ -1,6 +1,6 @@
 {
   "name": "voice-reply",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Claude Code の返事を声で読み上げる（AivisSpeech Engine が動いていればその声、なければ OS 標準の声）",
   "author": {
     "name": "mg1986jp",

@@ -106,6 +106,7 @@ test('順番待ちの間にオフにされた返事は、順番が来ても読�
 
   assert.equal(await waiting.exited, 0);
   assert.equal(has(env.voiceDir, waiting.pid, 'started'), false, '読まない');
+  assert.equal(has(env.voiceDir, waiting.pid, 'watcher-started'), false, '読まないので、コピーの見張りも起動しない（見張るのは読み上げの間だけ）');
   assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, 'ロックが残らない');
   assert.equal(fs.existsSync(h.latestFile(env.workDir, 'tab-B')), true, 'タブの latest-* は消さない（古くなったら片付ける）');
 });
@@ -418,6 +419,72 @@ test('順番待ちの間に同じタブの新しい返事が来たら、前の�
   assert.equal(content(env.voiceDir, second.pid, 'started'), '新しい返事');
   assert.equal(has(env.voiceDir, second.pid, 'done'), true);
   assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, 'ロックが残らない');
+});
+
+/** 読み始めてから ms ミリ秒後に、偽の見張りに「changed <app>」を書かせる（app の窓が前に出ているときにコピーされたことにする） */
+const copyIn = (app, ms = 200) => ({ FAKE_COPY_APP: app, FAKE_COPY_AFTER_START: String(ms) });
+
+test('読んでいる途中でターミナルでコピーされたら、自分の声を止め（その返事の残りは読まない）、見張りも止めて、ロックを返して終わる', async (t) => {
+  const env = setup(t);
+  const reading = runSpeak(env, 'tab-A', 'コピーで止まる返事', 10000, copyIn('com.apple.Terminal'));
+
+  assert.equal(await reading.exited, 0);
+  assert.equal(has(env.voiceDir, reading.pid, 'watcher-started'), true, '読み上げの間は、コピーを見張る');
+  assert.equal(has(env.voiceDir, reading.pid, 'killed'), true, '自分の声を止める');
+  assert.equal(has(env.voiceDir, reading.pid, 'done'), false, 'その返事の残りは読まない');
+  assert.equal(content(env.voiceDir, reading.pid, 'watcher-killed'), 'SIGKILL', '見張りを止める');
+  assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, 'ロックが残らない');
+});
+
+test('1 回のコピーで番号が何回か変わっても（ターミナルでコピーされた行が続いても）、声を止めようとするのは 1 回だけ', async (t) => {
+  const env = setup(t);
+  // 止めても声が終わらないことにして、止めようとした回数を数える（待つ上限のあとに終わる）
+  const reading = runSpeak(env, 'tab-A', '止まらない返事', 10000, {
+    ...copyIn('com.apple.Terminal'),
+    FAKE_COPY_TIMES: '3',
+    FAKE_KILL_IGNORED: '1',
+    FAKE_STOP_GRACE_MS: '300',
+  });
+
+  assert.equal(await reading.exited, 0);
+  assert.equal(content(env.voiceDir, reading.pid, 'kill-ignored'), '1', '声を止めようとしたのは 1 回');
+  assert.equal(has(env.voiceDir, reading.pid, 'done'), false);
+  assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, 'ロックが残らない');
+});
+
+test('ターミナルでないアプリでのコピー、前のアプリが取れないとき、見張りが起動できないとき・途中で落ちたときは、止めずに最後まで読み、読み終わったら見張りを止める', async (t) => {
+  // [説明, 環境変数]
+  const cases = [
+    ['ターミナルでないアプリでコピーした', copyIn('com.google.Chrome')],
+    ['前のアプリが取れなかった（前に出ている窓が一瞬ないときなど）', copyIn('')],
+    ['見張りが起動できない', { FAKE_WATCHER: 'error' }],
+    ['見張りが起動してすぐに落ちる', { FAKE_WATCHER: 'exit' }],
+  ];
+  for (const [label, watcherEnv] of cases) {
+    const env = setup(t);
+    const reading = runSpeak(env, 'tab-A', '最後まで読む返事', 600, watcherEnv);
+    assert.equal(await reading.exited, 0, label);
+    assert.equal(has(env.voiceDir, reading.pid, 'done'), true, `${label}: 最後まで読む`);
+    assert.equal(has(env.voiceDir, reading.pid, 'killed'), false, `${label}: 止めない`);
+    assert.equal(content(env.voiceDir, reading.pid, 'watcher-killed'), 'SIGKILL', `${label}: 読み終わったら（finally で）見張りを止める`);
+    assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, `${label}: ロックが残らない`);
+  }
+});
+
+test('finishNow() で終わるとき（SIGTERM を受けたとき、止めても声が終わらず待つ上限を過ぎたとき）も、見張りを止める', async (t) => {
+  // [説明, 環境変数]。どちらも process.exit() で終わり finally は動かないので、見張りを止めるのは finishNow() だけ
+  const cases = [
+    ['SIGTERM を受けた', { FAKE_SIGTERM_AFTER_START: '200' }],
+    ['時間の上限で止めても声が終わらず、待つ上限を過ぎた', { FAKE_TIME_LIMIT_MS: '300', FAKE_STOP_GRACE_MS: '300', FAKE_KILL_IGNORED: '1' }],
+  ];
+  for (const [label, extraEnv] of cases) {
+    const env = setup(t);
+    const reading = runSpeak(env, 'tab-A', '途中で終わる返事', 10000, extraEnv);
+    assert.equal(await reading.exited, 0, label);
+    assert.equal(has(env.voiceDir, reading.pid, 'done'), false, `${label}: 最後までは読まない`);
+    assert.equal(content(env.voiceDir, reading.pid, 'watcher-killed'), 'SIGKILL', `${label}: 見張りを止める`);
+    assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, `${label}: ロックが残らない`);
+  }
 });
 
 test('思いがけない例外が起きても、何も読まずに終了コード 0 で終わる（例外を外に出すと、終了コードが 1 になる）', async (t) => {
