@@ -9,8 +9,17 @@
  *     場所がホームそのもの、またはホームより上になるファイル
  *   - 複数あるときは触った順に並べ、同じ場所は1回にする。リポジトリの外の場所どうしで、片方がもう片方の中にあれば、上の方にまとめる
  *
- * OS に依存しない。パスの扱い（区切り、大文字と小文字）と、ファイルを調べる処理（.git があるか、本当のパス）は env から受け取るので、
- * テストでは偽のパスで確かめられる。本物の PC の env は systemPlaceEnv() で作る。
+ * 2 つの形のパスを使い分ける:
+ *   本当のパス（realPath）        数えないフォルダとホームと比べるときだけ使う（/tmp と /private/tmp のように、同じ場所の別の書き方をそろえるため）
+ *   場所を決めるパス（placePath）  場所と .git の探し方と読み方に使う。Mac などは、渡されたパスを絶対パスにして NFC にそろえたもの（givenPath）。
+ *                                  シンボリックリンクはたどらない。Mac のグーグルドライブのショートカットはシンボリックリンクで、たどると、
+ *                                  通った道ではなく先の場所（共有されたフォルダなら、shortcut-targets-by-id の下の番号）を読んでしまうため。
+ *                                  同じフォルダをショートカットとふつうの道の両方で触ると、2 つの場所になる。
+ *                                  Windows は本当のパス（短い名前と大文字・小文字をそろえる。グーグルドライブのショートカットは .lnk のファイルで、
+ *                                  パスの途中に入らないので、本当のパスにしても先の場所へ移らない）
+ *
+ * OS に依存しない。パスの扱い（区切り、大文字と小文字）と、ファイルを調べる処理（.git があるか、本当のパス、場所を決めるパス）は
+ * env から受け取るので、テストでは偽のパスで確かめられる。本物の PC の env は systemPlaceEnv() で作る。
  */
 'use strict';
 
@@ -63,8 +72,9 @@ function addPlace(places, place, api) {
  *   home         ホームフォルダ（本当のパス）
  *   ignoredDirs  中のファイルを数えないフォルダ（本当のパス）。一時フォルダ、Claude Code が記憶を書く場所
  *   exists(p)    そのパスに何かあるか（.git を探すのに使う）
- *   realPath(p)  本当のパス（Windows の短い名前、大文字と小文字、Mac のリンクをそろえる）
- * @returns {{ dir: string, inRepo: boolean }[]} 場所（触った順）
+ *   realPath(p)  本当のパス（Windows の短い名前、大文字と小文字、Mac のリンクをそろえる）。数えないフォルダとホームと比べるときに使う
+ *   placePath(p) 場所を決めるパス。場所と .git の探し方と読み方に使う（Mac などは givenPath、Windows は realPath。PLACE_PATHS を参照）
+ * @returns {{ dir: string, inRepo: boolean }[]} 場所（触った順。dir は場所を決めるパス）
  */
 function workPlaces(files, env) {
   const api = env.pathApi;
@@ -72,11 +82,11 @@ function workPlaces(files, env) {
   for (const file of files) {
     const real = env.realPath(file);
     if (env.ignoredDirs.some((dir) => namesBelow(dir, real, api) !== null)) continue;
-    const folder = api.dirname(real);
+    const folder = api.dirname(env.placePath(file));
     const repoTop = findRepoTop(folder, env, api);
     const place = { dir: repoTop ?? folder, inRepo: repoTop !== null };
-    // ホームそのものと、それより上は数えない
-    if (namesBelow(place.dir, env.home, api) !== null) continue;
+    // ホームそのものと、それより上は数えない（ホームとは、本当のパスで比べる）
+    if (namesBelow(env.realPath(place.dir), env.home, api) !== null) continue;
     places = addPlace(places, place, api);
   }
   return places;
@@ -104,9 +114,27 @@ function realPath(p, realpath = fs.realpathSync.native) {
 }
 
 /**
+ * 渡されたパス（Mac などの形）を、場所を決めるパスにする: 絶対パスにして、NFC にそろえる。本当のパスにはしない（シンボリックリンクをたどらない）。
+ * NFC にそろえるのは、同じフォルダを NFC と NFD（Mac のファイル名の、濁点を分けた形）の両方の書き方で触っても、1 つの場所にするため
+ * （本当のパスにすれば、Mac はディスクの上の形にそろえて返すが、ここでは本当のパスにしないので、自分でそろえる）
+ */
+function givenPath(p) {
+  return path.posix.resolve(p).normalize('NFC');
+}
+
+/**
+ * パスの扱いごとの、場所を決めるパスの作り方（workPlaces() の env.placePath。ファイルの先頭のコメントを参照）。
+ * OS ではなくパスの扱いで引く（パスの扱いと同じく、テストで OS を偽っても、パスは本物の OS の形のままのため）
+ */
+const PLACE_PATHS = new Map([
+  [path.posix, givenPath],
+  [path.win32, realPath],
+]);
+
+/**
  * この PC の env（workPlaces() に渡すもの）
  * パスの扱いは、本当のパスを作る Node の path（realPath() と os が使うもの）にそろえる（process.platform からは決めない。
- * テストで OS を偽っても、パスは本物の OS の形のままのため）。
+ * テストで OS を偽っても、パスは本物の OS の形のままのため）。場所を決めるパスの作り方も、そのパスの扱いで決める。
  * 数えないフォルダ: OS の一時フォルダ（Windows の Claude Code の作業用のフォルダもこの中）、Mac などでは /tmp も、
  * Claude Code が記憶を書く場所（CLAUDE_CONFIG_DIR、なければ ~/.claude の下の projects）
  */
@@ -120,7 +148,8 @@ function systemPlaceEnv(env = process.env, platform = process.platform) {
     ignoredDirs: ignoredDirs.map((dir) => realPath(dir)),
     exists: fs.existsSync,
     realPath,
+    placePath: PLACE_PATHS.get(path),
   };
 }
 
-module.exports = { workPlaces, systemPlaceEnv, realPath, namesBelow };
+module.exports = { workPlaces, systemPlaceEnv, realPath, givenPath, namesBelow };

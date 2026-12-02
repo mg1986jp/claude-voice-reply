@@ -3,7 +3,8 @@
  *   node --test test/*.test.js
  *
  * workPlaces() のパスはすべて偽のもの（例の値）。.git があるか（exists）と本当のパス（realPath）も偽物を渡すので、
- * Mac の形と Windows の形の両方を、どちらの OS でも確かめられる。
+ * Mac の形と Windows の形の両方を、どちらの OS でも確かめられる。シンボリックリンク（Mac のグーグルドライブのショートカットなど）は、
+ * 本当のパスの表で、リンクを通ったパスを先のパスに置き換えてまねる。
  * realPath() と systemPlaceEnv() だけは、この PC の本物のパス（一時フォルダとホーム）を使う（ファイルは作らない）。
  */
 'use strict';
@@ -14,7 +15,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const h = require('./helpers');
-const { workPlaces, systemPlaceEnv, realPath, namesBelow } = require('../scripts/lib/work-place');
+const { workPlaces, systemPlaceEnv, realPath, givenPath, namesBelow } = require('../scripts/lib/work-place');
+const { readPlace } = require('../scripts/lib/place-reading');
 
 /** パスの扱いごとの、パスを比べる形（本物の .git の探し方と同じく、Windows は大文字と小文字を区別しない） */
 const COMPARE_KEY = new Map([
@@ -23,18 +25,29 @@ const COMPARE_KEY = new Map([
 ]);
 
 /**
+ * パスの扱いごとの、場所を決めるパス（本物の systemPlaceEnv() と同じく、Mac の形は渡されたパスを絶対パスにして NFC にそろえたもの、
+ * Windows の形は本当のパス）。引数は、偽の env の realPath
+ */
+const PLACE_PATH = new Map([
+  [path.posix, () => givenPath],
+  [path.win32, (fakeRealPath) => fakeRealPath],
+]);
+
+/**
  * 偽の env。repos は git のリポジトリの一番上のフォルダ（その下に .git があることにする）。
- * realPath は、表にあるパスだけ置き換え、ほかはそのまま返す（短い名前を長い名前にそろえる、などをまねる）
+ * realPath は、表にあるパスだけ置き換え、ほかはそのまま返す（短い名前を長い名前にそろえる、シンボリックリンクをたどる、などをまねる）
  */
 function fakeEnv({ pathApi, home, repos = [], ignoredDirs = [], realPaths = {} }) {
   const key = COMPARE_KEY.get(pathApi);
   const gitEntries = new Set(repos.map((repo) => key(pathApi.join(repo, '.git'))));
+  const fakeRealPath = (p) => h.lookup(realPaths, p, p);
   return {
     pathApi,
     home,
     ignoredDirs,
     exists: (p) => gitEntries.has(key(p)),
-    realPath: (p) => h.lookup(realPaths, p, p),
+    realPath: fakeRealPath,
+    placePath: PLACE_PATH.get(pathApi)(fakeRealPath),
   };
 }
 
@@ -175,7 +188,7 @@ test('Windows の形: 大文字と小文字を区別せずに比べ、ほかの�
   }
 });
 
-test('数えないかどうかとリポジトリの探し方は、本当のパス（realPath の結果）で決める（Windows の短い名前の一時フォルダなど）', () => {
+test('Windows の形: 数えないかどうかも、場所とリポジトリの探し方も、本当のパス（realPath の結果）で決める（短い名前の一時フォルダなど）', () => {
   const env = fakeEnv({
     pathApi: path.win32,
     home: WIN_HOME,
@@ -184,12 +197,140 @@ test('数えないかどうかとリポジトリの探し方は、本当のパ�
     realPaths: {
       'C:\\Users\\TARO~1\\AppData\\Local\\Temp\\claude\\scratchpad\\a.js': 'C:\\Users\\taro\\AppData\\Local\\Temp\\claude\\scratchpad\\a.js',
       'C:\\Users\\TARO~1\\_projects\\voice-reply\\b.js': 'C:\\Users\\taro\\_projects\\voice-reply\\b.js',
+      'C:\\Users\\TARO~1\\notes\\c.md': 'C:\\Users\\taro\\notes\\c.md',
     },
   });
   assert.deepEqual(
-    workPlaces(['C:\\Users\\TARO~1\\AppData\\Local\\Temp\\claude\\scratchpad\\a.js', 'C:\\Users\\TARO~1\\_projects\\voice-reply\\b.js'], env),
-    [repo('C:\\Users\\taro\\_projects\\voice-reply')],
+    workPlaces(
+      [
+        'C:\\Users\\TARO~1\\AppData\\Local\\Temp\\claude\\scratchpad\\a.js',
+        'C:\\Users\\TARO~1\\_projects\\voice-reply\\b.js',
+        'C:\\Users\\TARO~1\\notes\\c.md',
+      ],
+      env,
+    ),
+    [repo('C:\\Users\\taro\\_projects\\voice-reply'), folder('C:\\Users\\taro\\notes')],
   );
+});
+
+test('Mac の形: 数えないかどうかとホームとは本当のパスで比べる（/tmp と /private/tmp、$TMPDIR の 2 つの形、ホームへのリンク）', () => {
+  const env = fakeEnv({
+    pathApi: path.posix,
+    home: MAC_HOME,
+    ignoredDirs: ['/private/var/folders/xx/T', '/Users/taro/.claude/projects', '/private/tmp'],
+    realPaths: {
+      // /tmp と /var は、/private の下へのシンボリックリンク
+      '/tmp/claude-501/x/scratchpad/a.js': '/private/tmp/claude-501/x/scratchpad/a.js',
+      '/var/folders/xx/T/claude/b.js': '/private/var/folders/xx/T/claude/b.js',
+      // ホームの中の、ホームそのものへのリンクと、ホームより上へのリンク
+      '/Users/taro/home-link/c.txt': '/Users/taro/c.txt',
+      '/Users/taro/home-link': '/Users/taro',
+      '/Users/taro/up-link/d.txt': '/Users/d.txt',
+      '/Users/taro/up-link': '/Users',
+    },
+  });
+  // [説明, 触ったファイル]
+  const cases = [
+    ['/tmp の形で書いた、Claude Code の作業用のフォルダ', '/tmp/claude-501/x/scratchpad/a.js'],
+    ['/var の形で書いた、OS の一時フォルダ', '/var/folders/xx/T/claude/b.js'],
+    ['場所の本当のパスがホームそのもの', '/Users/taro/home-link/c.txt'],
+    ['場所の本当のパスがホームより上', '/Users/taro/up-link/d.txt'],
+  ];
+  for (const [label, file] of cases) {
+    assert.deepEqual(workPlaces([file], env), [], label);
+  }
+});
+
+test('Mac の形: グーグルドライブのショートカット（シンボリックリンク）を通ったファイルは、先へ移らず、通った道のとおりの場所にして読む', () => {
+  const account = '/Users/taro/Library/CloudStorage/GoogleDrive-taro1234@gmail.com';
+  const myDrive = `${account}/マイドライブ`;
+  // 共有されたフォルダへのショートカットの先は、shortcut-targets-by-id の下の番号のフォルダ（Google の説明のとおり）
+  const sharedTarget = `${account}/.shortcut-targets-by-id/1AbCdEfGhIjK/共有の資料`;
+  const env = fakeEnv({
+    pathApi: path.posix,
+    home: MAC_HOME,
+    repos: [`${myDrive}/020_家族共有/写真/repo`],
+    realPaths: {
+      [`${myDrive}/020_家族共有/共有の資料/メモ.md`]: `${sharedTarget}/メモ.md`,
+      [`${myDrive}/020_家族共有/共有の資料`]: sharedTarget,
+      [`${myDrive}/020_家族共有/写真/メモ.md`]: `${myDrive}/010_個人管理/010_写真/メモ.md`,
+      [`${myDrive}/020_家族共有/写真`]: `${myDrive}/010_個人管理/010_写真`,
+      [`${myDrive}/020_家族共有/写真/repo/a.md`]: `${myDrive}/010_個人管理/010_写真/repo/a.md`,
+      [`${myDrive}/020_家族共有/写真/repo`]: `${myDrive}/010_個人管理/010_写真/repo`,
+    },
+  });
+  // [説明, 触ったファイル（触った順）, 場所, 読み方]
+  const cases = [
+    [
+      '共有されたフォルダへのショートカット（先の番号は読まない）',
+      [`${myDrive}/020_家族共有/共有の資料/メモ.md`],
+      [folder(`${myDrive}/020_家族共有/共有の資料`)],
+      ['グーグルドライブ、taro 1 2 3 4、家族共有、共有の資料'],
+    ],
+    [
+      'マイドライブの別のフォルダへのショートカット',
+      [`${myDrive}/020_家族共有/写真/メモ.md`],
+      [folder(`${myDrive}/020_家族共有/写真`)],
+      ['グーグルドライブ、taro 1 2 3 4、家族共有、写真'],
+    ],
+    [
+      'ショートカットの先のリポジトリも、通った道から上へたどって探す',
+      [`${myDrive}/020_家族共有/写真/repo/a.md`],
+      [repo(`${myDrive}/020_家族共有/写真/repo`)],
+      ['グーグルドライブ、taro 1 2 3 4、家族共有、写真、repo'],
+    ],
+    [
+      '同じフォルダを、ショートカットとふつうの道の両方で触ると、2 つの場所になる',
+      [`${myDrive}/020_家族共有/写真/メモ.md`, `${myDrive}/010_個人管理/010_写真/メモ.md`],
+      [folder(`${myDrive}/020_家族共有/写真`), folder(`${myDrive}/010_個人管理/010_写真`)],
+      ['グーグルドライブ、taro 1 2 3 4、家族共有、写真', 'グーグルドライブ、taro 1 2 3 4、個人管理、写真'],
+    ],
+  ];
+  for (const [label, files, expected, readings] of cases) {
+    const places = workPlaces(files, env);
+    assert.deepEqual(places, expected, label);
+    assert.deepEqual(places.map((p) => readPlace(p.dir, env)), readings, `${label}: 読み方`);
+  }
+});
+
+test('Mac の形: NFC と NFD（濁点を分けた形）のどちらの形で渡しても、場所は NFC の形にそろえ、同じフォルダは 1 つにする', () => {
+  const myDrive = '/Users/taro/Library/CloudStorage/GoogleDrive-taro1234@gmail.com/マイドライブ';
+  const sharedTarget = '/Users/taro/Library/CloudStorage/GoogleDrive-taro1234@gmail.com/.shortcut-targets-by-id/1AbCdEfGhIjK/共有の資料';
+  const env = fakeEnv({
+    pathApi: path.posix,
+    home: MAC_HOME,
+    realPaths: {
+      // ショートカットを NFD の形で渡したときも、本当のパスは先の場所（ディスクの上の形）
+      [`${myDrive}/020_家族共有/共有の資料/メモ.md`.normalize('NFD')]: `${sharedTarget}/メモ.md`.normalize('NFD'),
+    },
+  });
+  const nfc = `${myDrive}/020_家族共有/メモ.md`;
+  // [説明, 触ったファイル（触った順）, 場所]
+  const cases = [
+    ['NFC の形', [nfc], [folder(`${myDrive}/020_家族共有`)]],
+    ['NFD の形も、NFC の形にそろえる', [nfc.normalize('NFD')], [folder(`${myDrive}/020_家族共有`)]],
+    ['同じフォルダを NFC と NFD の両方の形で触っても、1 つの場所', [nfc, nfc.normalize('NFD')], [folder(`${myDrive}/020_家族共有`)]],
+    [
+      'NFD の形で渡したショートカットも、先へ移らず、NFC の形の通った道',
+      [`${myDrive}/020_家族共有/共有の資料/メモ.md`.normalize('NFD')],
+      [folder(`${myDrive}/020_家族共有/共有の資料`)],
+    ],
+  ];
+  for (const [label, files, expected] of cases) {
+    assert.deepEqual(workPlaces(files, env), expected, label);
+  }
+});
+
+test('givenPath は、渡されたパスを絶対パスにして（「.」と「..」と終わりの区切りをまとめる）、NFC にそろえる', () => {
+  // [説明, 渡すパス, 結果]
+  const cases = [
+    ['そのまま', '/Users/taro/notes/a.md', '/Users/taro/notes/a.md'],
+    ['「.」と「..」と終わりの区切り', '/Users/taro/./x/../notes/', '/Users/taro/notes'],
+    ['NFD の形は NFC にそろえる', '/Users/taro/マイドライブ/a.md'.normalize('NFD'), '/Users/taro/マイドライブ/a.md'],
+  ];
+  for (const [label, input, expected] of cases) {
+    assert.equal(givenPath(input), expected, label);
+  }
 });
 
 test('realPath は、あるところまでさかのぼって本当のパスにし、残りの名前をつなぐ。どこにもなければ、そのままのパスを返す', () => {
@@ -213,7 +354,13 @@ test('realPath は、あるところまでさかのぼって本当のパスに�
   assert.equal(realPath(os.tmpdir()), fs.realpathSync.native(os.tmpdir()));
 });
 
-test('systemPlaceEnv は、一時フォルダと記憶を書く場所（Mac などでは /tmp も）を数えないフォルダにし、本当のパスにそろえる。パスの扱いは OS によらず Node の path', (t) => {
+/** 本物の env の、パスの扱いごとの場所を決めるパス（Mac などは渡されたパス、Windows は本当のパス） */
+const SYSTEM_PLACE_PATH = new Map([
+  [path.posix, givenPath],
+  [path.win32, realPath],
+]);
+
+test('systemPlaceEnv は、一時フォルダと記憶を書く場所（Mac などでは /tmp も）を数えないフォルダにし、本当のパスにそろえる。パスの扱いと場所を決めるパスは OS によらず Node の path で決める', (t) => {
   const configDir = h.makeWorkDir(t);
   // [説明, 環境変数, OS, 数えないフォルダ]
   const cases = [
@@ -227,6 +374,7 @@ test('systemPlaceEnv は、一時フォルダと記憶を書く場所（Mac な�
     assert.deepEqual(placeEnv.ignoredDirs, ignored.map((dir) => realPath(dir)), label);
     assert.equal(placeEnv.exists, fs.existsSync, `${label}: .git は本物の fs で探す`);
     assert.equal(placeEnv.realPath, realPath, label);
+    assert.equal(placeEnv.placePath, SYSTEM_PLACE_PATH.get(path), `${label}: 場所を決めるパスも、OS を偽っても変わらない`);
   }
   // 初期値は、このプロセスの環境変数と OS
   assert.equal(systemPlaceEnv().home, realPath(os.homedir()));
@@ -237,5 +385,9 @@ test('この PC の本物の env では、一時フォルダのファイルは�
   fs.writeFileSync(tempFile, '');
   const repoRoot = path.join(__dirname, '..');
   assert.deepEqual(workPlaces([tempFile], systemPlaceEnv()), [], '一時フォルダ');
-  assert.deepEqual(workPlaces([path.join(repoRoot, 'README.md')], systemPlaceEnv()), [repo(realPath(repoRoot))], 'このリポジトリ');
+  assert.deepEqual(
+    workPlaces([path.join(repoRoot, 'README.md')], systemPlaceEnv()),
+    [repo(SYSTEM_PLACE_PATH.get(path)(repoRoot))],
+    'このリポジトリ（場所は、場所を決めるパスの形）',
+  );
 });

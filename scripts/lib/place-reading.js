@@ -99,7 +99,7 @@ function placeNames(dir, env, api) {
 
 /**
  * 場所の読み方。名前は「、」でつなぐ。読む名前がないときは空文字
- * @param {string} dir 場所のフォルダ（本当のパス）
+ * @param {string} dir 場所のフォルダ（lib/work-place.js の workPlaces() が返したもの。Mac などは渡されたパス、Windows は本当のパス）
  * @param {{ pathApi: object, home: string }} env pathApi は path.win32 か path.posix（lib/work-place.js の workPlaces() と同じ env）
  */
 function readPlace(dir, env) {
