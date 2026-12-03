@@ -356,7 +356,7 @@ setup で入れられないとき（7z を展開できない tar しかない Wi
 
 - **文ごとに作って順に鳴らす**：句点（。）・感嘆符・疑問符と改行で文に分け、100文字より長い文は読点（、）でさらに分けます。1文を鳴らしている間に、次の文の音声を作ります。最初の音は、読み上げを始めてから1秒ほどで鳴ります（Windows、Core i7-14650HX で測った値。音声は CPU で作るので、遅い PC ではもっとかかります）
 - **声**：初期は「まお（ノーマル）」です。ほかの声を選んでいるときや、`VOICE_REPLY_AIVIS_STYLE` で変えたときは、その声で読みます（「どの声で読むか」を参照）。エンジンに入っていなければ、入っている声の最初のスタイルで読みます
-- **速さ**：初期は speedScale 1.4 です。1秒に約8文字で、OS の声の初期の速さとほぼ同じです
+- **速さ**：初期は speedScale 1.4 です。1秒に約8文字で、OS の声の初期の速さとほぼ同じです。`VOICE_REPLY_ENGINE_SPEED` で変えられます（VOICEVOX の声にも効きます）
 - **文と文の間**：各文の音声の後ろに、初期は 0.4 秒の無音を入れます（エンジンの postPhonemeLength）。この長さは速さ 1.0 のときの長さで、速くすると同じ割合で短くなります（エンジンが speedScale で割って入れるため。初期の速さ 1.4 では約 0.29 秒）。声の前後の無音と、音を鳴らす処理の分（約 0.1 秒）も加わるので、初期の設定では文と文の間は約 0.7 秒になります。`VOICE_REPLY_PAUSE` で変えられます（VOICEVOX の声にも効きます）
 - **音の一時ファイル**：音声は WAV の一時ファイルにして鳴らし、鳴らし終えたらすぐに消します。置き場所は、プラグインのデータフォルダの `audio/` です
 
@@ -413,7 +413,7 @@ ACML の禁止事項の要点です。正確な内容は条文（https://github.
 
 - **文ごとに作って順に鳴らす**：AivisSpeech の声と同じです（「AivisSpeech の声で読む」の「読み方」を参照）
 - **声**：初期は「ずんだもん（ノーマル）」です。ほかの声を選んでいるときや、`VOICE_REPLY_VOICEVOX_STYLE` で変えたときは、その声で読みます（「どの声で読むか」を参照）
-- **速さ**：初期は speedScale 1.4 です。1秒に約8.3文字で、まおの初期の速さ（約8文字）とほぼ同じです
+- **速さ**：初期は speedScale 1.4 です。1秒に約8.3文字で、まおの初期の速さ（約8文字）とほぼ同じです。AivisSpeech の声と同じく、`VOICE_REPLY_ENGINE_SPEED` で変えられます
 - **文と文の間**：AivisSpeech の声と同じく、`VOICE_REPLY_PAUSE` で変えられます。VOICEVOX ENGINE も、この長さを speedScale で割って入れます
 - **初めて使う声の遅れ**：VOICEVOX ENGINE は、声のモデルを、その声を初めて使うときに読み込みます。そのため、エンジンを起動してから、その声で最初に読む1文目は、音声ができるまでに約1.7秒かかります（読み込んだあとは約0.6秒。Mac（Intel）で測った値）。読み込んだ声は、エンジンを止めるまで残ります。同じモデルのファイルに入っている声（ずんだもん、四国めたん、春日部つむぎ、雨晴はう）は、一緒に読み込まれます
 - **音の一時ファイル**：AivisSpeech の声と同じく、プラグインのデータフォルダの `audio/` に WAV を置き、鳴らし終えたらすぐに消します。音声は 24,000 Hz・モノラルです。Mac で鳴らせることは確かめました。Windows で鳴らせるかは、まだ確かめていません
@@ -493,7 +493,7 @@ VOICEVOX の声を使うときは、VOICEVOX（ソフトウェア）の利用規
 {
   "env": {
     "VOICE_REPLY_AIVIS_STYLE": "888753762",
-    "VOICE_REPLY_AIVIS_SPEED": "1.2",
+    "VOICE_REPLY_ENGINE_SPEED": "1.2",
     "VOICE_REPLY_OS_SPEED": "1.6"
   }
 }
@@ -503,15 +503,14 @@ VOICEVOX の声を使うときは、VOICEVOX（ソフトウェア）の利用規
 | :- | :- | :- | :- |
 | `VOICE_REPLY_ENGINE` | すべて | どの声で読むか。`auto`：選んだ声のエンジンが応答すればその声、しなければ OS の声（声を選んでいなければ AivisSpeech Engine で決めます）。`aivisspeech`・`voicevox`：いつもそのエンジンの声（エンジンが応答しなくても OS の声に切り替えず、読みません）。`os`：いつも OS の声（「どの声で読むか」を参照） | `auto` |
 | `VOICE_REPLY_AIVIS_STYLE` | AivisSpeech | 声のスタイル ID（整数）。下の表か、エンジンの `GET /speakers` で確かめます | 選んだ声。なければ `888753760`（まお／ノーマル） |
-| `VOICE_REPLY_AIVIS_SPEED` | AivisSpeech | 速さ（speedScale）。`0.5`〜`2.0` の数。`1.0` がモデルの標準の速さです | `1.4` |
 | `VOICE_REPLY_AIVIS_URL` | AivisSpeech | エンジンの URL。エンジンを `--port` でほかのポートにしたときに変えます | `http://127.0.0.1:10101` |
 | `VOICE_REPLY_VOICEVOX_STYLE` | VOICEVOX | 声のスタイル ID（整数）。下の表か、エンジンの `GET /speakers` で確かめます | 選んだ声。なければ `3`（ずんだもん／ノーマル） |
-| `VOICE_REPLY_VOICEVOX_SPEED` | VOICEVOX | 速さ（speedScale）。`0.5`〜`2.0` の数。`1.0` がモデルの標準の速さです | `1.4` |
 | `VOICE_REPLY_VOICEVOX_URL` | VOICEVOX | エンジンの URL。エンジンを `--port` でほかのポートにしたときに変えます | `http://127.0.0.1:50021` |
+| `VOICE_REPLY_ENGINE_SPEED` | AivisSpeech と VOICEVOX | 速さ（speedScale）。`0.5`〜`2.0` の数。`1.0` がモデルの標準の速さです。どのエンジンの声にも効きます | `1.4` |
 | `VOICE_REPLY_PAUSE` | AivisSpeech と VOICEVOX | 文と文の間（秒）。各文の音声の後ろに入れる無音の長さ（postPhonemeLength）で、`0`〜`1.5` の数。速さ 1.0 のときの長さで、速くすると同じ割合で短くなります（「AivisSpeech の声で読む」の「読み方」を参照） | `0.4` |
 | `VOICE_REPLY_MAC_VOICE` | Mac の声 | 声の名前 | 選んだ OS の声。なければ `Kyoko` |
 | `VOICE_REPLY_WIN_VOICE` | Windows の声 | 声の名前。入っていなければ、入っている日本語の女性の声、なければ日本語の声に切り替えます | 選んだ OS の声。なければ `Microsoft Haruka Desktop` |
-| `VOICE_REPLY_OS_SPEED` | Mac と Windows の声 | 速さの倍率。`0.5`〜`2.0` の数で、0.1 刻みに丸めて使います。AivisSpeech の速さと同じ目盛りで、同じ倍率なら、まおと同じくらいの速さで読みます（「OS の声の速さ」を参照） | `1.4` |
+| `VOICE_REPLY_OS_SPEED` | Mac と Windows の声 | 速さの倍率。`0.5`〜`2.0` の数で、0.1 刻みに丸めて使います。エンジンの声の速さ（`VOICE_REPLY_ENGINE_SPEED`）と同じ目盛りで、同じ倍率なら、まおと同じくらいの速さで読みます（「OS の声の速さ」を参照） | `1.4` |
 
 AivisSpeech Engine の初期の声のスタイル ID です（エンジンを初めて起動したときに入る声）。
 
@@ -532,7 +531,7 @@ VOICEVOX ENGINE のずんだもんのスタイル ID です（0.26.2）。ほか
 
 ### OS の声の速さ
 
-`VOICE_REPLY_OS_SPEED` の倍率は、AivisSpeech の速さ（`VOICE_REPLY_AIVIS_SPEED`）と同じ目盛りです。同じ倍率を書くと、初期の声のまおと同じくらいの速さで読みます。まおと OS の声を同じ文章で測り、倍率ごとに、まおの速さに一番近い OS の声の速さを選んでいます。
+`VOICE_REPLY_OS_SPEED` の倍率は、エンジンの声の速さ（`VOICE_REPLY_ENGINE_SPEED`）と同じ目盛りです。同じ倍率を書くと、初期の声のまおと同じくらいの速さで読みます。まおと OS の声を同じ文章で測り、倍率ごとに、まおの速さに一番近い OS の声の速さを選んでいます。
 
 | 倍率 | Mac（`say -r` の値） | Windows（System.Speech の Rate） |
 | :-: | :-: | :-: |

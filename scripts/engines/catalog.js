@@ -32,10 +32,10 @@
  *   license       ライセンスとクレジットの決まり（説明に出す）
  *   afterInstall  エンジンが入っているとき、動いているときに伝えること（一覧と status に出す）
  *   voice         エンジンの声で読み上げるときの違い（voices/engine-voice.js が引く）
- *     envPrefix       環境変数の名前の一部。VOICE_REPLY_（envPrefix）_URL、_SPEED、_STYLE で、URL・速さ・スタイル ID を変えられる
+ *     envPrefix       環境変数の名前の一部。VOICE_REPLY_（envPrefix）_URL、_STYLE で、URL とスタイル ID を変えられる
+ *                     （速さ VOICE_REPLY_ENGINE_SPEED と、文と文の間 VOICE_REPLY_PAUSE は、どのエンジンにも効く 1 つの設定。初期値もどのエンジンも同じ）
  *     defaultStyleId  初期の声のスタイル ID（まだ声を選んでいない人に使う。setup で入れたときに voice.json に書く）
  *     defaultVoice    初期の声の名前（話者／スタイル。説明に出す）
- *     defaultSpeed    初期の速さ（speedScale）
  *     measuredSpeeds  speedScale と、1 秒に読む文字数の対応（初期の声で、本物の返事の要約を文ごとに作り、WAV の長さから測った値）。
  *                     読み上げの時間の上限の見積もりに使う。速さの間は直線でつなぐ（voices/engine-voice.js の estimateCharsPerSecond()）。
  *                     文と文の間が 0.1 秒（どちらのエンジンも、audio_query の postPhonemeLength の初期値）のときに測る。
@@ -130,7 +130,6 @@ const ENGINES = [
       envPrefix: 'AIVIS',
       defaultStyleId: 888753760,
       defaultVoice: 'まお／ノーマル',
-      defaultSpeed: 1.4,
       // まお／ノーマルで、本物の返事の要約 402 文字を測った値（文と文の間は 0.1 秒）
       measuredSpeeds: [
         [0.8, 5.0],
@@ -210,8 +209,6 @@ const ENGINES = [
       envPrefix: 'VOICEVOX',
       defaultStyleId: 3,
       defaultVoice: 'ずんだもん／ノーマル',
-      // 初期の声どうしで比べると、まおの 1.4 と同じくらいの速さ（1 秒に約 8 文字）で読む
-      defaultSpeed: 1.4,
       // ずんだもん／ノーマルで、本物の返事の要約（文に分けたあとの 495 文字、14 文）を測った値（2026-12-03、文と文の間は 0.1 秒）。
       // 速さに対してほぼ直線で伸びる（0.8 の値は、1.0 の値に速さを掛けた値と同じ）ので、測ったすべての速さを入れる
       measuredSpeeds: [

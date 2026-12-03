@@ -8,8 +8,8 @@
  * 設定（環境変数。（接頭辞）は表の voice.envPrefix。AivisSpeech は AIVIS、VOICEVOX は VOICEVOX）:
  *   VOICE_REPLY_（接頭辞）_STYLE  スタイル ID（整数）。選んだ声（データフォルダの voice.json。lib/voice-settings.js）より先に効く。
  *                               どちらもなければ、表の voice.defaultStyleId（AivisSpeech はまお／ノーマル、VOICEVOX はずんだもん／ノーマル）
- *   VOICE_REPLY_（接頭辞）_SPEED  話す速さ（speedScale。0.5〜2.0、初期値は表の voice.defaultSpeed）
  *   VOICE_REPLY_（接頭辞）_URL    エンジンの URL（初期値: http://127.0.0.1:（表の port））
+ *   VOICE_REPLY_ENGINE_SPEED    話す速さ（speedScale。0.5〜2.0、初期値 1.4）。どのエンジンの声にも効く
  *   VOICE_REPLY_PAUSE           文と文の間（秒。0〜1.5、初期値 0.4）。各文の音声の後ろに入れる無音の長さ（postPhonemeLength）。
  *                               速さ 1.0 のときの長さで、速くすると同じ割合で短くなる（エンジンが speedScale で割って入れるため。
  *                               初期の速さ 1.4 なら約 0.29 秒）。どのエンジンの声にも効く
@@ -52,6 +52,11 @@ const { getDataDir, getAudioDir } = require('../lib/paths');
  */
 const SPEED_MIN = 0.5;
 const SPEED_MAX = 2.0;
+/**
+ * 初期の速さ。どのエンジンも同じ（初期の声どうしで、まおは 1 秒に約 8.0 文字、ずんだもんは約 8.3 文字で読む。
+ * OS の声の初期の倍率 1.4 と同じ目盛り。lib/os-speed.js）
+ */
+const DEFAULT_SPEED = 1.4;
 
 /**
  * 文と文の間（postPhonemeLength、秒）。各文の音声の後ろに、この長さの無音が入る。
@@ -115,9 +120,9 @@ function parseStyleId(value) {
 }
 
 /** speedScale。SPEED_MIN〜SPEED_MAX の数でなければ初期値を使う（設定がないときは NaN になり、初期値を使う） */
-function parseSpeed(value, defaultSpeed) {
+function parseSpeed(value) {
   const speed = Number.parseFloat(value);
-  return Number.isFinite(speed) && speed >= SPEED_MIN && speed <= SPEED_MAX ? speed : defaultSpeed;
+  return Number.isFinite(speed) && speed >= SPEED_MIN && speed <= SPEED_MAX ? speed : DEFAULT_SPEED;
 }
 
 /** 文と文の間（秒）。PAUSE_MIN〜PAUSE_MAX の数でなければ初期値を使う（設定がないときは NaN になり、初期値を使う） */
@@ -405,7 +410,7 @@ function create(engine, env, saved = null) {
     engine,
     baseUrl: parseUrl(setting('URL'), `http://127.0.0.1:${engine.port}`),
     choices: styleChoices(voice, parseStyleId(setting('STYLE')), saved?.engine === engine.name ? saved : null),
-    speed: parseSpeed(setting('SPEED'), voice.defaultSpeed),
+    speed: parseSpeed(env.VOICE_REPLY_ENGINE_SPEED),
     pause: parsePause(env.VOICE_REPLY_PAUSE),
     audioDir: dataDir ? getAudioDir(dataDir) : path.join(os.tmpdir(), 'voice-reply-audio'),
   });

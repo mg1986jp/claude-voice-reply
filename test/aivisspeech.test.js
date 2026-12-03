@@ -371,9 +371,9 @@ test('VOICE_REPLY_AIVIS_STYLE は整数（負の数も）だけを使い、そ�
   }
 });
 
-test('VOICE_REPLY_AIVIS_SPEED は 0.5〜2.0 の数だけを使い、それ以外は初期値の 1.4 にする', async (t) => {
+test('VOICE_REPLY_ENGINE_SPEED は 0.5〜2.0 の数だけを使い、それ以外は初期値の 1.4 にする', async (t) => {
   const env = await setup(t);
-  // [VOICE_REPLY_AIVIS_SPEED, synthesis に送る speedScale]
+  // [VOICE_REPLY_ENGINE_SPEED, synthesis に送る speedScale]
   const cases = [
     ['0.5', 0.5],
     ['2.0', 2],
@@ -386,7 +386,7 @@ test('VOICE_REPLY_AIVIS_SPEED は 0.5〜2.0 の数だけを使い、それ以外
     [undefined, 1.4],
   ];
   for (const [speed, expected] of cases) {
-    const voice = aivisspeech.create({ CLAUDE_PLUGIN_DATA: env.dataDir, VOICE_REPLY_AIVIS_URL: env.engine.url, VOICE_REPLY_AIVIS_SPEED: speed });
+    const voice = aivisspeech.create({ CLAUDE_PLUGIN_DATA: env.dataDir, VOICE_REPLY_AIVIS_URL: env.engine.url, VOICE_REPLY_ENGINE_SPEED: speed });
     assert.equal(await voice.speak('読みます。'), SpeakOutcome.FINISHED, String(speed));
     assert.equal(env.engine.requests.at(-1).query.speedScale, expected, String(speed));
   }
@@ -399,7 +399,7 @@ test('VOICE_REPLY_PAUSE（文と文の間）は 0〜1.5 の数だけを使い、
     ['0', 0],
     ['1.5', 1.5],
     ['0.25', 0.25],
-    ['0.6s', 0.6], // 数で始まっていれば、その数を使う（Number.parseFloat と同じ。VOICE_REPLY_AIVIS_SPEED と同じ読み方）
+    ['0.6s', 0.6], // 数で始まっていれば、その数を使う（Number.parseFloat と同じ。VOICE_REPLY_ENGINE_SPEED と同じ読み方）
     ['-0.1', 0.4],
     ['1.6', 0.4],
     ['abc', 0.4],
@@ -444,7 +444,7 @@ test('VOICE_REPLY_AIVIS_URL は http か https の URL だけを使い（末尾�
 });
 
 test('1 秒に読む文字数は、測った点（0.8・1.0・1.2・1.5）の間を直線でつなぎ、0.8 より下は比例で下げ、1.5 より上は頭打ちにする', () => {
-  // [VOICE_REPLY_AIVIS_SPEED, 1 秒に読む文字数（小数第 3 位まで）, 説明]
+  // [VOICE_REPLY_ENGINE_SPEED, 1 秒に読む文字数（小数第 3 位まで）, 説明]
   const cases = [
     ['0.8', 5, '測った点'],
     ['1.0', 6.09, '測った点'],
@@ -460,7 +460,7 @@ test('1 秒に読む文字数は、測った点（0.8・1.0・1.2・1.5）の間
     ['2.0', 8.5, '一番速い（頭打ち）'],
   ];
   for (const [speed, expected, label] of cases) {
-    const charsPerSecond = aivisspeech.create({ VOICE_REPLY_AIVIS_SPEED: speed }).charsPerSecond();
+    const charsPerSecond = aivisspeech.create({ VOICE_REPLY_ENGINE_SPEED: speed }).charsPerSecond();
     assert.equal(Number(charsPerSecond.toFixed(3)), expected, `${speed}: ${label}`);
   }
 });
