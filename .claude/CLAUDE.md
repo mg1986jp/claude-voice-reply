@@ -58,7 +58,7 @@ claude plugin validate ./voice-reply
 1行目は、インストールせずにプラグインを読み込んで起動します。2行目は、プラグインとマーケットプレイスの設定を検証します。
 
 - **データフォルダ**：`--plugin-dir` で読み込んだときは `~/.claude/plugins/data/voice-reply-inline`、マーケットプレイスから入れたときは `~/.claude/plugins/data/voice-reply-mg1986jp` を使う。`/voice-reply:setup` で試しに入れたエンジンは、`--plugin-dir` のほうの `engines/` に入る
-- **`/voice-reply:setup` を試すとき**：`install` は本物の配布物を落とす（AivisSpeech Engine は約 0.22 GB、VOICEVOX ENGINE は約 1.8 GB）。入れ直すときは、データフォルダの `engines/（名前）/（版）` を消す
+- **`/voice-reply:setup` を試すとき**：`install` は本物の配布物を落とす（AivisSpeech Engine は約 0.22 GB、VOICEVOX ENGINE は約 1.9 GB）。入れ直すときは、データフォルダの `engines/（名前）/（版）` を消す
 
 ## テストの流し方
 

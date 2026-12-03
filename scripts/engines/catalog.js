@@ -21,7 +21,7 @@
  *   longestPath   エンジンのフォルダの中の一番長いパスの文字数（エンジンのフォルダのあとの区切りから数える）。
  *                 パスの長さに上限がある OS（Windows）で、置き場所が長すぎないかを、落とす前に確かめる
  *   freeSpace     入れるのに要るディスクの空き（バイト）。落とす前に確かめる。測った値（入れている途中に要る空き）に余裕を持たせたもの
- *   sizes         説明に出す大きさ（2026-12-02〜03 に測った値）。download は配布物、extracted は展開後、firstRun は初めての起動でさらに落とす量（ないときは null）
+ *   sizes         説明に出す大きさ（2026-12-02〜03 に測った値。画面のほかの大きさ（installer.js の formatGb()）と同じく、10 の 9 乗バイトを 1 GB と数える）。download は配布物、extracted は展開後、firstRun は初めての起動でさらに落とす量（ないときは null）
  *   memory        説明に出す、動かしている間のメモリ（2026-12-02〜03 に測った値）
  *   dataDirs      OS ごとの、エンジンが自分のデータを置く場所（エンジンの既定のまま。このプラグインは場所を変えない）。説明と README に出すだけ
  *   firstRun      初めての起動で落とすもの（説明に出す）。ないときは null
@@ -85,7 +85,7 @@ const ENGINES = [
     },
     longestPath: 118,
     freeSpace: 3 * GB,
-    sizes: { download: '約 0.22 GB', extracted: '約 0.86 GB', firstRun: '約 1.3 GB' },
+    sizes: { download: '約 0.22 GB', extracted: '約 0.88 GB', firstRun: '約 1.3 GB' },
     memory: '約 1.3〜2.7 GB',
     dataDirs: {
       darwin: '~/Library/Application Support/AivisSpeech-Engine',
@@ -156,7 +156,7 @@ const ENGINES = [
     },
     longestPath: 96,
     freeSpace: 5 * GB,
-    sizes: { download: '約 1.8 GB', extracted: '約 2.1 GB', firstRun: null },
+    sizes: { download: '約 1.9 GB', extracted: '約 2.3 GB', firstRun: null },
     memory: '約 1 GB 弱',
     dataDirs: {
       darwin: '~/Library/Application Support/voicevox-engine',
