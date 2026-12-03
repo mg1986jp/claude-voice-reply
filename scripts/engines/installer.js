@@ -1,0 +1,433 @@
+/**
+ * エンジンを入れる（/voice-reply:setup （エンジン名） install）
+ *
+ * 流れ（issue #38 の「流れ（install）」）:
+ *   0. 表の版がすでに入っていれば、落とさず、起動もせず、「入っている」と知らせて終える。                 … setup.js（フック）が行う
+ *   1. エンジンのポートで、何が動いているかを見る（engines/probe.js）。表のエンジンが動いていれば、それを使うことにして何も入れない。
+ *      ほかのものが応答したら、ポートがほかに使われていると知らせて止める。                               … setup.js（フック）が行う
+ *   2. 前提を確かめる（findProblems()）。足りなければ、何が足りないかと、どうすればよいかを出して止める。   … setup.js（フック）が行う
+ *   3. 表の版の配布物を GitHub のリリースから落とし、表の sha256 と比べる。                                 … install()（setup-worker.js が、フックから切り離したプロセスで動かす）
+ *   4. tar -xf で（版）.partial に展開し、終わったら（版）に名前を変える。配布物は消す。
+ *   5. 表の引数で起動し、/version が応答するまで待つ（上限 5 分）。/engine_manifest の uuid と、/speakers に声が出るかを確かめ、
+ *      確かめたらエンジンを止める。
+ *   6. 結果を state.json に書く。
+ *
+ * エンジンを止めるのは、動かすのを、選んだ声のエンジンだけにするため（エンジンが増えたときに、使っていないエンジンが
+ * 動きっぱなしになってメモリを食わないようにする。選んだ声のエンジンを動かす処理は、ロードマップの 4 回目の PR と #29 で作る）。
+ * 5 の直前に、表のエンジンがほかで動き始めていたとき（アプリを開いたなど）は、起動せずにそのエンジンを確かめ、止めない。
+ * どの段で失敗しても、途中のファイル（.download と .partial）を消し、起動したエンジンは止める。読み上げは今までどおり続く。
+ *
+ * エンジンごとの違いは、すべて表（engines/catalog.js）から引く。OS ごとの違いは engines/platforms.js から引く。
+ */
+'use strict';
+
+const childProcess = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { GITHUB_URL } = require('./catalog');
+const { platformOf } = require('./platforms');
+const { PortState, engineUrl, probeEngine } = require('./probe');
+const { writeState } = require('./engine-files');
+
+/** 落とす途中で、これより長く何も届かなければやめる */
+const STALL_TIMEOUT_MS = 60 * 1000;
+/** 展開を待つ上限 */
+const EXTRACT_TIMEOUT_MS = 30 * 60 * 1000;
+/** 起動してから /version が応答するまで待つ上限 */
+const START_TIMEOUT_MS = 5 * 60 * 1000;
+/** /version を問い合わせる間隔 */
+const POLL_INTERVAL_MS = 1000;
+/** 止めてから、エンジンが終わるのを待つ上限。過ぎたら強制的に終わらせる */
+const STOP_TIMEOUT_MS = 15 * 1000;
+/** 起動の確かめの問い合わせ（/version、/engine_manifest、/speakers）を待つ上限 */
+const REQUEST_TIMEOUT_MS = 10 * 1000;
+/** 落としている間に、進み具合を state.json に書く間隔 */
+const PROGRESS_INTERVAL_MS = 1000;
+/** tar のエラーの出力は、終わりのこの文字数だけを残す */
+const TAR_ERROR_CHARS = 500;
+
+const GB = 1000 ** 3;
+
+/** 使う人に見せる失敗（何が起きたかと、どうすればよいかの文を持つ） */
+class SetupError extends Error {}
+
+/** バイト数を GB にする（10 GB より小さいときは小数 2 桁まで。例：0.52 GB、3 GB、1.9 GB、267 GB） */
+function formatGb(bytes) {
+  const gb = bytes / GB;
+  return `${gb >= 10 ? Math.round(gb) : Number(gb.toFixed(2))} GB`;
+}
+
+/** この PC 向けの配布物。ないときは null */
+function assetFor(engine, platform, arch) {
+  return engine.assets[`${platform}-${arch}`] ?? null;
+}
+
+/**
+ * 入れる前に確かめる（流れの 2）。足りないことの文（何が足りないかと、どうすればよいか）の並びを返す。足りていれば空の並び
+ * @param {object} engine  表のエンジン
+ * @param {object} paths   engine-files.js の enginePaths() が返すもの
+ * @param {object} facts   この PC のこと
+ *   platform, arch  process.platform と process.arch
+ *   release         OS の版（platforms.js の osRelease()）
+ *   freeBytes       データフォルダのあるディスクの空き（バイト）。調べられなかったときは null
+ *   canExtract      tar で 7z を展開できるか
+ */
+function findProblems(engine, paths, facts) {
+  const platform = platformOf(facts.platform);
+  const asset = assetFor(engine, facts.platform, facts.arch);
+  if (asset === null) {
+    const available = Object.keys(engine.assets).join('、');
+    return [`この PC（${platform.name}、${facts.arch}）向けの ${engine.displayName} の配布物はない（あるのは ${available}）。`];
+  }
+  const problems = [];
+  const minOs = engine.minOs[facts.platform];
+  if (facts.release < minOs.release) {
+    problems.push(`${engine.displayName} ${engine.version} は ${minOs.name} 以降で動く。OS を新しくしてから、もう一度入れる。`);
+  }
+  if (facts.freeBytes === null) {
+    problems.push('ディスクの空きを確かめられなかった。Node.js が 18.15 より古いときは確かめられないので、新しくしてから、もう一度入れる。');
+  } else if (facts.freeBytes < engine.freeSpace) {
+    problems.push(
+      `ディスクの空きが足りない（今の空きは ${formatGb(facts.freeBytes)}、要るのは ${formatGb(engine.freeSpace)} 以上）。` +
+        '空きを作ってから、もう一度入れる。',
+    );
+  }
+  if (!facts.canExtract) {
+    problems.push(
+      `${platform.tar} で 7z を展開できない（展開に要る bsdtar と liblzma がない）。` +
+        'OS を新しくするか、エンジンを自分で入れて起動する（README の「setup を使わずに入れる」を参照）。',
+    );
+  }
+  if (platform.maxPath !== null) {
+    const longest = path.join(paths.partial, asset.root).length + engine.longestPath;
+    if (longest > platform.maxPath) {
+      problems.push(
+        `置き場所のパスが長すぎる（一番長いところで ${longest} 文字になり、上限の ${platform.maxPath} 文字を超える）。` +
+          'エンジンを自分で短いパスの場所に入れて起動する（README の「setup を使わずに入れる」を参照）。',
+      );
+    }
+  }
+  return problems;
+}
+
+/** ms ミリ秒待つ */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** フォルダの中のファイルの大きさの合計（バイト）。シンボリックリンクはたどらない */
+function folderSize(dir) {
+  let total = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const entryPath = path.join(dir, entry.name);
+    total += entry.isDirectory() ? folderSize(entryPath) : fs.lstatSync(entryPath).size;
+  }
+  return total;
+}
+
+/**
+ * setup の状態（state.json）を書く係。書くのはこの係だけにする（フックは読むだけ）。
+ * 落としている間の進み具合は、PROGRESS_INTERVAL_MS ごとに書く（書けなくても、入れるのは続ける）
+ */
+class StateWriter {
+  #paths;
+  #state;
+  #lastProgressAt = 0;
+
+  constructor(paths, state) {
+    this.#paths = paths;
+    this.#state = state;
+  }
+
+  /** 状態に fields を足して書く */
+  write(fields) {
+    this.#state = { ...this.#state, ...fields, updatedAt: new Date().toISOString() };
+    writeState(this.#paths, this.#state);
+  }
+
+  /** 落とした量を書く（間隔をあけて） */
+  progress(downloaded, total) {
+    const now = Date.now();
+    if (now - this.#lastProgressAt < PROGRESS_INTERVAL_MS) return;
+    this.#lastProgressAt = now;
+    try {
+      this.write({ downloaded, total });
+    } catch {
+      // 次の書き込みで書ければよい
+    }
+  }
+}
+
+/**
+ * 1 つのファイルを落として handle に書き足し、sha256 を返す。表の大きさと違えば失敗にする
+ * @param {(bytes: number) => void} onBytes  届いたバイト数を知らせる
+ */
+async function downloadFile(url, file, handle, onBytes) {
+  const abort = new AbortController();
+  let timer;
+  const restartTimer = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => abort.abort(), STALL_TIMEOUT_MS);
+  };
+  restartTimer();
+  try {
+    const response = await fetch(url, { signal: abort.signal });
+    if (!response.ok) {
+      throw new SetupError(`${file.name} を落とせなかった（HTTP ${response.status}）。しばらくしてから、もう一度入れる。`);
+    }
+    const hash = crypto.createHash('sha256');
+    let size = 0;
+    for await (const chunk of response.body) {
+      restartTimer();
+      hash.update(chunk);
+      size += chunk.length;
+      await handle.write(chunk);
+      onBytes(chunk.length);
+    }
+    if (size !== file.size) {
+      throw new SetupError(`${file.name} の大きさが、このプラグインに書いてある大きさと合わない（落としたのは ${size} バイト、書いてあるのは ${file.size} バイト）。もう一度入れる。`);
+    }
+    return hash.digest('hex');
+  } catch (err) {
+    if (err instanceof SetupError) throw err;
+    if (abort.signal.aborted) {
+      throw new SetupError(
+        `${file.name} を落とす途中で、${STALL_TIMEOUT_MS / 1000} 秒のあいだ何も届かなかった。ネットワークを確かめてから、もう一度入れる。`,
+      );
+    }
+    throw new SetupError(`${file.name} を落とせなかった（${err.cause?.message ?? err.message}）。ネットワークを確かめてから、もう一度入れる。`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 配布物を落とし（分かれていれば順につなぎ）、ファイルごとに表の sha256 と比べる（流れの 3） */
+async function downloadAsset(engine, asset, paths, writer) {
+  const total = asset.files.reduce((sum, file) => sum + file.size, 0);
+  let downloaded = 0;
+  writer.write({ step: 'download', downloaded, total });
+  const handle = await fs.promises.open(paths.archive, 'w');
+  try {
+    for (const file of asset.files) {
+      const url = `${GITHUB_URL}/${engine.repository}/releases/download/${engine.version}/${file.name}`;
+      const sha256 = await downloadFile(url, file, handle, (bytes) => {
+        downloaded += bytes;
+        writer.progress(downloaded, total);
+      });
+      if (sha256 !== file.sha256) {
+        throw new SetupError(
+          `${file.name} の sha256 が、このプラグインに書いてある値と合わない（落としたものは ${sha256}）。落とす途中で壊れたか、配布物が差し替えられた。` +
+            'もう一度入れても合わないときは、このプラグインの更新を待つ。',
+        );
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+  writer.write({ downloaded, total });
+}
+
+/** tar を動かし、終わるのを待つ。失敗したら、tar のエラーの出力の終わりを添えて SetupError を投げる */
+function runTar(tar, args) {
+  return new Promise((resolve, reject) => {
+    const child = childProcess.spawn(tar, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    let errors = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (text) => {
+      errors = (errors + text).slice(-TAR_ERROR_CHARS);
+    });
+    const timer = setTimeout(() => child.kill(), EXTRACT_TIMEOUT_MS);
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(new SetupError(`${tar} を起動できなかった（${err.message}）。`));
+    });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      const reason = signal === null ? `終了コード ${code}` : `${EXTRACT_TIMEOUT_MS / 60000} 分たっても終わらなかった`;
+      reject(new SetupError(`配布物を展開できなかった（${reason}）。${errors.trim()}`.trim()));
+    });
+  });
+}
+
+/** 配布物を展開して、エンジンのフォルダにする（流れの 4） */
+async function extractAsset(engine, asset, paths, platform, writer) {
+  writer.write({ step: 'extract' });
+  fs.rmSync(paths.partial, { recursive: true, force: true });
+  fs.mkdirSync(paths.partial, { recursive: true });
+  await runTar(platformOf(platform).tar, ['-xf', paths.archive, '-C', paths.partial]);
+  const root = path.join(paths.partial, asset.root);
+  const executable = engine.executable[platform];
+  if (!fs.existsSync(path.join(root, executable))) {
+    throw new SetupError(`展開したものの中に ${asset.root}/${executable} がなかった。配布物の形が変わった。このプラグインの更新を待つ。`);
+  }
+  fs.rmSync(paths.install, { recursive: true, force: true });
+  fs.renameSync(root, paths.install);
+  fs.rmSync(paths.partial, { recursive: true, force: true });
+  fs.rmSync(paths.archive, { force: true });
+}
+
+/**
+ * 確かめるために起動したエンジン（この処理の子プロセス。確かめたら止める）。
+ * 標準出力は捨て、標準エラー出力だけを engine.log に書く（起動のたびに作り直す）。
+ * 標準出力には、読んだ文章の入ったアクセスログが出るため（どちらのエンジンも、アクセスログは標準出力に出る。2026-12-03 に確かめた）
+ */
+class LaunchedEngine {
+  #child;
+  /** エンジンが終わったら（起動できなかったときも）resolve する */
+  #exited;
+  /** エンジンが終わった理由。動いている間は null */
+  #ended = null;
+
+  constructor(engine, paths) {
+    const log = fs.openSync(paths.log, 'w');
+    try {
+      this.#child = childProcess.spawn(paths.executable, engine.args, {
+        cwd: paths.install,
+        stdio: ['ignore', 'ignore', log],
+        windowsHide: true,
+      });
+    } finally {
+      fs.closeSync(log);
+    }
+    this.#exited = new Promise((resolve) => {
+      this.#child.once('error', (error) => {
+        this.#ended = `起動できなかった（${error.message}）`;
+        resolve();
+      });
+      this.#child.once('exit', (code, signal) => {
+        this.#ended = `起動の途中で終わった（${signal === null ? `終了コード ${code}` : signal}）`;
+        resolve();
+      });
+    });
+  }
+
+  /** エンジンが終わった理由。動いている間は null */
+  get ended() {
+    return this.#ended;
+  }
+
+  /** 止めて、終わるのを待つ。STOP_TIMEOUT_MS のうちに終わらなければ、強制的に終わらせる。reject しない */
+  async stop() {
+    if (this.#ended !== null) return;
+    this.#child.kill();
+    let timer;
+    const timedOut = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), STOP_TIMEOUT_MS);
+    });
+    const exited = await Promise.race([this.#exited.then(() => true), timedOut]);
+    clearTimeout(timer);
+    if (exited) return;
+    this.#child.kill('SIGKILL');
+    await this.#exited;
+  }
+}
+
+/** url の JSON。2xx でなければ例外を投げる */
+async function getJson(url) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+/** /version が応答するか */
+async function respondsToVersion(engine) {
+  try {
+    await getJson(`${engineUrl(engine)}/version`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 起動したエンジンの /version が応答するまで待つ（流れの 5）。エンジンが先に終わったとき、時間が来たときは SetupError を投げる */
+async function waitUntilReady(engine, launched, paths) {
+  const deadline = Date.now() + START_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (await respondsToVersion(engine)) return;
+    if (launched.ended !== null) break;
+    await sleep(POLL_INTERVAL_MS);
+  }
+  const reason = launched.ended ?? `${START_TIMEOUT_MS / 60000} 分たっても応答しなかった`;
+  throw new SetupError(`${engine.displayName} が${reason}。エンジンのログ（${paths.log}）を確かめてから、もう一度入れる。`);
+}
+
+/** 動いているのが表のエンジンで、声が入っているかを確かめる（流れの 5）。声の数を返す */
+async function verifyEngine(engine) {
+  if ((await probeEngine(engine, REQUEST_TIMEOUT_MS)) !== PortState.RUNNING) {
+    throw new SetupError(`ポート ${engine.port} で応答したのは ${engine.displayName} ではなかった（/engine_manifest の uuid が違う）。`);
+  }
+  let speakers;
+  try {
+    speakers = await getJson(`${engineUrl(engine)}/speakers`);
+  } catch (err) {
+    throw new SetupError(`声の一覧（/speakers）を取れなかった（${err.message}）。`);
+  }
+  const count = Array.isArray(speakers) ? speakers.length : 0;
+  if (count === 0) throw new SetupError('声が 1 つも入っていなかった（/speakers が空）。');
+  return count;
+}
+
+/** 途中のファイルを消す */
+function removePartialFiles(paths) {
+  fs.rmSync(paths.archive, { force: true });
+  fs.rmSync(paths.partial, { recursive: true, force: true });
+}
+
+/**
+ * エンジンを入れる（流れの 3〜6）。結果は state.json に書く。どんなときも reject しない
+ * @param {object} engine  表のエンジン
+ * @param {object} paths   engine-files.js の enginePaths() が返すもの
+ * @param {{ platform: string, arch: string }} machine  process.platform と process.arch
+ */
+async function install(engine, paths, { platform, arch }) {
+  const writer = new StateWriter(paths, {
+    engine: engine.name,
+    version: engine.version,
+    port: engine.port,
+    status: 'installing',
+    startedAt: new Date().toISOString(),
+  });
+  let launched = null;
+  try {
+    removePartialFiles(paths);
+    const asset = assetFor(engine, platform, arch);
+    await downloadAsset(engine, asset, paths, writer);
+    await extractAsset(engine, asset, paths, platform, writer);
+    writer.write({ step: 'start' });
+    const portState = await probeEngine(engine);
+    if (portState === PortState.OTHER) {
+      throw new SetupError(`ポート ${engine.port} をほかのものが使っている。それを止めてから、もう一度入れる。`);
+    }
+    if (portState === PortState.NONE) {
+      launched = new LaunchedEngine(engine, paths);
+      await waitUntilReady(engine, launched, paths);
+    }
+    const voices = await verifyEngine(engine);
+    await launched?.stop();
+    writer.write({
+      status: 'done',
+      launched: launched !== null,
+      installDir: paths.install,
+      diskUsage: folderSize(paths.install),
+      voices,
+      sends: engine.sends.summary,
+      finishedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    removePartialFiles(paths);
+    await launched?.stop();
+    const message = err instanceof SetupError ? err.message : `思いがけない失敗（${err.message}）。もう一度入れる。`;
+    try {
+      writer.write({ status: 'failed', error: message, finishedAt: new Date().toISOString() });
+    } catch {
+      // 状態を書けないときは、知らせる手段がない
+    }
+  }
+}
+
+module.exports = { findProblems, install, assetFor, formatGb };

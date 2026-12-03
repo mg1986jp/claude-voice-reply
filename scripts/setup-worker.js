@@ -1,0 +1,53 @@
+#!/usr/bin/env node
+/**
+ * エンジンを入れる処理（/voice-reply:setup （エンジン名） install で、フック（setup.js）が切り離して起動する）
+ *
+ *   node setup-worker.js （エンジン名）
+ *
+ * データフォルダは、フックから受け継いだ環境変数 CLAUDE_PLUGIN_DATA。入れる流れは engines/installer.js、
+ * 進み具合と結果は、データフォルダの engines/（エンジン名）/state.json に書く（/voice-reply:setup status で見る）。
+ * 同じエンジンを、ほかのプロセスが入れている途中なら、何もせずに終わる（入れている途中の印。engines/engine-files.js）。
+ * フックが確かめたあとに、ほかのプロセスが入れ終えていたときも、何もせずに終わる。
+ * 確かめるために起動したエンジンは、確かめたら止める（この処理が終わったあとは動かない）。
+ */
+'use strict';
+
+const { getDataDir } = require('./lib/paths');
+const { findEngine } = require('./engines/catalog');
+const { enginePaths, isInstalled, writeState, acquireLock, releaseLock } = require('./engines/engine-files');
+const { install } = require('./engines/installer');
+
+async function main() {
+  const dataDir = getDataDir();
+  const engine = findEngine(process.argv[2]);
+  if (!dataDir || engine === null) return;
+  const paths = enginePaths(dataDir, engine);
+  let locked;
+  try {
+    locked = acquireLock(paths);
+  } catch (err) {
+    const now = new Date().toISOString();
+    writeState(paths, {
+      engine: engine.name,
+      version: engine.version,
+      port: engine.port,
+      status: 'failed',
+      step: 'download',
+      error: `入れている途中の印を作れなかった（${err.message}）。データフォルダに書き込めるかを確かめてから、もう一度入れる。`,
+      startedAt: now,
+      updatedAt: now,
+      finishedAt: now,
+    });
+    return;
+  }
+  if (!locked) return;
+  try {
+    if (!isInstalled(paths)) await install(engine, paths, { platform: process.platform, arch: process.arch });
+  } finally {
+    releaseLock(paths);
+  }
+}
+
+main().catch(() => {
+  // 状態を書けないときなどは、知らせる手段がない
+});
