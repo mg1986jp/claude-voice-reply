@@ -21,9 +21,9 @@
  *   installed   表の版が入っているか
  *   state       setup の状態（state.json）。ないときは null
  *   port        エンジンのポートで動いているもの（probe.js の PortState）
- *   keeper      見張り役の状態（keeper-client.js の keeperStatus()）。見張り役がいないときは null（ないときも null として扱う）
- *   record      見張り役の記録（keeper-record.js の readRecord()）。ないときは null（ないときも null として扱う）
- *   idleMinutes 使われなくなってから止めるまでの時間（分。keeper.js の keeperMinutes()）。ないときは表の idleMinutes。
+ *   keeper      見張り役の状態（keeper-client.js の keeperStatus()）。見張り役がいないときは null
+ *   record      見張り役の記録（keeper-record.js の readRecord()）。ないときは null
+ *   idleMinutes 使われなくなってから止めるまでの時間（分。keeper.js の keeperMinutes()。setup を打ったタブの環境変数で決まる）。
  *               見張り役が動いているときは、見張り役の状態の idleMinutes を先に使う
  *
  * エンジンごとの違いは表から引き、エンジンの名前で分ける書き方をしない。
@@ -46,9 +46,12 @@ function installCommand(engine) {
   return `${COMMAND} ${engine.name} install`;
 }
 
-/** 使われなくなってから止めるまでの時間（分）。見張り役が動いていれば、見張り役が使っている値（起動したときの環境変数で決まる） */
+/**
+ * 使われなくなってから止めるまでの時間（分）。見張り役が動いていれば、見張り役が使っている値（起動したときの環境変数で決まる）。
+ * 動いていなければ、setup を打ったタブの環境変数で決まる値（view.idleMinutes）
+ */
 function idleMinutes(view) {
-  return view.keeper?.idleMinutes ?? view.idleMinutes ?? view.engine.idleMinutes;
+  return view.keeper?.idleMinutes ?? view.idleMinutes;
 }
 
 /** setup で入れたエンジンを、見張り役が自動で起動し、止めることの知らせ（入っていて、見張り役が動かしていないとき） */
@@ -175,7 +178,7 @@ function nextLines(view, machine, { withDescribe }) {
   const busy = (action) => (view.port === PortState.OTHER ? [`  ポート ${engine.port} を使っているものを止めてから、${action}`] : []);
   if (view.asset === null) return commandLines(describe);
   if (view.installing) return commandLines([['進み具合', STATUS_COMMAND]]);
-  if (view.installed && (view.keeper ?? null) !== null) {
+  if (view.installed && view.keeper !== null) {
     return [
       `  見張り役が自動で起動したもの。使わなくなってから ${idleMinutes(view)} 分で止める`,
       ...indented(engine.afterInstall),
@@ -315,8 +318,8 @@ function statusLines(view, machine) {
  * 理由は、見張り役が記録に書いた文（ポートでほかのものが動いていた、起動の途中で終わった など）
  */
 function lastAutoStartLines(view) {
-  const record = view.record ?? null;
-  if ((view.keeper ?? null) !== null || record?.state !== 'failed') return [];
+  const { record } = view;
+  if (view.keeper !== null || record?.state !== 'failed') return [];
   return [`  前回の自動の起動（${formatTime(record.endedAt)}）：${record.endReason}`];
 }
 

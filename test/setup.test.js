@@ -97,6 +97,9 @@ const viewOf = (engine, dataDir, fields = {}) => ({
   installed: false,
   state: null,
   port: PortState.NONE,
+  keeper: null,
+  record: null,
+  idleMinutes: engine.idleMinutes,
   ...fields,
 });
 
