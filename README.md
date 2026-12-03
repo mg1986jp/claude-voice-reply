@@ -270,7 +270,7 @@ Windows（PowerShell）：
 | setup の進み具合と結果 | プラグインのデータフォルダの `engines/（名前）/state.json` | 消えます |
 | エンジンの出力 | プラグインのデータフォルダの `engines/（名前）/engine.log`（setup と見張り役が起動するたびに作り直します） | 消えます |
 | 見張り役の記録 | プラグインのデータフォルダの `engines/（名前）/keeper.json`（起動したエンジンのプロセスの番号と起動時刻、止めた理由） | 消えます |
-| 見張り役が待ち受ける場所 | Mac はプラグインのデータフォルダの `engines/（名前）/keeper.sock`（見張り役が動いている間だけあります）。Windows は名前付きパイプ（ファイルはありません） | 消えます |
+| 見張り役が待ち受ける場所 | Mac はプラグインのデータフォルダの `engines/（名前）/keeper.sock`（見張り役が動いている間だけあります。見張り役が強制終了されたときは、次に見張り役が起動するまで残りますが、使われません）。Windows は名前付きパイプ（ファイルはありません） | 消えます |
 | AivisSpeech Engine のデータ（声のモデルなど） | Mac は `~/Library/Application Support/AivisSpeech-Engine`、Windows は `%APPDATA%\AivisSpeech-Engine` | 残ります |
 | VOICEVOX ENGINE のデータ（プリセット、ユーザー辞書。1 MB 未満） | Mac は `~/Library/Application Support/voicevox-engine`、Windows は `%LOCALAPPDATA%\voicevox-engine\voicevox-engine` | 残ります |
 
