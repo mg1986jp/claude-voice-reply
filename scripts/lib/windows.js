@@ -12,4 +12,6 @@ const WIN_SYSTEM32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System3
 
 module.exports = {
   WIN_POWERSHELL: path.join(WIN_SYSTEM32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+  /** Windows に入っている tar（bsdtar）。/voice-reply:setup で、エンジンの配布物（7z）を展開するのに使う */
+  WIN_TAR: path.join(WIN_SYSTEM32, 'tar.exe'),
 };
