@@ -8,6 +8,8 @@
  *   入っていて止まっているエンジン ターミナル（Windows は PowerShell）で打つ、エンジンを起動するコマンド。
  *                                  setup は入れて確かめたらエンジンを止め、今の版では、setup で入れたエンジンは自動では動かないため
  *                                  （選んだ声のエンジンを自動で動かす処理は、ロードマップの 4 回目の PR と #29 で作る）
+ * 入っているエンジンには、入れ終えたときに読み上げの声をどうしたか（state.json の voice。engines/initial-voice.js）も出す。
+ * 声を書かなかったときは、そのエンジンの声で読みたいときの環境変数（VOICE_REPLY_ENGINE）を出す
  *
  * エンジンの様子（EngineView）は setup.js が集める:
  *   engine      表のエンジン
@@ -22,6 +24,7 @@
  */
 'use strict';
 
+const { DEFAULT_VOICE_ENGINE, findEngine } = require('./catalog');
 const { PortState } = require('./probe');
 const { formatGb } = require('./installer');
 const { platformOf } = require('./platforms');
@@ -111,6 +114,30 @@ function indented(lines) {
   return lines.map((line) => `  ${line}`);
 }
 
+/** そのエンジンの声で読ませる環境変数の行 */
+const chooseByEnvLine = (engine) =>
+  `  ${engine.displayName} の声で読みたいときは、VOICE_REPLY_ENGINE で選べる（例：VOICE_REPLY_ENGINE=${engine.name}）`;
+
+/** 入れ終えたときに読み上げの声をどうしたか（state.json の voice.result）ごとの行 */
+const VOICE_NOTES = {
+  written: () => ['  入れたとき、まだ声を選んでいなかったので、読み上げの声をこのエンジンの初期の声にした'],
+  'default-engine-running': (engine) => [
+    `  入れたとき、${findEngine(DEFAULT_VOICE_ENGINE).displayName} が動いていたので、読み上げの声は変えなかった（今までの声のまま）`,
+    chooseByEnvLine(engine),
+  ],
+  'already-chosen': (engine) => ['  声はもう選んであったので、読み上げの声は変えなかった', chooseByEnvLine(engine)],
+  failed: (engine, voice) => [
+    `  読み上げの声を書けなかった（${voice.error}）。読み上げは今までの声のまま`,
+    chooseByEnvLine(engine),
+  ],
+};
+/** 入れ終えたときに読み上げの声をどうしたかの行。記録がないとき（この版より前に入れたときなど）は空 */
+function voiceNoteLines(view) {
+  const voice = view.state?.voice;
+  const note = Object.hasOwn(VOICE_NOTES, voice?.result) ? VOICE_NOTES[voice.result] : () => [];
+  return note(view.engine, voice);
+}
+
 /**
  * 次に打つコマンドと、伝えることの行
  * @param {object} view     エンジンの様子
@@ -123,11 +150,12 @@ function nextLines(view, machine, { withDescribe }) {
   const busy = (action) => (view.port === PortState.OTHER ? [`  ポート ${engine.port} を使っているものを止めてから、${action}`] : []);
   if (view.asset === null) return commandLines(describe);
   if (view.installing) return commandLines([['進み具合', STATUS_COMMAND]]);
-  if (view.port === PortState.RUNNING) return [...indented(engine.afterInstall), ...commandLines(describe)];
+  if (view.port === PortState.RUNNING) return [...indented(engine.afterInstall), ...voiceNoteLines(view), ...commandLines(describe)];
   if (view.installed) {
     return [
       `  ${MANUAL_START_NOTE}`,
       ...indented(engine.afterInstall),
+      ...voiceNoteLines(view),
       ...busy('起動する'),
       ...commandLines(describe),
       ...startCommandLines(view, machine),

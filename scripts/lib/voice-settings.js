@@ -58,6 +58,11 @@ function readVoice(dataDir) {
   };
 }
 
+/** voice.json があるか（中身が読めるかは問わない。読めない voice.json も、writeVoiceIfAbsent() は上書きしない） */
+function hasVoiceFile(dataDir) {
+  return fs.existsSync(getVoiceFile(dataDir));
+}
+
 /**
  * まだ声を選んでいなければ（voice.json がなければ）、voice を書く。書いたら true、すでにあれば false（ほかの失敗は例外を投げる）。
  * 書き方は、ファイルの頭の説明を参照（別の名前に書いてから、ハードリンクで作る）
@@ -80,4 +85,4 @@ function writeVoiceIfAbsent(dataDir, voice) {
   }
 }
 
-module.exports = { readVoice, writeVoiceIfAbsent };
+module.exports = { readVoice, hasVoiceFile, writeVoiceIfAbsent };
