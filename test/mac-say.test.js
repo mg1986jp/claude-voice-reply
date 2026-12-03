@@ -109,6 +109,22 @@ test('speak() は、全体を 1 つの区切りとして onSegment(文章, こ�
   }
 });
 
+test('選んだ OS の声の名前（voice.json の osVoice）は、VOICE_REPLY_MAC_VOICE がないときに使う。どちらもなければ Kyoko', async () => {
+  finishOnInput();
+  // [環境変数, 選んだ OS の声の名前, say に渡す声, 説明]
+  const cases = [
+    [{}, 'Otoya', 'Otoya', '選んだ声の名前を使う'],
+    [{ VOICE_REPLY_MAC_VOICE: 'Kyoko' }, 'Otoya', 'Kyoko', '環境変数のほうが先に効く'],
+    [{}, null, 'Kyoko', '選んでいない'],
+    [{}, '', 'Kyoko', '選んだ声の名前が空'],
+  ];
+  for (const [env, savedName, sayVoice, label] of cases) {
+    fake.spawned.length = 0;
+    await macSay.create(env, savedName).speak('読みます。');
+    assert.deepEqual(fake.spawned[0].args.slice(0, 2), ['-v', sayVoice], label);
+  }
+});
+
 test('speak() は onSegment を渡さなくても読め、kill() で say を SIGKILL で止める。止まっていれば、もう止めない', async () => {
   fake.spawned.length = 0;
   fake.onSpawn = () => {}; // say は、止められるまで読み終えない

@@ -12,6 +12,8 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const h = require('./helpers');
 const { startFakeEngine, closedUrl, fail, hold } = require('./fixtures/fake-engine');
 
@@ -99,6 +101,96 @@ test('VOICE_REPLY_ENGINE で声を選ぶ。auto（初期値。決まりに合わ
     const voice = await chooseVoice({ VOICE_REPLY_ENGINE: engineName, VOICE_REPLY_AIVIS_URL: state.url(engine) });
     assert.equal(nameOf(voice), expected, label);
     assert.equal(engine.count('/version'), probes, `${label}: /version への問い合わせ`);
+  }
+});
+
+/** VOICEVOX ENGINE の偽物が返す声の一覧（ずんだもんの あまあま と ノーマル） */
+const VOICEVOX_SPEAKERS = [
+  {
+    name: 'ずんだもん',
+    speaker_uuid: 'zundamon-uuid',
+    styles: [
+      { name: 'あまあま', id: 1, type: 'streaming_talk' },
+      { name: 'ノーマル', id: 3, type: 'streaming_talk' },
+    ],
+  },
+];
+/** 選んだ声: ずんだもん／あまあま（VOICEVOX の初期の声のノーマルと見分けられるように） */
+const ZUNDAMON = { engine: 'voicevox', speakerUuid: 'zundamon-uuid', styleId: 1, speakerName: 'ずんだもん', styleName: 'あまあま' };
+
+/** データフォルダに voice.json（中身はそのまま書く）を置き、そのデータフォルダを返す */
+function dataDirWithVoice(t, content) {
+  const dataDir = h.makeWorkDir(t);
+  fs.writeFileSync(path.join(dataDir, 'voice.json'), content);
+  return dataDir;
+}
+
+/** 偽の AivisSpeech と偽の VOICEVOX を動かす。urls は、声につながせる URL（様子 up は偽物、down は何も待ち受けていない URL） */
+async function startBothEngines(t) {
+  const unreachable = await closedUrl();
+  const aivis = await startFakeEngine(t);
+  const voicevox = await startFakeEngine(t, { speakers: VOICEVOX_SPEAKERS });
+  const URLS = { up: (engine) => engine.url, down: () => unreachable };
+  const envFor = (aivisState, voicevoxState) => ({
+    VOICE_REPLY_AIVIS_URL: URLS[aivisState](aivis),
+    VOICE_REPLY_VOICEVOX_URL: URLS[voicevoxState](voicevox),
+  });
+  return { aivis, voicevox, envFor };
+}
+
+test('auto は、選んだ声（voice.json）のエンジンに問い合わせて決める。OS の声を選んでいれば問い合わせずに OS の声。表にないエンジンや読めない voice.json は、選んでいないときと同じ', async (t) => {
+  // [説明, voice.json の中身, AivisSpeech の様子, VOICEVOX の様子, 選ぶ声, [AivisSpeech への /version の数, VOICEVOX への /version の数]]
+  const cases = [
+    ['VOICEVOX の声を選んでいて、VOICEVOX が応える → VOICEVOX（失敗したら OS の声に切り替える）', JSON.stringify(ZUNDAMON), 'up', 'up', 'EngineVoiceWithFallback', [0, 1]],
+    ['VOICEVOX の声を選んでいて、VOICEVOX が応えない → AivisSpeech が動いていても OS の声', JSON.stringify(ZUNDAMON), 'up', 'down', 'MacSay', [0, 0]],
+    ['OS の声を選んでいる → どちらにも問い合わせずに OS の声', JSON.stringify({ engine: 'os' }), 'up', 'up', 'MacSay', [0, 0]],
+    ['表にないエンジンの声を選んでいる → AivisSpeech で決める', JSON.stringify({ ...ZUNDAMON, engine: 'unknown' }), 'up', 'up', 'EngineVoiceWithFallback', [1, 0]],
+    ['voice.json が読めない → AivisSpeech で決める', '{', 'up', 'up', 'EngineVoiceWithFallback', [1, 0]],
+  ];
+  for (const [label, content, aivisState, voicevoxState, expected, probes] of cases) {
+    const engines = await startBothEngines(t);
+    const voice = await chooseVoice({ CLAUDE_PLUGIN_DATA: dataDirWithVoice(t, content), ...engines.envFor(aivisState, voicevoxState) });
+    assert.equal(nameOf(voice), expected, label);
+    assert.deepEqual([engines.aivis.count('/version'), engines.voicevox.count('/version')], probes, `${label}: /version への問い合わせ`);
+  }
+});
+
+test('VOICE_REPLY_ENGINE がエンジンの名前か os のときは、選んだ声より先に効く。選んだ声のスタイルは、同じエンジンのときだけ使う', async (t) => {
+  // [説明, VOICE_REPLY_ENGINE, 選ぶ声, [AivisSpeech に作らせたスタイル, VOICEVOX に作らせたスタイル], say を起動した数]
+  const cases = [
+    ['voicevox → VOICEVOX で、選んだ声（あまあま）で読む', 'voicevox', 'EngineVoice', [[], ['1']], 0],
+    ['aivisspeech → VOICEVOX の声を選んでいても AivisSpeech の初期の声（まお／ノーマル）で読む', 'aivisspeech', 'EngineVoice', [['888753760'], []], 0],
+    ['os → VOICEVOX の声を選んでいても OS の声で読む', 'os', 'MacSay', [[], []], 1],
+  ];
+  for (const [label, engineName, expected, styles, says] of cases) {
+    const engines = await startBothEngines(t);
+    resetSpawn(INSTANT);
+    const env = { VOICE_REPLY_ENGINE: engineName, CLAUDE_PLUGIN_DATA: dataDirWithVoice(t, JSON.stringify(ZUNDAMON)), ...engines.envFor('up', 'up') };
+    const voice = await chooseVoice(env);
+    assert.equal(nameOf(voice), expected, label);
+    await voice.speak('読みます。');
+    const queried = (engine) => engine.requests.filter((request) => request.path === '/audio_query').map(({ speaker }) => speaker);
+    assert.deepEqual([queried(engines.aivis), queried(engines.voicevox)], styles, label);
+    assert.equal(spawnedBy('say').length, says, label);
+    assert.deepEqual([engines.aivis.count('/version'), engines.voicevox.count('/version')], [0, 0], `${label}: 問い合わせずに決める`);
+  }
+});
+
+test('OS の声で読むときは、選んだ OS の声の名前（voice.json の osVoice）を使う。VOICE_REPLY_MAC_VOICE のほうが先に効く', async (t) => {
+  // [説明, voice.json の中身, 環境変数, say に渡す声]
+  const cases = [
+    ['OS の声を選んでいる', { engine: 'os', osVoice: 'Otoya' }, {}, 'Otoya'],
+    ['エンジンの声を選んでいて、エンジンが応えないので OS の声で読む', { ...ZUNDAMON, osVoice: 'Otoya' }, {}, 'Otoya'],
+    ['環境変数のほうが先に効く', { engine: 'os', osVoice: 'Otoya' }, { VOICE_REPLY_MAC_VOICE: 'Kyoko' }, 'Kyoko'],
+    ['OS の声の名前がない', { engine: 'os' }, {}, 'Kyoko'],
+  ];
+  for (const [label, saved, env, sayVoice] of cases) {
+    const engines = await startBothEngines(t);
+    resetSpawn(INSTANT);
+    const voice = await chooseVoice({ CLAUDE_PLUGIN_DATA: dataDirWithVoice(t, JSON.stringify(saved)), ...engines.envFor('up', 'down'), ...env });
+    assert.equal(nameOf(voice), 'MacSay', label);
+    await voice.speak('読みます。');
+    assert.deepEqual(spawnedBy('say')[0].args.slice(0, 2), ['-v', sayVoice], label);
   }
 });
 
