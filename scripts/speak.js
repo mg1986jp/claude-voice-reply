@@ -122,8 +122,6 @@ async function readReply(dataDir, input, sessionId) {
   if (greeting) speechText = `${greeting}\n\n${speechText}`;
 
   const queue = new SpeechQueue(sessionId, workDir);
-  // 使う声のエンジンの用意（prepareVoice() の結果）。読み上げの間、見張り役につながったままにする
-  let prepared = null;
   let voice = null;
   // ターミナルでのコピーの見張り。読み上げの間だけ動かす
   let copyWatcher = null;
@@ -156,9 +154,10 @@ async function readReply(dataDir, input, sessionId) {
   // 読み上げが時間の上限を超えたら、自分の声を止める（声だけが固まったときに、ほかのタブを待たせ続けないため）
   const limitTimer = new SpeechLimitTimer(stopVoice);
 
+  // 使う声のエンジンを用意する（止まっていれば起動し、起動の途中なら待つ。reject しない）。順番待ちに並ぶ前に行う（ほかのタブの読み上げを
+  // 待たせない）。読み上げの間、見張り役につながったままにする
+  const prepared = await prepareVoice(process.env, sessionId);
   try {
-    // 止まっているエンジンを起動し、起動の途中なら待つ。順番待ちに並ぶ前に行う（ほかのタブの読み上げを待たせない）
-    prepared = await prepareVoice(process.env, sessionId);
     if (!(await queue.acquire())) return;
     // 順番待ちのあいだにオフにされていたら、読まずに終わる（ロックは finally で返す）。
     // 読み始めたあとにオフにされた場合は、確かめ直さずに最後まで読む
@@ -182,7 +181,7 @@ async function readReply(dataDir, input, sessionId) {
     });
   } finally {
     // 読み終わった（読まなかったときも）。見張り役は、このつながりが切れたら、作業が終わったものとする
-    prepared?.hold?.close();
+    prepared.hold?.close();
     copyWatcher?.stop();
     limitTimer.clear();
     clearTimeout(graceTimer);
