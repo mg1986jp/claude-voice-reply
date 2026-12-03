@@ -70,18 +70,24 @@ function hasVoiceFile(dataDir) {
  * @param {object} voice    書く声（ファイルの頭の「中身」の形）
  */
 function writeVoiceIfAbsent(dataDir, voice) {
-  const file = getVoiceFile(dataDir);
   const temp = path.join(dataDir, `voice.json.${process.pid}.tmp`);
   fs.mkdirSync(dataDir, { recursive: true });
   try {
     fs.writeFileSync(temp, `${JSON.stringify(voice, null, 2)}\n`);
+    return linkUnlessExists(temp, getVoiceFile(dataDir));
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+/** temp を指すハードリンク file を作る。作れたら true、file がすでにあれば false（ほかの失敗は例外を投げる） */
+function linkUnlessExists(temp, file) {
+  try {
     fs.linkSync(temp, file);
     return true;
   } catch (err) {
     if (err.code !== 'EEXIST') throw err;
     return false;
-  } finally {
-    fs.rmSync(temp, { force: true });
   }
 }
 
