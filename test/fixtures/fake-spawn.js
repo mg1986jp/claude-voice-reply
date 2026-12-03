@@ -13,7 +13,8 @@
  *   input                   標準入力に書かれた文字列（書かれた順につなげたもの）
  *   kills                   kill() に渡されたシグナル（引数なしは SIGTERM）
  *   stdout                  ここに書くと、spawn した側に、子プロセスの標準出力として届く
- *   finish(code, signal)    終わったことにする（exitCode と signalCode を決めて close を出す）
+ *   stderr                  ここに書くと、spawn した側に、子プロセスの標準エラー出力として届く
+ *   finish(code, signal)    終わったことにする（exitCode と signalCode を決めて、本物と同じく exit、close の順に出す）
  *   イベント input          標準入力に書かれるたびに、書かれた文字列で出す
  *   イベント input-end      標準入力が閉じられたときに出す
  *
@@ -38,6 +39,7 @@ class FakeChild extends EventEmitter {
     this.input = '';
     this.kills = [];
     this.stdout = new PassThrough();
+    this.stderr = new PassThrough();
     this.stdin = new Writable({
       write: (chunk, _encoding, callback) => {
         const text = String(chunk);
@@ -61,6 +63,7 @@ class FakeChild extends EventEmitter {
   finish(code, signal = null) {
     this.exitCode = code;
     this.signalCode = signal;
+    this.emit('exit', code, signal);
     this.emit('close', code, signal);
   }
 }
