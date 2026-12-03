@@ -343,8 +343,17 @@ async function respondsToVersion(engine) {
   }
 }
 
+/**
+ * 起動に失敗したときに確かめるログ。engine.log と、エンジンが自分で書くログ（表に書いてあるエンジンだけ）
+ * （AivisSpeech Engine は、標準エラー出力にほとんど何も出さず、自分のデータの Logs に書くため）
+ */
+function logsToCheck(engine, paths, platform) {
+  const ownLog = engine.logFiles?.[platform];
+  return ownLog === undefined ? `エンジンのログ（${paths.log}）` : `エンジンのログ（${paths.log} と、エンジンが自分で書く ${ownLog}）`;
+}
+
 /** 起動したエンジンの /version が応答するまで待つ（流れの 5）。エンジンが先に終わったとき、時間が来たときは SetupError を投げる */
-async function waitUntilReady(engine, launched, paths) {
+async function waitUntilReady(engine, launched, paths, platform) {
   const deadline = Date.now() + START_TIMEOUT_MS;
   while (Date.now() < deadline) {
     if (await respondsToVersion(engine)) return;
@@ -352,7 +361,7 @@ async function waitUntilReady(engine, launched, paths) {
     await sleep(POLL_INTERVAL_MS);
   }
   const reason = launched.ended ?? `${START_TIMEOUT_MS / 60000} 分たっても応答しなかった`;
-  throw new SetupError(`${engine.displayName} が${reason}。エンジンのログ（${paths.log}）を確かめてから、もう一度入れる。`);
+  throw new SetupError(`${engine.displayName} が${reason}。${logsToCheck(engine, paths, platform)}を確かめてから、もう一度入れる。`);
 }
 
 /** 動いているのが表のエンジンで、声が入っているかを確かめる（流れの 5）。声の数を返す */
@@ -425,7 +434,7 @@ async function install(engine, paths, { platform, arch }) {
     }
     if (portState === PortState.NONE) {
       launched = new LaunchedEngine(engine, paths);
-      await waitUntilReady(engine, launched, paths);
+      await waitUntilReady(engine, launched, paths, platform);
     }
     const voices = await verifyEngine(engine);
     await launched?.stop();

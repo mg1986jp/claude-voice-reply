@@ -47,3 +47,17 @@ test('どのエンジンも、表の値が入れる処理の前提を満たし�
     for (const field of [engine.sends.details, engine.license, engine.afterInstall]) assert.ok(field.length > 0, engine.name);
   }
 });
+
+test('エンジンが自分で書くログは、書くエンジン（AivisSpeech Engine）だけが、Mac と Windows の場所を、エンジンのデータの中に持つ', () => {
+  const withOwnLog = ENGINES.filter((engine) => 'logFiles' in engine);
+  assert.deepEqual(
+    withOwnLog.map((engine) => engine.name),
+    ['aivisspeech'],
+  );
+  for (const engine of withOwnLog) {
+    assert.deepEqual(Object.keys(engine.logFiles).sort(), ['darwin', 'win32'], engine.name);
+    for (const [platform, logFile] of Object.entries(engine.logFiles)) {
+      assert.ok(logFile.startsWith(engine.dataDirs[platform]), `${engine.name} ${platform}: ${logFile}`);
+    }
+  }
+});

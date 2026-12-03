@@ -24,6 +24,8 @@
  *   sizes         説明に出す大きさ（2026-12-02〜03 に測った値。画面のほかの大きさ（installer.js の formatGb()）と同じく、10 の 9 乗バイトを 1 GB と数える）。download は配布物、extracted は展開後、firstRun は初めての起動でさらに落とす量（ないときは null）
  *   memory        説明に出す、動かしている間のメモリ（2026-12-02〜03 に測った値）
  *   dataDirs      OS ごとの、エンジンが自分のデータを置く場所（エンジンの既定のまま。このプラグインは場所を変えない）。説明と README に出すだけ
+ *   logFiles      OS ごとの、エンジンが自分で書くログの場所。起動に失敗したときの文に、engine.log と並べて出す。
+ *                 標準エラー出力にほとんど何も出さず、ログを自分で書くエンジンがあるため。ログを自分で書かないエンジンには、この項目を書かない
  *   firstRun      初めての起動で落とすもの（説明に出す）。ないときは null
  *   voices        声のこと（説明に出す）
  *   sends         外に送るもの。summary は一覧に出す 1 文、details は説明に出す文
@@ -90,6 +92,11 @@ const ENGINES = [
     dataDirs: {
       darwin: '~/Library/Application Support/AivisSpeech-Engine',
       win32: '%APPDATA%\\AivisSpeech-Engine',
+    },
+    // 2026-12-03 に、Mac（Intel）と Windows 11 で確かめた場所
+    logFiles: {
+      darwin: '~/Library/Application Support/AivisSpeech-Engine/Logs/AivisSpeech-Engine.log',
+      win32: '%APPDATA%\\AivisSpeech-Engine\\Logs\\AivisSpeech-Engine.log',
     },
     firstRun: '初期の声（まお、コハク）を AivisHub から、文章の解析に使うモデルを Hugging Face から落とす。初めての起動は 1〜2 分ほどかかる',
     voices: '初めての起動で、初期の声（まお、コハク）が入る。あとから AivisHub の声を足せる',

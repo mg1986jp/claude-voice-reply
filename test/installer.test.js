@@ -138,6 +138,11 @@ const failedState = (ctx, step, error, extra = {}) => ({
 /** データフォルダの engines/aivisspeech に残っているもの */
 const leftovers = (ctx) => fs.readdirSync(ctx.paths.base).sort();
 
+/** AivisSpeech Engine が、Mac で自分で書くログ */
+const MAC_OWN_LOG = '~/Library/Application Support/AivisSpeech-Engine/Logs/AivisSpeech-Engine.log';
+/** 起動に失敗したときに、Mac で確かめるログ（engine.log と、AivisSpeech Engine が自分で書くログ） */
+const logsToCheck = (ctx) => `エンジンのログ（${ctx.paths.log} と、エンジンが自分で書く ${MAC_OWN_LOG}）`;
+
 /** タイマーを偽物にしている間に、condition() が true になるまで待つ（setImmediate で、本物の入出力を進める） */
 async function waitWithMockedTimers(condition, label) {
   for (let i = 0; i < 100000 && !condition(); i += 1) await new Promise((resolve) => setImmediate(resolve));
@@ -306,10 +311,32 @@ test('install は、起動したエンジンが応答する前に終わったら
   for (const [label, behavior, reason] of cases) {
     const ctx = await setUp(t, { spawns: { run: behavior } });
     await ctx.run();
-    const error = `AivisSpeech Engine が${reason}。エンジンのログ（${ctx.paths.log}）を確かめてから、もう一度入れる。`;
+    const error = `AivisSpeech Engine が${reason}。${logsToCheck(ctx)}を確かめてから、もう一度入れる。`;
     assert.deepEqual(stateWithoutTimes(ctx.paths), failedState(ctx, 'start', error), label);
     assert.deepEqual(ctx.engineChild().kills, [], `${label}: 終わったエンジンは止めない`);
     assert.deepEqual(leftovers(ctx), ['engine.log', 'state.json'], label);
+  }
+});
+
+test('起動に失敗したときの文は、engine.log と、エンジンが自分で書くログを、OS ごとの場所で出す。自分で書かないエンジンは engine.log だけを出す', async (t) => {
+  const exitEarly = (child) => setImmediate(() => child.finish(1));
+  /** ログを自分で書かないエンジン（VOICEVOX ENGINE など。表に logFiles がない） */
+  const withoutOwnLog = ({ logFiles, ...engine }) => engine;
+  // [説明, 入れる OS, 表のエンジンを変える関数, 確かめるログ]
+  const cases = [
+    ['Mac', 'darwin', (engine) => engine, (ctx) => logsToCheck(ctx)],
+    [
+      'Windows',
+      'win32',
+      (engine) => engine,
+      (ctx) => `エンジンのログ（${ctx.paths.log} と、エンジンが自分で書く %APPDATA%\\AivisSpeech-Engine\\Logs\\AivisSpeech-Engine.log）`,
+    ],
+    ['ログを自分で書かないエンジン', 'darwin', withoutOwnLog, (ctx) => `エンジンのログ（${ctx.paths.log}）`],
+  ];
+  for (const [label, platform, change, logs] of cases) {
+    const ctx = await setUp(t, { platform, engine: change, spawns: { run: exitEarly, 'run.exe': exitEarly } });
+    await ctx.run();
+    assert.equal(readState(ctx.paths).error, `AivisSpeech Engine が起動の途中で終わった（終了コード 1）。${logs(ctx)}を確かめてから、もう一度入れる。`, label);
   }
 });
 
@@ -323,7 +350,7 @@ test('install は、起動したエンジンが 5 分たっても応答しなけ
     await new Promise((resolve) => setImmediate(resolve));
   }
   await running.promise;
-  const error = `AivisSpeech Engine が5 分たっても応答しなかった。エンジンのログ（${ctx.paths.log}）を確かめてから、もう一度入れる。`;
+  const error = `AivisSpeech Engine が5 分たっても応答しなかった。${logsToCheck(ctx)}を確かめてから、もう一度入れる。`;
   assert.deepEqual(stateWithoutTimes(ctx.paths), failedState(ctx, 'start', error));
   assert.deepEqual(ctx.engineChild().kills, ['SIGTERM']);
   assert.deepEqual(leftovers(ctx), ['engine.log', 'state.json']);
