@@ -125,7 +125,7 @@ const ENGINES = [
       '声のモデルごとにライセンスがある。初期の声（まお、コハク）は ACML 1.0（禁止事項に当たらなければ、個人・法人、営利・非営利を問わず使える）',
     ],
     afterInstall: [
-      'エンジンが動いている間は、読み上げが AivisSpeech の声になる（VOICE_REPLY_ENGINE が auto のとき）',
+      '選んだ声が AivisSpeech の声のとき（声を選んでいないときも）、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
     ],
     voice: {
       envPrefix: 'AIVIS',
@@ -206,7 +206,7 @@ const ENGINES = [
       '読み上げの入った録画などを公開するときは、使う人がクレジットを書く',
     ],
     afterInstall: [
-      'VOICE_REPLY_ENGINE を voicevox にすると、エンジンが動いている間は VOICEVOX の声（初期はずんだもん／ノーマル）で読む',
+      '選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
     ],
     voice: {
       envPrefix: 'VOICEVOX',
