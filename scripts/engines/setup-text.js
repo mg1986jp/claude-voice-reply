@@ -23,7 +23,8 @@
  *   port        エンジンのポートで動いているもの（probe.js の PortState）
  *   keeper      見張り役の状態（keeper-client.js の keeperStatus()）。見張り役がいないときは null（ないときも null として扱う）
  *   record      見張り役の記録（keeper-record.js の readRecord()）。ないときは null（ないときも null として扱う）
- *   idleMinutes 使われなくなってから止めるまでの時間（分。keeper.js の keeperMinutes()）。ないときは表の idleMinutes
+ *   idleMinutes 使われなくなってから止めるまでの時間（分。keeper.js の keeperMinutes()）。ないときは表の idleMinutes。
+ *               見張り役が動いているときは、見張り役の状態の idleMinutes を先に使う
  *
  * エンジンごとの違いは表から引き、エンジンの名前で分ける書き方をしない。
  */
@@ -45,9 +46,9 @@ function installCommand(engine) {
   return `${COMMAND} ${engine.name} install`;
 }
 
-/** 使われなくなってから止めるまでの時間（分） */
+/** 使われなくなってから止めるまでの時間（分）。見張り役が動いていれば、見張り役が使っている値（起動したときの環境変数で決まる） */
 function idleMinutes(view) {
-  return view.idleMinutes ?? view.engine.idleMinutes;
+  return view.keeper?.idleMinutes ?? view.idleMinutes ?? view.engine.idleMinutes;
 }
 
 /** setup で入れたエンジンを、見張り役が自動で起動し、止めることの知らせ（入っていて、見張り役が動かしていないとき） */
