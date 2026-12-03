@@ -510,6 +510,42 @@ test('install は、失敗したときに途中のファイルやエンジンの
   assert.equal(isInstalled(ctx.paths, ctx.engine), false, '消せずに残っても、入っていないとする（次の install で入れ直せる）');
 });
 
+test('install は、失敗したときの片付けで、1 つを消せなくても残りを消し、消せなかったものの理由をまとめて書く', async (t) => {
+  // [説明, 消すのに失敗させるもの（パスの名前 → 何回目から）, 片付けで消せなかった理由, 残るもの]
+  // 配布物を消すのは、1 回目が入れ始め、2 回目が名前を変えたあと（ここで失敗すると、片付けに進む）、3 回目が片付け。
+  // エンジンのフォルダを消すのは、1 回目が名前を変える前、2 回目が片付け
+  const cases = [
+    [
+      '名前を変えたあと、配布物を消せない（エンジンのフォルダは消す）',
+      { archive: { 2: h.throws('EBUSY'), 3: h.throws('EBUSY') } },
+      'EBUSY: injected by test',
+      ['1.3.0.download', 'state.json'],
+    ],
+    [
+      '配布物も、エンジンのフォルダも消せない',
+      { archive: { 2: h.throws('EBUSY'), 3: h.throws('EBUSY') }, install: { 2: h.throws('EPERM') } },
+      'EBUSY: injected by test、EPERM: injected by test',
+      ['1.3.0', '1.3.0.download', 'state.json'],
+    ],
+  ];
+  for (const [label, plan, cleanupError, left] of cases) {
+    const ctx = await setUp(t);
+    const restore = h.hookFs('rmSync', Object.fromEntries(Object.entries(plan).map(([name, calls]) => [ctx.paths[name], calls])));
+    try {
+      await ctx.run();
+    } finally {
+      restore();
+    }
+    assert.deepEqual(
+      stateWithoutTimes(ctx.paths),
+      failedState(ctx, 'extract', '思いがけない失敗（EBUSY: injected by test）。もう一度入れる。', { cleanupError }),
+      label,
+    );
+    assert.deepEqual(leftovers(ctx), left, label);
+    assert.equal(isInstalled(ctx.paths, ctx.engine), false, label);
+  }
+});
+
 test('install は、state.json を書けなくても reject しない。進み具合を書けないときは、入れるのを続ける', async (t) => {
   const never = await setUp(t);
   const restoreNever = h.hookFs('renameSync', { [`${never.paths.state}.${process.pid}.tmp`]: { other: h.throws('EACCES') } });

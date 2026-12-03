@@ -395,18 +395,25 @@ function removePartialFiles(paths) {
 }
 
 /**
- * 失敗したときに、途中のファイルと、この実行で作ったエンジンのフォルダ（created のとき）を消す。
- * 消せなかったときは、その理由を返す。消せたら null。
+ * 失敗したときに、途中のファイル（配布物と .partial）と、この実行で作ったエンジンのフォルダ（created のとき）を消す。
+ * 1 つを消せなくても、残りは消す。消せなかったものがあれば、その理由を「、」でつないで返す。すべて消せたら null。
  * エンジンのフォルダは、止めたばかりのエンジンのファイルを、OS がまだ放していないことがあるので、何回か試す（maxRetries）
  */
 function removeFailedFiles(paths, created) {
-  try {
-    removePartialFiles(paths);
-    if (created) fs.rmSync(paths.install, { recursive: true, force: true, maxRetries: 5 });
-    return null;
-  } catch (err) {
-    return err.message;
-  }
+  const targets = [
+    [paths.archive, {}],
+    [paths.partial, { recursive: true }],
+    ...(created ? [[paths.install, { recursive: true, maxRetries: 5 }]] : []),
+  ];
+  const errors = targets.flatMap(([target, options]) => {
+    try {
+      fs.rmSync(target, { force: true, ...options });
+      return [];
+    } catch (err) {
+      return [err.message];
+    }
+  });
+  return errors.length === 0 ? null : errors.join('、');
 }
 
 /**
