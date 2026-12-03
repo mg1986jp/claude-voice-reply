@@ -24,7 +24,9 @@ setPlatform('darwin');
 const fake = require('./fixtures/fake-spawn').install();
 const osascript = require('./fixtures/fake-osascript');
 // spawn を差し替えたあとに読み込む（声と再生のモジュールは、読み込んだ時点で spawn を受け取る）
-const { getOsVoice, chooseVoice } = require('../scripts/voices');
+const { getOsVoice, chooseVoice, prepareVoice } = require('../scripts/voices');
+const { makeDataDir, startFakeKeeper, ANSWER, macRoutes, routeSockets } = require('./fixtures/keeper-env');
+const { findEngine } = require('../scripts/engines/catalog');
 
 const finishSoon = (child) => setImmediate(() => child.finish(0));
 /** 偽の osascript の動き: WAV に onFile が返す応え方で応える（onFile を渡さなければ、すぐに鳴らし終える） */
@@ -275,4 +277,48 @@ test('OS の声に切り替えたあとに kill() すると、OS の声を止め
   await speaking;
   assert.deepEqual(spawnedBy('say')[0].kills, ['SIGKILL']);
   assert.equal(spawnedBy('say')[0].input, '一文目です。二文目です。');
+});
+
+test('chooseVoice() に prepareVoice() の結果を渡すと、見張り役の状態で決める。ready ならエンジンの声、起動を待つ上限を超えた（starting）なら OS の声（エンジンに問い合わせない）', async (t) => {
+  const engine = await startFakeEngine(t);
+  const env = { VOICE_REPLY_AIVIS_URL: engine.url };
+  const prepared = (state) => ({ saved: null, choice: { engine: findEngine('aivisspeech'), named: false }, hold: { state } });
+  assert.equal(nameOf(await chooseVoice(env, prepared('ready'))), 'EngineVoiceWithFallback');
+  assert.equal(nameOf(await chooseVoice(env, prepared('starting'))), 'MacSay');
+  assert.deepEqual(engine.requests, [], '見張り役の状態で決めるときは、エンジンに問い合わせない');
+  // 見張り役につながっていないとき（利用者のエンジンなど）は、エンジンに問い合わせる
+  assert.equal(nameOf(await chooseVoice(env, { ...prepared('ready'), hold: null })), 'EngineVoiceWithFallback');
+  assert.equal(engine.count('/version'), 1);
+  // OS の声を選んでいれば、OS の声
+  assert.equal(nameOf(await chooseVoice(env, { saved: null, choice: null, hold: null })), 'MacSay');
+});
+
+test('prepareVoice() は、データフォルダがないとき、読み上げが動かない OS では、見張り役を使わない（hold は null）', async (t) => {
+  t.after(() => setPlatform('darwin'));
+  const noData = await prepareVoice({ VOICE_REPLY_ENGINE: 'voicevox' }, 'S1');
+  assert.deepEqual([noData.saved, noData.choice.engine.name, noData.choice.named, noData.hold], [null, 'voicevox', true, null], 'データフォルダがない');
+  setPlatform('linux');
+  const dataDir = makeDataDir(t);
+  const linux = await prepareVoice({ CLAUDE_PLUGIN_DATA: dataDir, VOICE_REPLY_ENGINE: 'voicevox' }, 'S1');
+  assert.equal(linux.hold, null, '読み上げが動かない OS');
+});
+
+test('prepareVoice() は、使う声のエンジンでない見張り役に release を送り、使う声のエンジンの見張り役につながったままにする', async (t) => {
+  // [VOICE_REPLY_ENGINE, AivisSpeech Engine の見張り役に届く命令, VOICEVOX ENGINE の見張り役に届く命令, hold の状態]
+  const cases = [
+    ['voicevox', [{ type: 'release', session: 'S1' }], [{ type: 'hold', session: 'S1' }], 'ready'],
+    ['os', [{ type: 'release', session: 'S1' }], [{ type: 'release', session: 'S1' }], null],
+  ];
+  for (const [choice, toAivis, toVoicevox, holdState] of cases) {
+    const dataDir = makeDataDir(t);
+    // Mac として動かしているので、Mac のソケットのパスにつなぐ。そのつなぐ先を偽の見張り役に向ける
+    routeSockets(t, macRoutes(dataDir));
+    const aivis = await startFakeKeeper(t, dataDir, findEngine('aivisspeech'));
+    const voicevox = await startFakeKeeper(t, dataDir, findEngine('voicevox'), { hold: ANSWER.send('ready') });
+    const prepared = await prepareVoice({ CLAUDE_PLUGIN_DATA: dataDir, VOICE_REPLY_ENGINE: choice }, 'S1');
+    assert.deepEqual(aivis.messages, toAivis, `${choice}: AivisSpeech Engine`);
+    assert.deepEqual(voicevox.messages, toVoicevox, `${choice}: VOICEVOX ENGINE`);
+    assert.equal(prepared.hold?.state ?? null, holdState, choice);
+    prepared.hold?.close();
+  }
 });

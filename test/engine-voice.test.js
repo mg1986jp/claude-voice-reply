@@ -669,3 +669,39 @@ test('isAvailable() は、エンジンの /version が 2xx で応えたときだ
     assert.equal(await env.voice.isAvailable(), expected, label);
   }
 });
+
+test('preload() は、使う声のスタイルを、エンジンに前もって読み込ませる（initialize_speaker）。読み込ませたら true', async (t) => {
+  const engine = await startFakeEngine(t);
+  const voice = aivisspeech.create({ [urlEnv('aivisspeech')]: engine.url });
+  assert.equal(await voice.preload(), true);
+  const initialize = engine.requests.filter((request) => request.path === '/initialize_speaker');
+  assert.deepEqual(initialize.map((request) => request.speaker), ['888753760'], '初期の声（まお）のスタイル');
+});
+
+test('preload() は、エンジンが応答しないとき、失敗したときは false（例外を投げない）', async (t) => {
+  const failing = await startFakeEngine(t, { plan: { '/initialize_speaker': { 1: fail(500) } } });
+  // [説明, エンジンの URL]
+  const cases = [
+    ['応答しない', await closedUrl()],
+    ['失敗した', failing.url],
+  ];
+  for (const [label, url] of cases) assert.equal(await aivisspeech.create({ [urlEnv('aivisspeech')]: url }).preload(), false, label);
+});
+
+test('usesCustomUrl() は、エンジンの URL の環境変数で、初期値でない http・https の URL を指定したときだけ true', () => {
+  for (const name of ENGINE_NAMES) {
+    const engine = findEngine(name);
+    const env = (value) => ({ [urlEnv(name)]: value });
+    // [設定する値, 結果]
+    const cases = [
+      [undefined, false],
+      ['', false],
+      ['ftp://127.0.0.1:1', false],
+      [`http://127.0.0.1:${engine.port}`, false],
+      [`http://127.0.0.1:${engine.port}/`, false],
+      ['http://192.168.0.2:50021', true],
+      ['https://example.com', true],
+    ];
+    for (const [value, expected] of cases) assert.equal(engineVoice.usesCustomUrl(engine, env(value)), expected, `${name}: ${value}`);
+  }
+});

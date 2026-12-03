@@ -167,6 +167,50 @@ test('一覧は、エンジンの状態ごとに、状態のことばと、次�
   for (const [label, view, machine, expected] of cases) assert.deepEqual(listBlock(view, machine), expected, label);
 });
 
+test('一覧は、見張り役が動かしているエンジンでは、見張り役の状態と、見張り役が使っている止めるまでの時間を出す（手で起動するコマンドは出さない）', () => {
+  const requirement = '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る';
+  const keeperLine = (minutes) => `  見張り役が自動で起動したもの。使わなくなってから ${minutes} 分で止める`;
+  // [見張り役の状態, 状態のことば]
+  const cases = [
+    ['starting', '自動で起動している途中'],
+    ['ready', '自動で起動して動いている'],
+    ['stopping', '自動で起動したものを止めている途中'],
+  ];
+  for (const [state, note] of cases) {
+    // 見張り役は、起動したときの環境変数で決めた 5 分を使っている（setup を打ったタブの値は 30 分）
+    const view = viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.RUNNING, keeper: { state, idleMinutes: 5 } });
+    assert.deepEqual(listBlock(view), [`AivisSpeech Engine（1.3.0 を入れた・${note}）`, requirement, keeperLine(5), AIVIS_AFTER, AIVIS_DESCRIBE], state);
+  }
+});
+
+test('進み具合は、見張り役が動いていなくて、前回の自動の起動がうまくいかなかったときだけ、そのときの時刻と理由を出す', () => {
+  const state = {
+    status: 'done',
+    version: '1.3.0',
+    port: 10101,
+    startedAt: localIso(10, 4, 25),
+    finishedAt: localIso(10, 5, 3),
+    launched: true,
+    installDir: '/data/engines/aivisspeech/1.3.0',
+    diskUsage: 877105636,
+    voices: 2,
+    sends: AIVISSPEECH.sends.summary,
+  };
+  const failed = { state: 'failed', endedAt: localIso(11, 20, 0), endReason: 'ポート 10101 をほかのものが使っていたので、起動しなかった' };
+  const lastLine = '  前回の自動の起動（12月3日 11:20）：ポート 10101 をほかのものが使っていたので、起動しなかった';
+  // [説明, 見張り役の状態, 見張り役の記録, 前回の自動の起動の行を出すか]
+  const cases = [
+    ['失敗して、見張り役がいない', null, failed, true],
+    ['失敗したが、新しい見張り役が動いている', { state: 'starting', idleMinutes: 30 }, failed, false],
+    ['止めるまでの時間で止まった', null, { ...failed, state: 'stopped', endReason: '30 分のあいだ使われなかった' }, false],
+    ['記録がない', null, null, false],
+  ];
+  for (const [label, keeper, record, shown] of cases) {
+    const lines = text.statusText([viewOf(AIVISSPEECH, MAC, { installed: true, state, keeper, record })], MAC).split('\n');
+    assert.equal(lines.includes(lastLine), shown, label);
+  }
+});
+
 test('Windows では、手で起動するコマンドを、PowerShell で打つ形で出す', () => {
   const view = viewOf(AIVISSPEECH, WINDOWS, { installed: true });
   assert.deepEqual(listBlock(view, WINDOWS).slice(-2), [
