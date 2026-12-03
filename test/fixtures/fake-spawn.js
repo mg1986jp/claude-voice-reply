@@ -15,6 +15,7 @@
  *   stdout                  ここに書くと、spawn した側に、子プロセスの標準出力として届く
  *   stderr                  ここに書くと、spawn した側に、子プロセスの標準エラー出力として届く
  *   finish(code, signal)    終わったことにする（exitCode と signalCode を決めて、本物と同じく exit、close の順に出す）
+ *   unref()                 何もしない（切り離して起動する処理が呼ぶ。偽の子プロセスは、テストのプロセスを待たせない）
  *   イベント input          標準入力に書かれるたびに、書かれた文字列で出す
  *   イベント input-end      標準入力が閉じられたときに出す
  *
@@ -53,6 +54,8 @@ class FakeChild extends EventEmitter {
       },
     });
   }
+
+  unref() {}
 
   kill(signal = 'SIGTERM') {
     this.kills.push(signal);
