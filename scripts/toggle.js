@@ -9,6 +9,8 @@
  *   引数なし  今と逆にする
  *   on / off  その状態にする
  *
+ * オフにしたときは、見張り役が動かしているエンジンを全部止める（engines/keeper-client.js の stopAll()。読み上げの途中なら、
+ * 読み終わってから止まる）。利用者が起動したエンジンは止めない。止めるように頼めなかった見張り役も、オフになったことに自分で気づいて止まる。
  * オンにしたときは、読み上げ用の要約の指示（prompts/speak.md）もあわせて渡す。
  * そのセッションの始めにオフで、指示を受け取っていない場合があるため。
  * オフにしたときと、オンにしたがこの OS に対応する声がないときは、要約は付けなくてよいという指示（prompts/no-speak.md）を渡す。
@@ -22,6 +24,7 @@ const { getDataDir } = require('./lib/paths');
 const { isEnabled, setEnabled } = require('./lib/state');
 const { readSpeakPrompt, readNoSpeakPrompt } = require('./lib/prompts');
 const { getOsVoice } = require('./voices');
+const { stopAll } = require('./engines/keeper-client');
 
 function readHookInput() {
   try {
@@ -46,7 +49,7 @@ function withPrompt(notice, prompt) {
   return prompt ? `${notice}\n\n${prompt}` : notice;
 }
 
-function buildMessage(input) {
+async function buildMessage(input) {
   const dataDir = getDataDir();
   if (!dataDir) {
     return 'voice-reply の読み上げを切り替えられなかった（Claude Code からプラグインのデータフォルダが渡されなかった）。';
@@ -64,6 +67,7 @@ function buildMessage(input) {
     return `voice-reply の読み上げを切り替えられなかった（${err.message}）。読み上げは${current ? 'オン' : 'オフ'}のまま。`;
   }
   if (!next) {
+    await stopAll(dataDir, '読み上げをオフにした');
     return withPrompt('voice-reply の読み上げをオフにした。', readNoSpeakPrompt());
   }
   if (!getOsVoice()) {
@@ -72,11 +76,13 @@ function buildMessage(input) {
   return withPrompt('voice-reply の読み上げをオンにした。', readSpeakPrompt());
 }
 
-try {
-  const message = buildMessage(readHookInput());
+async function main() {
+  const message = await buildMessage(readHookInput());
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: { hookEventName: 'UserPromptExpansion', additionalContext: message },
   }));
-} catch {
-  // 何があってもコマンドの実行は止めない
 }
+
+main().catch(() => {
+  // 何があってもコマンドの実行は止めない
+});
