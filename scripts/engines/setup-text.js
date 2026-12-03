@@ -175,7 +175,7 @@ function describeText(view, machine) {
     );
     lines.push(`  置く場所：${paths.install}（展開後 ${engine.sizes.extracted}）。展開が終わったら、落とした配布物は消す`);
   }
-  if (engine.firstRun !== null) lines.push(`  初めての起動：さらに ${engine.sizes.firstRun} を落とす。${engine.firstRun}`);
+  if (engine.firstRun !== null) lines.push(`  初めての起動：エンジンのデータがまだないときは、さらに ${engine.sizes.firstRun} を落とす。${engine.firstRun}`);
   lines.push(`  エンジンのデータ：${engine.dataDirs[machine.platform]}（エンジンが決める場所。このプラグインをアンインストールしても残る）`);
   lines.push(`  声：${engine.voices}`);
   lines.push(`  要るもの：${requirementText(engine, machine.platform)}`);
