@@ -254,7 +254,61 @@ test('acquireLock は、回収の途中で止まった処理が .stale のファ
   fs.writeFileSync(`${paths.lock}.${process.pid}.stale`, '4242');
   assert.equal(files.acquireLock(paths), true, '残った印も回収する');
   assert.equal(fs.readFileSync(paths.lock, 'utf8'), `${process.pid}`);
-  assert.deepEqual(fs.readdirSync(paths.base).sort(), ['install.lock', 'install.lock.9999.stale'], 'ほかのプロセスの .stale には触らない');
+  assert.deepEqual(fs.readdirSync(paths.base), ['install.lock'], '動いていないプロセスの .stale は、印を取ったあとに片付ける');
+});
+
+/** .stale を片付けるテストのデータフォルダ（9999 と 8888 は動いていない pid、7777 は動いている pid） */
+function plantStales(t) {
+  fakeKill(t, { 9999: 'ESRCH', 8888: 'ESRCH' });
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  fs.mkdirSync(paths.base, { recursive: true });
+  const names = ['install.lock.9999.stale', 'install.lock.8888.stale', 'install.lock.7777.stale', 'install.lock.x.stale', 'state.json'];
+  names.forEach((name) => fs.writeFileSync(path.join(paths.base, name), '4242'));
+  return paths;
+}
+
+test('acquireLock は、印を取れたら、pid のプロセスが動いていない .stale だけを片付ける（動いているプロセスの .stale は、回収の途中なので残す）', (t) => {
+  const paths = plantStales(t);
+  // ほかのプロセス（7777）が入れている途中で、印を取れないときは、何も片付けない
+  fs.writeFileSync(paths.lock, '7777');
+  assert.equal(files.acquireLock(paths), false);
+  assert.deepEqual(fs.readdirSync(paths.base).sort(), [
+    'install.lock',
+    'install.lock.7777.stale',
+    'install.lock.8888.stale',
+    'install.lock.9999.stale',
+    'install.lock.x.stale',
+    'state.json',
+  ]);
+
+  fs.rmSync(paths.lock);
+  assert.equal(files.acquireLock(paths), true);
+  assert.deepEqual(fs.readdirSync(paths.base).sort(), ['install.lock', 'install.lock.7777.stale', 'install.lock.x.stale', 'state.json']);
+});
+
+test('acquireLock は、.stale を片付けられなくても、印を取れたとして続ける', (t) => {
+  // [説明, 失敗させる fs の関数, 失敗させるパス（データフォルダの中の名前。空ならデータフォルダ）, 残るもの]
+  const cases = [
+    ['一覧を読めない', 'readdirSync', '', ['install.lock.8888.stale', 'install.lock.9999.stale']],
+    ['1 つを消せない（残りは片付ける）', 'rmSync', 'install.lock.9999.stale', ['install.lock.9999.stale']],
+  ];
+  for (const [label, method, name, stales] of cases) {
+    const paths = plantStales(t);
+    const restore = h.hookFs(method, { [path.join(paths.base, name)]: { other: h.throws('EBUSY') } });
+    let acquired;
+    try {
+      acquired = files.acquireLock(paths);
+    } finally {
+      restore();
+    }
+    assert.equal(acquired, true, label);
+    assert.equal(fs.readFileSync(paths.lock, 'utf8'), `${process.pid}`, label);
+    assert.deepEqual(
+      fs.readdirSync(paths.base).sort(),
+      ['install.lock', 'install.lock.7777.stale', ...stales, 'install.lock.x.stale', 'state.json'].sort(),
+      label,
+    );
+  }
 });
 
 test('acquireLock は、残った印を移せないとき（ENOENT のほか）は、例外を投げ、作業用のファイルを残さない', (t) => {
