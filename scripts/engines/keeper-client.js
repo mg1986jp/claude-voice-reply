@@ -10,6 +10,7 @@
  *                                              sweepOrphans()（取り残されたエンジンを片付ける。Mac）
  *   /voice-reply:toggle off（toggle.js）       stopAll()       すべての見張り役に、止めるように頼む（読み上げの途中なら、読み終わってから止まる）
  *   SessionStart（session-start.js）           sweepOrphans()
+ *   SessionEnd（session-end.js）               endWork()       読み上げの知らせが、Claude Code を閉じたときに止められて届かなかったときのため
  *   setup の一覧と status（setup.js）          keeperStatus()
  *   声を選ぶ画面（#29。まだない）              startEngines()  渡したエンジンを、渡した順に起動する（1 つずつ。同時に起動すると、
  *                                                              AivisSpeech Engine の起動が 15.2 秒から 58.8 秒に延びた。2026-12-03 に Windows 11 で）。
