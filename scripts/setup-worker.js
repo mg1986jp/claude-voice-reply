@@ -9,6 +9,8 @@
  * 同じエンジンを、ほかのプロセスが入れている途中なら、何もせずに終わる（入れている途中の印。engines/engine-files.js）。
  * フックが確かめたあとに、ほかのプロセスが入れ終えていたときも、何もせずに終わる。
  * 確かめるために起動したエンジンは、確かめたら止める（この処理が終わったあとは動かない）。
+ * 入れられたら、まだ声を選んでいない人（データフォルダに voice.json がない人）には、そのエンジンの初期の声を書く
+ * （lib/voice-settings.js。すでに選んでいる人の声は変えない）。
  */
 'use strict';
 
@@ -16,6 +18,22 @@ const { getDataDir } = require('./lib/paths');
 const { findEngine } = require('./engines/catalog');
 const { enginePaths, isInstalled, writeState, acquireLock, releaseLock } = require('./engines/engine-files');
 const { install } = require('./engines/installer');
+const { defaultVoice } = require('./voices/engine-voice');
+const { writeVoiceIfAbsent } = require('./lib/voice-settings');
+
+/**
+ * まだ声を選んでいなければ、入れたエンジンの初期の声を voice.json に書く（speakers は、入れたときに確かめた声の一覧）。
+ * 書けなくても止めない（エンジンは入っている。声を選んでいないままになり、auto は表の DEFAULT_VOICE_ENGINE で読む）
+ */
+function writeDefaultVoice(dataDir, engine, speakers) {
+  const voice = defaultVoice(engine, speakers);
+  if (voice === null) return;
+  try {
+    writeVoiceIfAbsent(dataDir, voice);
+  } catch {
+    // 書けないときは、声を選んでいないままにする
+  }
+}
 
 async function main() {
   const dataDir = getDataDir();
@@ -42,7 +60,10 @@ async function main() {
   }
   if (!locked) return;
   try {
-    if (!isInstalled(paths, engine)) await install(engine, paths, { platform: process.platform, arch: process.arch });
+    if (!isInstalled(paths, engine)) {
+      const speakers = await install(engine, paths, { platform: process.platform, arch: process.arch });
+      if (speakers !== null) writeDefaultVoice(dataDir, engine, speakers);
+    }
   } finally {
     releaseLock(paths);
   }

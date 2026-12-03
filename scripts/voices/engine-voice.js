@@ -176,6 +176,38 @@ function styleChoices(voice, envStyleId, saved) {
   ];
 }
 
+/** 探し方（styleChoices() が返すもの）を上から順に試し、最初に見つかったスタイルを返す。どれでも見つからなければ undefined */
+function findStyle(choices, styles) {
+  for (const choose of choices) {
+    const style = choose(styles);
+    if (style !== undefined) return style;
+  }
+  return undefined;
+}
+
+/** 文字列ならそのまま、そうでなければ null */
+function textOrNull(value) {
+  return typeof value === 'string' ? value : null;
+}
+
+/**
+ * エンジンの初期の声を、voice.json に書く形（lib/voice-settings.js）で返す。setup でエンジンを入れたときに、
+ * まだ声を選んでいない人の voice.json に書く（setup-worker.js）。
+ * 声を選んでいないときに読むスタイル（表の voice.defaultStyleId、なければ読み上げ用の最初のスタイル）を、
+ * 入れたエンジンの声の一覧（/speakers）から引く。読み上げに使えるスタイルが 1 つもなければ null
+ */
+function defaultVoice(engine, speakers) {
+  const style = findStyle(styleChoices(engine.voice, null, null), speechStyles(speakers, engine.voice.styleTypes));
+  if (style === undefined) return null;
+  return {
+    engine: engine.name,
+    speakerUuid: textOrNull(style.speakerUuid),
+    styleId: style.id,
+    speakerName: textOrNull(style.speakerName),
+    styleName: textOrNull(style.name),
+  };
+}
+
 /** ファイルを消す。既に無い場合などは無視する */
 function removeFile(file) {
   if (file === undefined) return;
@@ -294,12 +326,9 @@ class EngineVoice {
   /** 使うスタイル ID を決める（探す順は、ファイルの頭の説明を参照） */
   async #resolveStyle(signal) {
     const speakers = await (await this.#request(`${this.#baseUrl}/speakers`, { signal })).json();
-    const styles = speechStyles(speakers, this.#engine.voice.styleTypes);
-    for (const choose of this.#choices) {
-      const style = choose(styles);
-      if (style !== undefined) return style.id;
-    }
-    throw new Error(`${this.#engine.displayName} に、読み上げに使える声が 1 つもない`);
+    const style = findStyle(this.#choices, speechStyles(speakers, this.#engine.voice.styleTypes));
+    if (style === undefined) throw new Error(`${this.#engine.displayName} に、読み上げに使える声が 1 つもない`);
+    return style.id;
   }
 
   /**
@@ -367,4 +396,4 @@ function create(engine, env, saved = null) {
   });
 }
 
-module.exports = { create, SpeakOutcome };
+module.exports = { create, defaultVoice, SpeakOutcome };

@@ -11,10 +11,18 @@
  *
  * 環境変数（VOICE_REPLY_ENGINE、VOICE_REPLY_（接頭辞）_STYLE、VOICE_REPLY_MAC_VOICE、VOICE_REPLY_WIN_VOICE）は、
  * このファイルより先に効く（voices/index.js、voices/engine-voice.js、voices/mac-say.js、voices/windows-sapi.js）。
+ *
+ * 書く人と書き方（同時に書いても、書きかけのファイルを読まれず、選んだ声が消えないように）:
+ *   setup の worker（setup-worker.js）  writeVoiceIfAbsent()。別の名前に書いてから、ハードリンクで voice.json を作る。
+ *                                       リンクは原子的で、すでにある voice.json を上書きしない（まだ声を選んでいない人にだけ、初期の声を書く）
+ *   声を選ぶ画面（#29。まだない）       別の名前に書いてから、rename で voice.json に置き換える（いつも上書きする）
+ *   どちらが先でも、選んだ声が残る（画面が先なら worker のリンクは失敗し、worker が先なら画面が置き換える）。
+ *   画面が 2 つ同時に書いたときは、あとに置き換えたほうが残る（どちらも書き終えたファイルなので、壊れない）
  */
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { getVoiceFile } = require('./paths');
 
 /** 文字列ならそのまま、そうでなければ null */
@@ -50,4 +58,26 @@ function readVoice(dataDir) {
   };
 }
 
-module.exports = { readVoice };
+/**
+ * まだ声を選んでいなければ（voice.json がなければ）、voice を書く。書いたら true、すでにあれば false（ほかの失敗は例外を投げる）。
+ * 書き方は、ファイルの頭の説明を参照（別の名前に書いてから、ハードリンクで作る）
+ * @param {string} dataDir  データフォルダ
+ * @param {object} voice    書く声（ファイルの頭の「中身」の形）
+ */
+function writeVoiceIfAbsent(dataDir, voice) {
+  const file = getVoiceFile(dataDir);
+  const temp = path.join(dataDir, `voice.json.${process.pid}.tmp`);
+  fs.mkdirSync(dataDir, { recursive: true });
+  try {
+    fs.writeFileSync(temp, `${JSON.stringify(voice, null, 2)}\n`);
+    fs.linkSync(temp, file);
+    return true;
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    return false;
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+module.exports = { readVoice, writeVoiceIfAbsent };
