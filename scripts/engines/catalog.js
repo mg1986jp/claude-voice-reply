@@ -35,7 +35,6 @@
  *     envPrefix       環境変数の名前の一部。VOICE_REPLY_（envPrefix）_URL、_SPEED、_STYLE で、URL・速さ・スタイル ID を変えられる
  *     defaultStyleId  初期の声のスタイル ID（まだ声を選んでいない人に使う。setup で入れたときに voice.json に書く）
  *     defaultVoice    初期の声の名前（話者／スタイル。説明に出す）
- *     styleTypes      読み上げに使うスタイルの種類（/speakers の style.type。type がないスタイルは talk として扱う）
  *     defaultSpeed    初期の速さ（speedScale）
  *     measuredSpeeds  speedScale と、1 秒に読む文字数の対応（初期の声で、本物の返事の要約を文ごとに作り、WAV の長さから測った値）。
  *                     読み上げの時間の上限の見積もりに使う。速さの間は直線でつなぐ（voices/engine-voice.js の estimateCharsPerSecond()）。
@@ -131,7 +130,6 @@ const ENGINES = [
       envPrefix: 'AIVIS',
       defaultStyleId: 888753760,
       defaultVoice: 'まお／ノーマル',
-      styleTypes: ['talk'],
       defaultSpeed: 1.4,
       // まお／ノーマルで、本物の返事の要約 402 文字を測った値（文と文の間は 0.1 秒）
       measuredSpeeds: [
@@ -212,8 +210,6 @@ const ENGINES = [
       envPrefix: 'VOICEVOX',
       defaultStyleId: 3,
       defaultVoice: 'ずんだもん／ノーマル',
-      // 0.26.2 では、すべてのスタイルが streaming_talk（そのままでも /audio_query → /synthesis で WAV を作れる）
-      styleTypes: ['talk', 'streaming_talk'],
       // 初期の声どうしで比べると、まおの 1.4 と同じくらいの速さ（1 秒に約 8 文字）で読む
       defaultSpeed: 1.4,
       // ずんだもん／ノーマルで、本物の返事の要約（文に分けたあとの 495 文字、14 文）を測った値（2026-12-03、文と文の間は 0.1 秒）。

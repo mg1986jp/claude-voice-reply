@@ -14,7 +14,7 @@
  *                               速さ 1.0 のときの長さで、速くすると同じ割合で短くなる（エンジンが speedScale で割って入れるため。
  *                               初期の速さ 1.4 なら約 0.29 秒）。どのエンジンの声にも効く
  *
- * 使うスタイル（#resolveStyle()。エンジンの /speakers のうち、表の voice.styleTypes の種類のスタイルから、次の順に探す）:
+ * 使うスタイル（#resolveStyle()。エンジンの /speakers のうち、読み上げ用の種類（SPEECH_STYLE_TYPES）のスタイルから、次の順に探す）:
  *   環境変数のスタイル ID があるとき  その ID、エンジンの初期の声（表の voice.defaultStyleId）、読み上げ用の最初のスタイル
  *   このエンジンの声を選んでいるとき  保存したスタイル ID、同じ話者で同じ名前のスタイル、同じ話者の最初のスタイル、
  *                                     エンジンの初期の声、読み上げ用の最初のスタイル（#38 の「設定の持ち方」の順）
@@ -70,6 +70,20 @@ const DEFAULT_PAUSE = 0.4;
  */
 const PAUSE_MIN = 0;
 const PAUSE_MAX = 1.5;
+
+/**
+ * 読み上げに使うスタイルの種類（/speakers の style.type）。どのエンジンも同じにする（エンジンの表には持たない）:
+ *   AivisSpeech Engine 1.3.0 は、AivisHub から入れた声も含め、すべてのスタイルの種類を talk に決め打ちしている
+ *     （voicevox_engine/aivm_infos_repository.py の「AivisSpeech は歌唱音声合成に対応しないので talk で固定」）
+ *   VOICEVOX ENGINE 0.26.2 は、streaming_talk のスタイルが talk の機能も持つ（voicevox_engine/core/core_adapter.py の
+ *     「"streaming_talk"は"talk"を包含する」）ので、streaming_talk のスタイルでも /audio_query → /synthesis で WAV を作れる
+ *     （0.26.2 の声は、すべて streaming_talk）
+ *   歌の種類（sing、singing_teacher、frame_decode）は、/speakers に出ない（VOICEVOX ENGINE 0.26.2 の
+ *     voicevox_engine/metas/metas_store.py が、/speakers を talk と streaming_talk のスタイルだけに絞り、歌の種類は /singers に出す）。
+ *     ほかのエンジンや版で出てきても、ここに入れていないので使わない
+ * type がないスタイルは talk として扱う（VOICEVOX ENGINE 0.26.2 の core_adapter.py も、type がないスタイルを talk として扱う）
+ */
+const SPEECH_STYLE_TYPES = ['talk', 'streaming_talk'];
 
 /**
  * エンジンが動いているかを確かめる問い合わせ（/version）を待つ上限。
@@ -144,14 +158,14 @@ function estimateCharsPerSecond(measuredSpeeds, speed) {
 }
 
 /**
- * エンジンの声の一覧（/speakers）のうち、読み上げに使えるスタイル（表の voice.styleTypes の種類で、ID が整数のもの）を、
+ * エンジンの声の一覧（/speakers）のうち、読み上げに使えるスタイル（SPEECH_STYLE_TYPES の種類で、ID が整数のもの）を、
  * 並んでいる順に返す。type がないスタイルは talk として扱う
  * @returns {{ id: number, name: unknown, speakerUuid: unknown, speakerName: unknown }[]}
  */
-function speechStyles(speakers, styleTypes) {
+function speechStyles(speakers) {
   return (Array.isArray(speakers) ? speakers : []).flatMap((speaker) =>
     (Array.isArray(speaker?.styles) ? speaker.styles : [])
-      .filter((style) => Number.isSafeInteger(style?.id) && styleTypes.includes(style.type ?? 'talk'))
+      .filter((style) => Number.isSafeInteger(style?.id) && SPEECH_STYLE_TYPES.includes(style.type ?? 'talk'))
       .map((style) => ({ id: style.id, name: style.name, speakerUuid: speaker.speaker_uuid, speakerName: speaker.name })),
   );
 }
@@ -198,7 +212,7 @@ function textOrNull(value) {
  * 入れたエンジンの声の一覧（/speakers）から引く。読み上げに使えるスタイルが 1 つもなければ null
  */
 function defaultVoice(engine, speakers) {
-  const style = findStyle(styleChoices(engine.voice, null, null), speechStyles(speakers, engine.voice.styleTypes));
+  const style = findStyle(styleChoices(engine.voice, null, null), speechStyles(speakers));
   if (style === undefined) return null;
   return {
     engine: engine.name,
@@ -327,7 +341,7 @@ class EngineVoice {
   /** 使うスタイル ID を決める（探す順は、ファイルの頭の説明を参照） */
   async #resolveStyle(signal) {
     const speakers = await (await this.#request(`${this.#baseUrl}/speakers`, { signal })).json();
-    const style = findStyle(this.#choices, speechStyles(speakers, this.#engine.voice.styleTypes));
+    const style = findStyle(this.#choices, speechStyles(speakers));
     if (style === undefined) throw new Error(`${this.#engine.displayName} に、読み上げに使える声が 1 つもない`);
     return style.id;
   }
