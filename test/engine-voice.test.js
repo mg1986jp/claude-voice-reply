@@ -1,6 +1,10 @@
 /**
- * エンジンの声（scripts/voices/engine-voice.js）を、AivisSpeech Engine の表で使うときのテスト
+ * エンジンの声（scripts/voices/engine-voice.js）のテスト
  *   node --test test/*.test.js
+ *
+ * 読み方（文に分ける、作りながら鳴らす、止める、失敗したとき、WAV の片付け）は、どのエンジンも同じ処理なので、AivisSpeech Engine の表で確かめる。
+ * エンジンの表やエンジン共通の決まりで変わるところ（使うスタイルの種類、選んだ声のスタイルの探し方、初期の声、速さ、URL）は、
+ * AivisSpeech Engine と VOICEVOX ENGINE の両方の表で確かめる。
  *
  * エンジンは、テストの中で動く偽物（test/fixtures/fake-engine.js）を使う。本物のエンジンにはつながない。
  * 音は、child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えて鳴らさない。
@@ -27,6 +31,12 @@ const { findEngine } = require('../scripts/engines/catalog');
 
 /** エンジン共通の読み上げ処理を、AivisSpeech Engine の表で作る */
 const aivisspeech = { create: (env) => engineVoice.create(findEngine('aivisspeech'), env), SpeakOutcome: engineVoice.SpeakOutcome };
+/** 表にあるエンジンの名前 */
+const ENGINE_NAMES = ['aivisspeech', 'voicevox'];
+/** そのエンジンの URL の環境変数の名前（VOICE_REPLY_AIVIS_URL、VOICE_REPLY_VOICEVOX_URL） */
+const urlEnv = (engineName) => `VOICE_REPLY_${findEngine(engineName).voice.envPrefix}_URL`;
+/** そのエンジンのスタイル ID の環境変数の名前（VOICE_REPLY_AIVIS_STYLE、VOICE_REPLY_VOICEVOX_STYLE） */
+const styleEnv = (engineName) => `VOICE_REPLY_${findEngine(engineName).voice.envPrefix}_STYLE`;
 
 const { SpeakOutcome } = aivisspeech;
 
@@ -61,15 +71,27 @@ const holdPlaying = (held) => (file, child) => {
   return osascript.HOLD;
 };
 
-/** 偽のエンジンと、それにつなぐ声を用意する。偽の osascript は、渡された WAV をすぐに鳴らし終える */
-async function setup(t, { env = {}, speakers, plan } = {}) {
+/**
+ * 偽のエンジンと、それにつなぐ声を用意する。偽の osascript は、渡された WAV をすぐに鳴らし終える
+ * @param {{ env?: object, speakers?: object[], plan?: object, engineName?: string, saved?: object|null }} options
+ *   engineName は表のエンジンの名前（初期値は aivisspeech）、saved は選んだ声（voice.json を読んだ形）
+ */
+async function setup(t, { env = {}, speakers, plan, engineName = 'aivisspeech', saved = null } = {}) {
   const dataDir = h.makeWorkDir(t);
   const engine = await startFakeEngine(t, { speakers, plan });
   const played = [];
   fake.spawned.length = 0;
   useOsascript(playInstantly(played));
-  const voice = aivisspeech.create({ CLAUDE_PLUGIN_DATA: dataDir, VOICE_REPLY_AIVIS_URL: engine.url, ...env });
+  const voice = engineVoice.create(findEngine(engineName), { CLAUDE_PLUGIN_DATA: dataDir, [urlEnv(engineName)]: engine.url, ...env }, saved);
   return { dataDir, audioDir: path.join(dataDir, 'audio'), engine, voice, played };
+}
+
+/** 1 文を読ませて、audio_query と synthesis に使ったスタイル ID を返す（どちらも同じ ID のはず） */
+async function usedStyle(env, label) {
+  assert.equal(await env.voice.speak('読みます。'), SpeakOutcome.FINISHED, label);
+  const used = env.engine.requests.filter((request) => request.path !== '/speakers').map(({ speaker }) => speaker);
+  assert.equal(new Set(used).size, 1, `${label}: audio_query と synthesis に同じスタイルを使う`);
+  return used[0];
 }
 
 /** 読ませて、結果と onSegment に渡されたもの（{ segment, by }）を返す */
@@ -126,7 +148,7 @@ test('設定のスタイルがエンジンに入っていれば、それを使�
     ['設定（初期値のまお／ノーマル）が入っていれば、それを使う', [{ styles: [{ id: 1, type: 'talk' }, { id: 888753760, type: 'talk' }] }], undefined, '888753760'],
     ['設定したスタイル（負の数の ID）が入っていれば、それを使う', [{ styles: [{ id: 1 }, { id: -5 }] }], '-5', '-5'],
     ['入っていなければ、最初の声の最初のスタイル', [{ styles: [{ id: 5, type: 'talk' }] }, { styles: [{ id: 6, type: 'talk' }] }], undefined, '5'],
-    ['読み上げ用でないスタイル（type が talk 以外）は飛ばす', [{ styles: [{ id: 7, type: 'sing' }, { id: 8, type: 'talk' }] }], undefined, '8'],
+    ['歌の種類（sing）のスタイルは飛ばす', [{ styles: [{ id: 7, type: 'sing' }, { id: 8, type: 'talk' }] }], undefined, '8'],
     ['type のないスタイルは、読み上げ用として扱う', [{ styles: [{ id: 9 }] }], undefined, '9'],
     ['形のおかしい声とスタイルは飛ばす', [null, { name: 'styles なし' }, { styles: 'x' }, { styles: [null, { id: '10' }, { id: 1.5 }, { id: 11 }] }], undefined, '11'],
   ];
@@ -371,24 +393,164 @@ test('VOICE_REPLY_AIVIS_STYLE は整数（負の数も）だけを使い、そ�
   }
 });
 
-test('VOICE_REPLY_ENGINE_SPEED は 0.5〜2.0 の数だけを使い、それ以外は初期値の 1.4 にする', async (t) => {
-  const env = await setup(t);
-  // [VOICE_REPLY_ENGINE_SPEED, synthesis に送る speedScale]
+test('VOICE_REPLY_ENGINE_SPEED は、AivisSpeech と VOICEVOX のどちらの声にも効き、0.5〜2.0 の数だけを使う。ないときと範囲の外は初期値の 1.4 にする', async (t) => {
+  // [説明, 速さの環境変数, synthesis に送る speedScale]
   const cases = [
-    ['0.5', 0.5],
-    ['2.0', 2],
-    ['1.25', 1.25],
-    ['1.3x', 1.3], // 数で始まっていれば、その数を使う（Number.parseFloat と同じ）
-    ['0.49', 1.4],
-    ['2.01', 1.4],
-    ['abc', 1.4],
-    ['', 1.4],
-    [undefined, 1.4],
+    ['ない', {}, 1.4],
+    ['一番遅い', { VOICE_REPLY_ENGINE_SPEED: '0.5' }, 0.5],
+    ['一番速い', { VOICE_REPLY_ENGINE_SPEED: '2.0' }, 2],
+    ['範囲の中', { VOICE_REPLY_ENGINE_SPEED: '1.25' }, 1.25],
+    ['数で始まっていれば、その数を使う（Number.parseFloat と同じ）', { VOICE_REPLY_ENGINE_SPEED: '1.3x' }, 1.3],
+    ['範囲の外（遅すぎる）', { VOICE_REPLY_ENGINE_SPEED: '0.49' }, 1.4],
+    ['範囲の外（速すぎる）', { VOICE_REPLY_ENGINE_SPEED: '2.01' }, 1.4],
+    ['数でない', { VOICE_REPLY_ENGINE_SPEED: 'abc' }, 1.4],
+    ['空', { VOICE_REPLY_ENGINE_SPEED: '' }, 1.4],
+    ['エンジンごとの古い名前は読まない', { VOICE_REPLY_AIVIS_SPEED: '0.8', VOICE_REPLY_VOICEVOX_SPEED: '0.8' }, 1.4],
   ];
-  for (const [speed, expected] of cases) {
-    const voice = aivisspeech.create({ CLAUDE_PLUGIN_DATA: env.dataDir, VOICE_REPLY_AIVIS_URL: env.engine.url, VOICE_REPLY_ENGINE_SPEED: speed });
-    assert.equal(await voice.speak('読みます。'), SpeakOutcome.FINISHED, String(speed));
-    assert.equal(env.engine.requests.at(-1).query.speedScale, expected, String(speed));
+  for (const engineName of ENGINE_NAMES) {
+    const env = await setup(t, { engineName });
+    for (const [label, speedEnv, expected] of cases) {
+      const voice = engineVoice.create(findEngine(engineName), { CLAUDE_PLUGIN_DATA: env.dataDir, [urlEnv(engineName)]: env.engine.url, ...speedEnv });
+      assert.equal(await voice.speak('読みます。'), SpeakOutcome.FINISHED, `${engineName}: ${label}`);
+      assert.equal(env.engine.requests.at(-1).query.speedScale, expected, `${engineName}: ${label}`);
+    }
+  }
+});
+
+test('読み上げに使うスタイルの種類は、どのエンジンも talk と streaming_talk（type がないものは talk）。歌の種類（sing、singing_teacher、frame_decode）と知らない種類は使わない', async (t) => {
+  // 初期の声（表の defaultStyleId）が入っていない一覧。歌う人の声が先に並ぶ
+  const speakers = [
+    {
+      name: '歌う人',
+      speaker_uuid: 'singer',
+      styles: [
+        { name: 'ハミング', id: 6000, type: 'sing' },
+        { name: '先生', id: 6001, type: 'singing_teacher' },
+        { name: 'フレーム', id: 6002, type: 'frame_decode' },
+      ],
+    },
+    {
+      name: '話す人',
+      speaker_uuid: 'talker',
+      styles: [
+        { name: '知らない種類', id: 200, type: 'whisper' },
+        { name: '流れ', id: 201, type: 'streaming_talk' },
+        { name: 'ふつう', id: 202, type: 'talk' },
+        { name: '種類なし', id: 203 },
+      ],
+    },
+  ];
+  // [説明, スタイル ID の環境変数, 使うスタイル ID]
+  const cases = [
+    ['設定がなければ、歌の種類と知らない種類を飛ばした、最初の読み上げ用のスタイル（streaming_talk）', undefined, '201'],
+    ['streaming_talk のスタイルを設定すれば、それ', '201', '201'],
+    ['talk のスタイルを設定すれば、それ', '202', '202'],
+    ['type のないスタイルを設定すれば、talk として、それ', '203', '203'],
+    ['sing のスタイルを設定しても使わず、最初の読み上げ用のスタイル', '6000', '201'],
+    ['singing_teacher のスタイルを設定しても使わない', '6001', '201'],
+    ['frame_decode のスタイルを設定しても使わない', '6002', '201'],
+    ['知らない種類のスタイルを設定しても使わない', '200', '201'],
+  ];
+  for (const engineName of ENGINE_NAMES) {
+    for (const [label, style, expected] of cases) {
+      const env = await setup(t, { engineName, speakers, env: { [styleEnv(engineName)]: style } });
+      assert.equal(await usedStyle(env, `${engineName}: ${label}`), expected, `${engineName}: ${label}`);
+    }
+    assert.deepEqual(
+      engineVoice.defaultVoice(findEngine(engineName), speakers),
+      { engine: engineName, speakerUuid: 'talker', styleId: 201, speakerName: '話す人', styleName: '流れ' },
+      `${engineName}: setup で書く初期の声も、同じ決まりで選ぶ`,
+    );
+  }
+});
+
+test('初期の声は、表の defaultStyleId（AivisSpeech はまお／ノーマル、VOICEVOX は streaming_talk のずんだもん／ノーマル）', async (t) => {
+  // [エンジン, 声の一覧, 使うスタイル ID]
+  const cases = [
+    ['aivisspeech', [{ styles: [{ id: 1, type: 'talk' }, { id: 888753760, type: 'talk' }] }], '888753760'],
+    ['voicevox', [{ styles: [{ id: 1, type: 'streaming_talk' }, { id: 3, type: 'streaming_talk' }] }], '3'],
+  ];
+  for (const [engineName, speakers, expected] of cases) {
+    const env = await setup(t, { engineName, speakers });
+    assert.equal(await usedStyle(env, engineName), expected, engineName);
+  }
+});
+
+test('defaultVoice() は、エンジンの初期の声を voice.json に書く形で返す。名前と UUID が文字列でなければ null にし、読み上げに使えるスタイルがなければ null を返す', () => {
+  const zundamon = {
+    name: 'ずんだもん',
+    speaker_uuid: 'zundamon-uuid',
+    styles: [
+      { name: 'あまあま', id: 1, type: 'streaming_talk' },
+      { name: 'ノーマル', id: 3, type: 'streaming_talk' },
+    ],
+  };
+  // [説明, エンジン, 声の一覧, 結果]
+  const cases = [
+    [
+      'VOICEVOX の初期の声',
+      'voicevox',
+      [zundamon],
+      { engine: 'voicevox', speakerUuid: 'zundamon-uuid', styleId: 3, speakerName: 'ずんだもん', styleName: 'ノーマル' },
+    ],
+    [
+      'AivisSpeech の初期の声',
+      'aivisspeech',
+      [{ name: 'まお', speaker_uuid: 'mao-uuid', styles: [{ name: 'ノーマル', id: 888753760, type: 'talk' }] }],
+      { engine: 'aivisspeech', speakerUuid: 'mao-uuid', styleId: 888753760, speakerName: 'まお', styleName: 'ノーマル' },
+    ],
+    [
+      '初期の声がなければ、読み上げ用の最初のスタイル',
+      'voicevox',
+      [{ ...zundamon, styles: [{ name: 'ささやき', id: 22, type: 'streaming_talk' }] }],
+      { engine: 'voicevox', speakerUuid: 'zundamon-uuid', styleId: 22, speakerName: 'ずんだもん', styleName: 'ささやき' },
+    ],
+    [
+      '名前と UUID が文字列でない',
+      'voicevox',
+      [{ name: 1, speaker_uuid: null, styles: [{ name: {}, id: 3 }] }],
+      { engine: 'voicevox', speakerUuid: null, styleId: 3, speakerName: null, styleName: null },
+    ],
+    ['歌の種類のスタイルだけ', 'voicevox', [{ ...zundamon, styles: [{ name: 'ハミング', id: 3, type: 'sing' }] }], null],
+    ['声が 1 つもない', 'voicevox', [], null],
+    ['声の一覧が並びでない', 'voicevox', {}, null],
+  ];
+  for (const [label, engineName, speakers, expected] of cases) {
+    assert.deepEqual(engineVoice.defaultVoice(findEngine(engineName), speakers), expected, label);
+  }
+});
+
+test('このエンジンの声を選んでいるときは、保存したスタイル、同じ話者で同じ名前のスタイル、同じ話者の最初のスタイル、初期の声、最初のスタイルの順に探す', async (t) => {
+  const other = { name: 'ほかの人', speaker_uuid: 'other-uuid', styles: [{ name: 'ノーマル', id: 100, type: 'streaming_talk' }] };
+  const zundamon = {
+    name: 'ずんだもん',
+    speaker_uuid: 'zundamon-uuid',
+    styles: [
+      { name: 'あまあま', id: 1, type: 'streaming_talk' },
+      { name: 'ノーマル', id: 3, type: 'streaming_talk' },
+      { name: 'ささやき', id: 22, type: 'streaming_talk' },
+    ],
+  };
+  const noUuid = { name: 'UUID のない人', speaker_uuid: null, styles: [{ name: 'ノーマル', id: 50, type: 'streaming_talk' }] };
+  const speakers = [other, zundamon];
+  const saved = { engine: 'voicevox', speakerUuid: 'zundamon-uuid', styleId: 22, speakerName: 'ずんだもん', styleName: 'ささやき', osVoice: null };
+  // [説明, 声の一覧, 選んだ声, VOICE_REPLY_VOICEVOX_STYLE, 使うスタイル ID]
+  const cases = [
+    ['保存したスタイル ID があれば、それ', speakers, saved, undefined, '22'],
+    ['ID がなければ、同じ話者で同じ名前のスタイル', speakers, { ...saved, styleId: 999 }, undefined, '22'],
+    ['同じ名前もなければ、同じ話者の最初のスタイル', speakers, { ...saved, styleId: 999, styleName: 'ないもの' }, undefined, '1'],
+    ['保存した名前がないときは、名前で探さず、同じ話者の最初のスタイル', speakers, { ...saved, styleId: 999, styleName: null }, undefined, '1'],
+    ['話者もいなければ、エンジンの初期の声', speakers, { ...saved, styleId: 999, speakerUuid: 'gone' }, undefined, '3'],
+    ['保存した UUID がないときは、UUID のない声と取り違えず、エンジンの初期の声', [noUuid, ...speakers], { ...saved, styleId: 999, speakerUuid: null }, undefined, '3'],
+    ['初期の声もなければ、最初のスタイル', [other], { ...saved, styleId: 999 }, undefined, '100'],
+    ['スタイル ID の環境変数は、選んだ声より先に効く', speakers, saved, '1', '1'],
+    ['環境変数のスタイルがなければ、選んだ声ではなく、エンジンの初期の声', speakers, saved, '999', '3'],
+    ['ほかのエンジンの声を選んでいるときは、その声を使わず、このエンジンの初期の声', speakers, { ...saved, engine: 'aivisspeech' }, undefined, '3'],
+    ['OS の声を選んでいるときは、このエンジンの初期の声', speakers, { engine: 'os', osVoice: 'Kyoko' }, undefined, '3'],
+  ];
+  for (const [label, list, savedVoice, style, expected] of cases) {
+    const env = await setup(t, { engineName: 'voicevox', speakers: list, saved: savedVoice, env: { VOICE_REPLY_VOICEVOX_STYLE: style } });
+    assert.equal(await usedStyle(env, label), expected, label);
   }
 });
 
@@ -415,7 +577,7 @@ test('VOICE_REPLY_PAUSE（文と文の間）は 0〜1.5 の数だけを使い、
   }
 });
 
-test('VOICE_REPLY_AIVIS_URL は http か https の URL だけを使い（末尾の / は除く）、それ以外は http://127.0.0.1:10101 にする', async (t) => {
+test('URL の環境変数は http か https の URL だけを使い（末尾の / は除く）、それ以外は http://127.0.0.1:（表のポート）にする。エンジンごとに、自分の URL の環境変数だけを読む', async (t) => {
   // 初期値の URL には、本物のエンジンが動いていることがあるので、fetch を記録するだけの偽物に差し替える
   const realFetch = globalThis.fetch;
   const asked = [];
@@ -441,6 +603,18 @@ test('VOICE_REPLY_AIVIS_URL は http か https の URL だけを使い（末尾�
     assert.equal(await aivisspeech.create({ VOICE_REPLY_AIVIS_URL: url }).isAvailable(), false, String(url));
     assert.deepEqual(asked, [expected], String(url));
   }
+  // VOICEVOX は VOICE_REPLY_VOICEVOX_URL を読み、初期値は表のポート（50021）。AivisSpeech の URL は読まない
+  // [環境変数, 問い合わせる URL]
+  const voicevoxCases = [
+    [{ VOICE_REPLY_VOICEVOX_URL: 'http://example.test:5000/' }, 'http://example.test:5000/version'],
+    [{ VOICE_REPLY_AIVIS_URL: 'http://example.test:1234' }, 'http://127.0.0.1:50021/version'],
+    [{}, 'http://127.0.0.1:50021/version'],
+  ];
+  for (const [env, expected] of voicevoxCases) {
+    asked.length = 0;
+    assert.equal(await engineVoice.create(findEngine('voicevox'), env).isAvailable(), false, JSON.stringify(env));
+    assert.deepEqual(asked, [expected], JSON.stringify(env));
+  }
 });
 
 test('1 秒に読む文字数は、測った点（0.8・1.0・1.2・1.5）の間を直線でつなぎ、0.8 より下は比例で下げ、1.5 より上は頭打ちにする', () => {
@@ -462,6 +636,23 @@ test('1 秒に読む文字数は、測った点（0.8・1.0・1.2・1.5）の間
   for (const [speed, expected, label] of cases) {
     const charsPerSecond = aivisspeech.create({ VOICE_REPLY_ENGINE_SPEED: speed }).charsPerSecond();
     assert.equal(Number(charsPerSecond.toFixed(3)), expected, `${speed}: ${label}`);
+  }
+});
+
+test('VOICEVOX の 1 秒に読む文字数も、表の測った点と VOICE_REPLY_ENGINE_SPEED から見積もる（範囲の外とないときは初期値の 1.4 で見積もる）', () => {
+  // [エンジン, VOICE_REPLY_ENGINE_SPEED, 1 秒に読む文字数（小数第 3 位まで）, 説明]
+  const cases = [
+    ['voicevox', undefined, 8.27, 'ないときは初期値の 1.4（測った点）'],
+    ['voicevox', '2.5', 8.27, '範囲の外は初期値の 1.4'],
+    ['voicevox', '0.8', 4.73, '測った点'],
+    ['voicevox', '0.9', 5.32, '0.8 と 1.0 の間（4.73 と 5.91 のまん中）'],
+    ['voicevox', '0.5', 2.956, '0.8 より下は比例で下げる（4.73 × 0.5 ÷ 0.8）'],
+    ['voicevox', '2.0', 8.89, '1.5 より上は頭打ち'],
+    ['aivisspeech', undefined, 8.027, 'AivisSpeech も、ないときは初期値の 1.4'],
+  ];
+  for (const [engineName, speed, expected, label] of cases) {
+    const charsPerSecond = engineVoice.create(findEngine(engineName), { VOICE_REPLY_ENGINE_SPEED: speed }).charsPerSecond();
+    assert.equal(Number(charsPerSecond.toFixed(3)), expected, `${engineName}: ${speed}: ${label}`);
   }
 });
 
