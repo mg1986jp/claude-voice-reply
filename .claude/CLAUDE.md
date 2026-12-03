@@ -2,12 +2,13 @@
 
 ## 仕組み
 
-フックを4つ使います（`hooks/hooks.json`）。
+フックを4種類・5つ使います（`hooks/hooks.json`）。
 
 | フック | スクリプト | 役割 |
 | :- | :- | :- |
 | SessionStart | `scripts/session-start.js` | 要約の指示（`prompts/speak.md`）を Claude に渡す。新しいセッション、再開、`/clear`、圧縮のたびに動く |
-| UserPromptExpansion | `scripts/toggle.js` | `/voice-reply:toggle` を受けて、オン・オフを切り替える |
+| UserPromptExpansion（matcher `^voice-reply:toggle$`） | `scripts/toggle.js` | `/voice-reply:toggle` を受けて、オン・オフを切り替える |
+| UserPromptExpansion（matcher `^voice-reply:setup$`） | `scripts/setup.js` | `/voice-reply:setup` を受けて、読み上げエンジンの一覧・説明・進み具合を出す。`install` では、入れる処理（`scripts/setup-worker.js`）をフックから切り離して起動する |
 | PostToolUse | `scripts/record-touched-file.js` | Read・Edit・Write・NotebookEdit で扱ったファイルのパスを書き留める（バックグラウンドで動く。matcher でこの4つに絞る） |
 | Stop | `scripts/speak.js` | 返事を読み上げる（バックグラウンドで動く）。読む前に、書き留めたファイルから作業の場所を決める |
 
@@ -18,7 +19,18 @@
 | `scripts/lib/work-place.js`、`place-reading.js`、`touched-files.js` | 作業の場所を読む処理。`work-place.js` は触ったファイルから場所を決め、`place-reading.js` は場所を読む文字に直す（どちらも OS に依存せず、パスの扱いとファイルを調べる処理を引数で受け取るので、テストでは偽のパスで確かめる）。`touched-files.js` は書き留めの書き足しと取り出し、最後に分かった場所の保存をする |
 | `scripts/lib/terminal-copy-watcher.js` | 読み上げの間だけ、ターミナルでのコピーを見張る処理（Mac は `osascript`、Windows は Windows PowerShell の子プロセスで見張る）。ターミナルとして扱うアプリの一覧（`TERMINAL_APPS`）もここに置きます。アプリを足すときは、この一覧だけを直します |
 | `scripts/voices/` | 声ごとの読み上げ処理（`mac-say.js`、`windows-sapi.js`、`aivisspeech.js`）と、倍率から OS の声の速さ（`say -r` の値、Rate）を引く表、速さの設定から1秒に読む文字数を見積もる処理。どの声で読むかは `index.js` で決めます。声を足すときは、ここにファイルを足して `index.js` で選べるようにします。1秒に読む文字数（`charsPerSecond()`）を持たない声では、時間の上限を設けません |
-| `skills/toggle/` | `/voice-reply:toggle` コマンド |
+| `scripts/engines/` | 読み上げエンジンを入れる処理（`/voice-reply:setup`）。`catalog.js` はエンジンごとの違いの表（版、配布物と sha256、ポート、uuid、要るもの、外に送るもの、ライセンスなど）、`platforms.js` は OS ごとの違い（tar、パスの長さの上限、手で起動するコマンドの形）。エンジンを足すときや版を上げるときは `catalog.js` だけを直し、共通の処理に、エンジンの名前で分ける書き方を入れない。文はすべて `setup-text.js` に置く |
+| `skills/toggle/`、`skills/setup/` | `/voice-reply:toggle` と `/voice-reply:setup` コマンド。どちらも、フックの結果を Claude がそのまま見せるだけで、Claude はシェルを使わない |
+
+### 読み上げエンジンの入れ方（`/voice-reply:setup`）
+
+- **入れる処理**：フック（`setup.js`）は、入っているか、ポートで何が動いているか、前提が足りるかを確かめてから、`setup-worker.js` をフックから切り離して起動し、すぐに答える。落とす、照らす、展開する、起動して確かめる、止める、は `setup-worker.js` が行う（`engines/installer.js`）。Claude Code を閉じても、入れる処理は続く
+- **状態**：進み具合と結果は、データフォルダの `engines/（名前）/state.json` に書く。書くのは `setup-worker.js` だけで、別の名前で書いてから置き換える。同じエンジンを2つの処理で同時に入れないよう、入れている間は `install.lock`（処理の pid）を置く
+- **エンジンは止める**：入れる処理は、エンジンを起動して `/version`・`/engine_manifest`・`/speakers` を確かめたら止める。動かすのは、選んだ声のエンジンだけにするため（使っていないエンジンが動きっぱなしで、メモリを使い続けないように）。選んだ声のエンジンを動かす処理は、まだない（ロードマップの4回目の PR と #29）
+- **エンジンの見分け方**：ポートの `/engine_manifest` の uuid を、表の uuid と比べる（同じなら、アプリなどが動かしているものでも、そのエンジンとして使う）
+- **エンジンの出力**：起動したエンジンの標準出力は捨て、標準エラー出力だけを `engine.log` に書く。どちらのエンジンも、アクセスログ（読んだ文章が URL の中に入る）を標準出力に出すため
+- **配布物の sha256**：GitHub の API（リリースのアセットの `digest`）から取って表に書き、落とした配布物で計算した値とも照らしてから書く
+- **落とし方**：Node の `fetch` で落とすので、Mac で隔離の印（`com.apple.quarantine`）は付かず、Gatekeeper の確認は出ない（どちらのエンジンも Apple の公証を受けていない）。展開は OS に入っている tar（bsdtar）で行い、7z を読むツールは足さない
 
 ### AivisSpeech の音の鳴らし方
 
@@ -44,6 +56,9 @@ claude plugin validate ./voice-reply
 ```
 
 1行目は、インストールせずにプラグインを読み込んで起動します。2行目は、プラグインとマーケットプレイスの設定を検証します。
+
+- **データフォルダ**：`--plugin-dir` で読み込んだときは `~/.claude/plugins/data/voice-reply-inline`、マーケットプレイスから入れたときは `~/.claude/plugins/data/voice-reply-mg1986jp` を使う。`/voice-reply:setup` で試しに入れたエンジンは、`--plugin-dir` のほうの `engines/` に入る
+- **`/voice-reply:setup` を試すとき**：`install` は本物の配布物を落とす（AivisSpeech Engine は約 0.22 GB、VOICEVOX ENGINE は約 1.8 GB）。入れ直すときは、データフォルダの `engines/（名前）/（版）` を消す
 
 ## テストの流し方
 
