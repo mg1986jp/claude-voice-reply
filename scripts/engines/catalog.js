@@ -202,8 +202,24 @@ const ENGINES = [
       '読み上げの入った録画などを公開するときは、使う人がクレジットを書く',
     ],
     afterInstall: [
-      'VOICEVOX の声での読み上げは、まだできない（このプラグインのこのあとの版で使えるようにする）',
+      'VOICE_REPLY_ENGINE を voicevox にすると、エンジンが動いている間は VOICEVOX の声（初期はずんだもん／ノーマル）で読む',
     ],
+    voice: {
+      envPrefix: 'VOICEVOX',
+      defaultStyleId: 3,
+      defaultVoice: 'ずんだもん／ノーマル',
+      // 0.26.2 では、すべてのスタイルが streaming_talk（そのままでも /audio_query → /synthesis で WAV を作れる）
+      styleTypes: ['talk', 'streaming_talk'],
+      // 初期の声どうしで比べると、まおの 1.4 と同じくらいの速さ（1 秒に約 8 文字）で読む
+      defaultSpeed: 1.4,
+      // ずんだもん／ノーマルで、本物の返事の要約（文に分けたあとの 495 文字）を測った値（2026-12-03、文と文の間は 0.1 秒）
+      measuredSpeeds: [
+        [0.8, 4.73],
+        [1.0, 5.91],
+        [1.2, 7.1],
+        [1.5, 8.89],
+      ],
+    },
   },
 ];
 

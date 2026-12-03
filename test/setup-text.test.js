@@ -63,7 +63,7 @@ test('一覧は、この PC のことと、エンジンごとの状態、要る�
       'VOICEVOX ENGINE（0.26.2 を入れた・動いていない）',
       '  macOS 15 以降、ディスクの空き 5 GB 以上、メモリ 約 1 GB 弱。外には何も送らない',
       MANUAL_START_NOTE,
-      '  VOICEVOX の声での読み上げは、まだできない（このプラグインのこのあとの版で使えるようにする）',
+      '  VOICE_REPLY_ENGINE を voicevox にすると、エンジンが動いている間は VOICEVOX の声（初期はずんだもん／ノーマル）で読む',
       '  詳しく見る：/voice-reply:setup voicevox',
       '  起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる）：',
       `    '${voicevox.paths.executable}' --port 50021`,
@@ -271,7 +271,7 @@ test('進み具合は、エンジンごとの様子を、空の行で分けて�
         '  置き場所：/data/engines/voicevox/0.26.2（2.27 GB）。ほかに、エンジンのデータを ~/Library/Application Support/voicevox-engine に置く',
         '  ポート 50021 ですでに動いていたものを確かめた（止めていない）。声は 44 人。いまは動いている',
         '  外に送るもの：外には何も送らない',
-        '  VOICEVOX の声での読み上げは、まだできない（このプラグインのこのあとの版で使えるようにする）',
+        '  VOICE_REPLY_ENGINE を voicevox にすると、エンジンが動いている間は VOICEVOX の声（初期はずんだもん／ノーマル）で読む',
       ],
     ],
     [
