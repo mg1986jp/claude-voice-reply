@@ -310,7 +310,14 @@ class LaunchedEngine {
     return this.#ended;
   }
 
-  /** 止めて、終わるのを待つ。STOP_TIMEOUT_MS のうちに終わらなければ、強制的に終わらせる。reject しない */
+  /**
+   * 止めて、終わるのを待つ。STOP_TIMEOUT_MS のうちに終わらなければ、強制的に終わらせる。reject しない。
+   * Mac では kill() が SIGTERM を送り、エンジンが自分で終わる。Windows には POSIX のシグナルがないので、
+   * kill() はシグナルの名前によらず、そのまま強制終了になる（Node の決まり）。
+   * AivisSpeech Engine は、起動の途中の約 3 秒だけ子のプロセスを動かし、その子は自分で終わるので、止める時点ではいない。
+   * そのため、Windows で親のプロセスだけを強制終了しても、プロセスは残らない（2026-12-03 に Windows 11 で確かめた）。
+   * エンジンの版を上げたら、止めたあとにプロセスが残らないかを確かめ直す
+   */
   async stop() {
     if (this.#ended !== null) return;
     this.#child.kill();
