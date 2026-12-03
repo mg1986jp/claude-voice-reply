@@ -49,13 +49,18 @@ function readState(paths) {
 
 /**
  * setup の状態を書く。書きかけのファイルを読まれないよう、別の名前で書いてから置き換える。
- * 書けなければ例外を投げる
+ * 書けなければ、書きかけのファイルを消してから例外を投げる（書けないたびに、書きかけのファイルが残らないように）
  */
 function writeState(paths, state) {
   fs.mkdirSync(paths.base, { recursive: true });
   const temp = `${paths.state}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`);
-  fs.renameSync(temp, paths.state);
+  try {
+    fs.writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`);
+    fs.renameSync(temp, paths.state);
+  } catch (err) {
+    fs.rmSync(temp, { force: true });
+    throw err;
+  }
 }
 
 /** そのプロセスが動いているか */

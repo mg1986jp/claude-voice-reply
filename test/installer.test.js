@@ -471,7 +471,7 @@ test('install は、state.json を書けなくても reject しない。進み�
   await never.run();
   restoreNever();
   assert.equal(fs.existsSync(never.paths.state), false);
-  assert.deepEqual([fs.existsSync(never.paths.archive), fs.existsSync(never.paths.partial)], [false, false], '途中のファイルは消す');
+  assert.deepEqual(leftovers(never), [], '途中のファイルと、state.json の書きかけのファイルを残さない');
 
   const progress = await setUp(t);
   // 1 回目は落とし始め、2 回目は最初の進み具合

@@ -82,6 +82,29 @@ test('writeState は、フォルダを作って state.json に書き、書きか
   assert.throws(() => files.writeState(paths, {}), { code: /^(EEXIST|ENOTDIR)$/ });
 });
 
+test('writeState は、書けなかったときは、書きかけのファイルを消してから例外を投げ、前の状態を残す', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  files.writeState(paths, { status: 'installing', step: 'download' });
+  const temp = `${paths.state}.${process.pid}.tmp`;
+  /** 書きかけのファイルを作ってから、空きがなくなったことにする */
+  const writeHalf = (real, [file, data]) => {
+    real(file, data.slice(0, 5));
+    throw h.fsError('ENOSPC');
+  };
+  // [説明, 失敗させる fs の関数, 動き, 投げる例外の code]
+  const cases = [
+    ['名前を変えられない（書き終えた書きかけのファイルがある）', 'renameSync', h.throws('EACCES'), 'EACCES'],
+    ['書いている途中で空きがなくなった', 'writeFileSync', writeHalf, 'ENOSPC'],
+  ];
+  for (const [label, method, behavior, code] of cases) {
+    const restore = h.hookFs(method, { [temp]: { other: behavior } });
+    assert.throws(() => files.writeState(paths, { status: 'done' }), { code }, label);
+    restore();
+    assert.deepEqual(fs.readdirSync(paths.base), ['state.json'], `${label}: 書きかけのファイルを残さない`);
+    assert.deepEqual(files.readState(paths), { status: 'installing', step: 'download' }, `${label}: 前の状態を残す`);
+  }
+});
+
 test('isInstalling は、入れている途中の印があり、その pid のプロセスが動いているときだけ true を返す', (t) => {
   const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
   assert.equal(files.isInstalling(paths), false, '印がない');
