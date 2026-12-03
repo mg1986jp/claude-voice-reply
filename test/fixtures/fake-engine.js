@@ -1,13 +1,14 @@
 /**
  * テストの中で動く偽の AivisSpeech Engine（node:http）
  *
- *   const engine = await startFakeEngine(t, { speakers, plan })
+ *   const engine = await startFakeEngine(t, { speakers, plan, uuid })
  *     engine.url          つなぐ URL（http://127.0.0.1:<空いているポート>）。テストが終わると閉じる
  *     engine.requests     届いた要求（届いた順）: { path, n（その path への何回目か）, speaker, text, query（本文の JSON） }
  *     engine.aborted      応えずにいる間に、つないだ側が取りやめた要求（requests と同じもの）
  *     engine.count(path)  その path に届いた要求の数
  *
  *   speakers  GET /speakers が返す一覧（初期値は まお／ノーマル だけ）
+ *   uuid      GET /engine_manifest が返す uuid（初期値は AivisSpeech Engine の uuid）
  *   plan      path ごとに「何回目の要求に、どう応えるか」の表。表にない回は、ふつうに応える
  *               { '/synthesis': { 2: fail(500) } }   2 回目だけ失敗を返す
  *               { '/version': { other: hold } }       いつも応えずに止めておく
@@ -15,6 +16,7 @@
  * ふつうの応え:
  *   GET  /version      "1.2.0"
  *   GET  /speakers     speakers
+ *   GET  /engine_manifest  { uuid, name: 'Fake Engine' }
  *   POST /audio_query  { accent_phrases: [], speedScale: 1, text }（本物にはない text を入れて、synthesis に読む文章を伝える）
  *   POST /synthesis    「WAV:<audio_query の text>」というバイト列（本物の WAV ではない。偽の再生で、どの文かを見分けるため）
  *
@@ -27,6 +29,8 @@ const { once } = require('node:events');
 const { lookup } = require('../helpers');
 
 const DEFAULT_SPEAKERS = [{ name: 'まお', speaker_uuid: 'fake-mao', styles: [{ name: 'ノーマル', id: 888753760, type: 'talk' }] }];
+/** AivisSpeech Engine の /engine_manifest の uuid（scripts/engines/catalog.js と同じ値） */
+const AIVISSPEECH_UUID = '1b4a5014-d9fd-11ee-b97d-83c170a68ed3';
 
 function sendJson(res, value) {
   res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -37,6 +41,7 @@ function sendJson(res, value) {
 const ANSWERS = {
   '/version': ({ res }) => sendJson(res, '1.2.0'),
   '/speakers': ({ res, speakers }) => sendJson(res, speakers),
+  '/engine_manifest': ({ res, uuid }) => sendJson(res, { uuid, name: 'Fake Engine' }),
   '/audio_query': ({ res, record }) => sendJson(res, { accent_phrases: [], speedScale: 1, text: record.text }),
   '/synthesis': ({ res, record }) => {
     res.writeHead(200, { 'Content-Type': 'audio/wav' });
@@ -65,7 +70,7 @@ async function readBody(req) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function startFakeEngine(t, { speakers = DEFAULT_SPEAKERS, plan = {} } = {}) {
+async function startFakeEngine(t, { speakers = DEFAULT_SPEAKERS, plan = {}, uuid = AIVISSPEECH_UUID } = {}) {
   const counts = {};
   const engine = {
     url: '',
@@ -87,7 +92,7 @@ async function startFakeEngine(t, { speakers = DEFAULT_SPEAKERS, plan = {} } = {
     engine.requests.push(record);
     const calls = lookup(plan, url.pathname, {});
     const answer = lookup(calls, record.n, lookup(calls, 'other', lookup(ANSWERS, url.pathname, notFound)));
-    answer({ res, record, engine, speakers });
+    answer({ res, record, engine, speakers, uuid });
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -110,4 +115,4 @@ async function closedUrl() {
   return `http://127.0.0.1:${port}`;
 }
 
-module.exports = { startFakeEngine, closedUrl, fail, hold, DEFAULT_SPEAKERS };
+module.exports = { startFakeEngine, closedUrl, fail, hold, DEFAULT_SPEAKERS, AIVISSPEECH_UUID };
