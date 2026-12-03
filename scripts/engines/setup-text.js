@@ -1,0 +1,322 @@
+/**
+ * /voice-reply:setup が出す文（一覧、説明、入れ始め、進み具合）
+ *
+ * どの文にも、次に打つコマンドを、そのまま写して打てる形で出す（issue #38 の「コマンドの形」）:
+ *   入っていないエンジン        「詳しく見る：/voice-reply:setup （エンジン名）」と「入れる：/voice-reply:setup （エンジン名） install」
+ *   入れている途中のエンジン    「進み具合：/voice-reply:setup status」
+ *   入っていて動いているエンジン  伝えること（表の afterInstall。声を選ぶコマンドは #29 ができてから足す）
+ *   入っていて止まっているエンジン ターミナル（Windows は PowerShell）で打つ、エンジンを起動するコマンド。
+ *                                  setup は入れて確かめたらエンジンを止め、今の版では、setup で入れたエンジンは自動では動かないため
+ *                                  （選んだ声のエンジンを自動で動かす処理は、ロードマップの 4 回目の PR と #29 で作る）
+ *
+ * エンジンの様子（EngineView）は setup.js が集める:
+ *   engine      表のエンジン
+ *   paths       engine-files.js の enginePaths()
+ *   asset       この PC 向けの配布物（installer.js の assetFor()）。ないときは null
+ *   installing  入れている途中か
+ *   installed   表の版が入っているか
+ *   state       setup の状態（state.json）。ないときは null
+ *   port        エンジンのポートで動いているもの（probe.js の PortState）
+ *
+ * エンジンごとの違いは表から引き、エンジンの名前で分ける書き方をしない。
+ */
+'use strict';
+
+const { PortState } = require('./probe');
+const { formatGb } = require('./installer');
+const { platformOf } = require('./platforms');
+
+const COMMAND = '/voice-reply:setup';
+const STATUS_COMMAND = `${COMMAND} status`;
+
+function describeCommand(engine) {
+  return `${COMMAND} ${engine.name}`;
+}
+
+function installCommand(engine) {
+  return `${COMMAND} ${engine.name} install`;
+}
+
+/** setup で入れたエンジンが、自動では動かないことの知らせ */
+const MANUAL_START_NOTE = 'setup で入れたエンジンは、今の版では自動では動かない（このあとの版で、選んだ声のエンジンを自動で動かすようにする）';
+
+/** 入れている途中の段の名前 */
+const STEP_NAMES = { download: '落とす', extract: '展開する', start: '起動する' };
+
+/**
+ * 「名前：コマンド」の行を、コマンドの頭がそろうように並べる（名前は全角の文字だけなので、1 文字を 2 桁と数えて空白で埋める）
+ * @param {[string, string][]} pairs  [名前, コマンド] の並び
+ * @param {string} indent             行の頭の空白
+ */
+function commandLines(pairs, indent = '  ') {
+  const width = Math.max(...pairs.map(([label]) => [...label].length));
+  return pairs.map(([label, command]) => `${indent}${label}：${' '.repeat((width - [...label].length) * 2)}${command}`);
+}
+
+/** 要るもの（OS の版、ディスクの空き、メモリ） */
+function requirementText(engine, platform) {
+  return `${engine.minOs[platform].name} 以降、ディスクの空き ${formatGb(engine.freeSpace)} 以上、メモリ ${engine.memory}`;
+}
+
+/** 落としている途中の量（例：0.52 GB / 1.9 GB（27%）） */
+function downloadProgress(state) {
+  const downloaded = Number(state?.downloaded) || 0;
+  const total = Number(state?.total) || 0;
+  if (total === 0) return '';
+  return ` ${formatGb(downloaded)} / ${formatGb(total)}（${Math.floor((downloaded / total) * 100)}%）`;
+}
+
+/** 入れている途中の様子（例：落としている 0.52 GB / 1.9 GB（27%）） */
+function installingLabel(state) {
+  switch (state?.step) {
+    case 'extract':
+      return '展開している';
+    case 'start':
+      return '起動して、応答を待っている（初めての起動は数分かかることがある）';
+    default:
+      return `落としている${downloadProgress(state)}`;
+  }
+}
+
+/** エンジンのポートの様子のことば */
+function portNote(view) {
+  return {
+    [PortState.RUNNING]: '動いている',
+    [PortState.NONE]: '動いていない',
+    [PortState.OTHER]: `ポート ${view.engine.port} をほかのものが使っている`,
+  }[view.port];
+}
+
+/** 一覧と説明の見出しの、状態のことば */
+function stateLabel(view, platformName, arch) {
+  if (view.asset === null) return `この PC（${platformName}、${arch}）向けの配布物がない`;
+  if (view.installing) return `入れている途中・${installingLabel(view.state)}`;
+  if (view.installed) return `${view.engine.version} を入れた・${portNote(view)}`;
+  if (view.port === PortState.RUNNING) return 'このプラグインでは入れていない・動いている（アプリなど）';
+  if (view.port === PortState.OTHER) return `入っていない・${portNote(view)}`;
+  return '入っていない';
+}
+
+/** setup で入れたエンジンを、手で起動するコマンドの行（コマンドは、写しやすいように 1 行に分けて出す） */
+function startCommandLines(view, machine) {
+  const platform = platformOf(machine.platform);
+  return [
+    `  起動する（${platform.startWhere}。閉じるか Ctrl+C で止まる）：`,
+    `    ${platform.startCommand(view.paths.executable, view.engine.args)}`,
+  ];
+}
+
+/** 行の頭に 2 桁の空白を足す */
+function indented(lines) {
+  return lines.map((line) => `  ${line}`);
+}
+
+/**
+ * 次に打つコマンドと、伝えることの行
+ * @param {object} view     エンジンの様子
+ * @param {object} machine  listText() と同じ
+ * @param {{ withDescribe: boolean }} options  withDescribe は「詳しく見る」のコマンドも出すか
+ */
+function nextLines(view, machine, { withDescribe }) {
+  const { engine } = view;
+  const describe = withDescribe ? [['詳しく見る', describeCommand(engine)]] : [];
+  const busy = (action) => (view.port === PortState.OTHER ? [`  ポート ${engine.port} を使っているものを止めてから、${action}`] : []);
+  if (view.asset === null) return commandLines(describe);
+  if (view.installing) return commandLines([['進み具合', STATUS_COMMAND]]);
+  if (view.port === PortState.RUNNING) return [...indented(engine.afterInstall), ...commandLines(describe)];
+  if (view.installed) {
+    return [
+      `  ${MANUAL_START_NOTE}`,
+      ...indented(engine.afterInstall),
+      ...busy('起動する'),
+      ...commandLines(describe),
+      ...startCommandLines(view, machine),
+    ];
+  }
+  const failed = view.state?.status === 'failed' ? [`  前回は入れられなかった（理由は ${STATUS_COMMAND} で見られる）`] : [];
+  return [...busy('入れる'), ...failed, ...commandLines([...describe, ['入れる', installCommand(engine)]])];
+}
+
+/**
+ * 一覧（/voice-reply:setup）
+ * @param {object[]} views  エンジンの様子（表の順）
+ * @param {{ platform: string, platformName: string, arch: string, freeBytes: number|null, totalMemory: number }} machine  この PC のこと
+ */
+function listText(views, machine) {
+  const free = machine.freeBytes === null ? '分からない' : formatGb(machine.freeBytes);
+  const memory = `${Math.round(machine.totalMemory / 1024 ** 3)} GB`;
+  const lines = [`この PC：${machine.platformName}（${machine.arch}）、ディスクの空き ${free}、メモリ ${memory}`, ''];
+  for (const view of views) {
+    lines.push(`${view.engine.displayName}（${stateLabel(view, machine.platformName, machine.arch)}）`);
+    lines.push(`  ${requirementText(view.engine, machine.platform)}。${view.engine.sends.summary}`);
+    lines.push(...nextLines(view, machine, { withDescribe: true }));
+  }
+  return lines.join('\n');
+}
+
+/** 箇条書きの行 */
+function bullets(items, indent = '    ') {
+  return items.map((item) => `${indent}- ${item}`);
+}
+
+/**
+ * 説明（/voice-reply:setup （エンジン名））
+ * @param {object} view     エンジンの様子
+ * @param {object} machine  listText() と同じ
+ */
+function describeText(view, machine) {
+  const { engine, asset, paths } = view;
+  const lines = [`${engine.displayName} ${engine.version}（${stateLabel(view, machine.platformName, machine.arch)}）`];
+  if (asset !== null) {
+    const files = asset.files.map((file) => file.name).join('、');
+    lines.push(
+      `  落とすもの：GitHub の ${engine.repository} の ${engine.version} のリリースから、${files}（${engine.sizes.download}）。` +
+        '落としたら、このプラグインに書いてある sha256 と照らす',
+    );
+    lines.push(`  置く場所：${paths.install}（展開後 ${engine.sizes.extracted}）。展開が終わったら、落とした配布物は消す`);
+  }
+  if (engine.firstRun !== null) lines.push(`  初めての起動：さらに ${engine.sizes.firstRun} を落とす。${engine.firstRun}`);
+  lines.push(`  エンジンのデータ：${engine.dataDirs[machine.platform]}（エンジンが決める場所。このプラグインをアンインストールしても残る）`);
+  lines.push(`  声：${engine.voices}`);
+  lines.push(`  要るもの：${requirementText(engine, machine.platform)}`);
+  lines.push('  外に送るもの：', ...bullets(engine.sends.details));
+  lines.push('  ライセンス：', ...bullets(engine.license));
+  lines.push(
+    `  起動：ポート ${engine.port} で待ち受ける（引数 ${engine.args.join(' ')}）。入れたら起動して確かめ、確かめたら止める`,
+  );
+  lines.push('', ...nextLines(view, machine, { withDescribe: false }).map((line) => line.replace(/^ {2}/, '')));
+  return lines.join('\n');
+}
+
+/** 経った時間（例：1 分 12 秒） */
+function formatDuration(ms) {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return minutes === 0 ? `${seconds} 秒` : `${minutes} 分 ${seconds % 60} 秒`;
+}
+
+/** 日時（例：12月3日 9:41） */
+function formatTime(iso) {
+  const date = new Date(iso);
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
+/** 進み具合と結果の、1 つのエンジンの行 */
+function statusLines(view, machine) {
+  const { engine, state } = view;
+  if (view.installing) {
+    return [`${engine.displayName}：入れている途中・${installingLabel(state)}`, ...commandLines([['もう一度見る', STATUS_COMMAND]])];
+  }
+  if (state === null) {
+    return [
+      `${engine.displayName}：setup ではまだ入れていない（${stateLabel(view, machine.platformName, machine.arch)}）`,
+      ...nextLines(view, machine, { withDescribe: true }),
+    ];
+  }
+  const when = `${formatTime(state.finishedAt)} に終わった（かかった時間 ${formatDuration(Date.parse(state.finishedAt) - Date.parse(state.startedAt))}）`;
+  if (state.status === 'done') {
+    const how = state.launched ? '起動して確かめ、確かめたら止めた' : 'すでに動いていたものを確かめた（止めていない）';
+    return [
+      `${engine.displayName}：${state.version} を入れた`,
+      `  ${when}`,
+      `  置き場所：${state.installDir}（${formatGb(state.diskUsage)}）。ほかに、エンジンのデータを ${engine.dataDirs[machine.platform]} に置く`,
+      `  ポート ${state.port} で${how}。声は ${state.voices} 人。いまは${portNote(view)}`,
+      `  外に送るもの：${state.sends}`,
+      ...nextLines(view, machine, { withDescribe: false }),
+    ];
+  }
+  if (state.status === 'failed') {
+    return [
+      `${engine.displayName}：入れられなかった（${STEP_NAMES[state.step]}段で失敗した）`,
+      `  ${when}`,
+      `  理由：${state.error}`,
+      '  途中のファイルは消した。読み上げは今までどおり続く',
+      ...commandLines([['もう一度入れる', installCommand(engine)]]),
+    ];
+  }
+  // 入れている途中の状態のまま、入れる処理が動いていない（PC を再起動したなど）
+  return [
+    `${engine.displayName}：入れている途中で止まった（${STEP_NAMES[state.step]}段。PC の再起動などで、入れる処理が終わった）`,
+    ...commandLines([['もう一度入れる', installCommand(engine)]]),
+  ];
+}
+
+/** 進み具合と結果（/voice-reply:setup status） */
+function statusText(views, machine) {
+  return views.flatMap((view, i) => [...(i > 0 ? [''] : []), ...statusLines(view, machine)]).join('\n');
+}
+
+/** 入れ始めたときの文 */
+function installStartedText(engine) {
+  return [
+    `${engine.displayName} ${engine.version} を入れ始めた。フックから切り離したプロセスで、` +
+      `落とす（${engine.sizes.download}）、照らす、展開する、起動して確かめる、止める、の順に進める。`,
+    ...commandLines([['進み具合', STATUS_COMMAND]]),
+  ].join('\n');
+}
+
+/** 表の版がもう入っているときの文（何も落とさず、起動もしない） */
+function installedText(view, machine) {
+  const { engine } = view;
+  return [
+    `${engine.displayName} ${engine.version} は、もう入っている。何も落とさず、起動もしなかった。`,
+    ...nextLines(view, machine, { withDescribe: false }),
+  ].join('\n');
+}
+
+/** すでに入れている途中のときの文 */
+function alreadyInstallingText(engine) {
+  return [`${engine.displayName} は、いま入れている途中。`, ...commandLines([['進み具合', STATUS_COMMAND]])].join('\n');
+}
+
+/** エンジンがすでに動いていたときの文（何も入れない） */
+function foundRunningText(engine) {
+  return [
+    `${engine.displayName} は、もうポート ${engine.port} で動いている。それを使うので、何も入れなかった。`,
+    ...engine.afterInstall.map((line) => `  ${line}`),
+  ].join('\n');
+}
+
+/** ポートをほかのものが使っていたときの文（何も入れない） */
+function portBusyText(engine) {
+  return [
+    `ポート ${engine.port} で、${engine.displayName} ではないものが応答した。何も入れずに止めた。`,
+    `  ポート ${engine.port} を使っているものを止めてから、もう一度入れる`,
+    ...commandLines([['入れる', installCommand(engine)]]),
+  ].join('\n');
+}
+
+/** 前提が足りないときの文（何も入れない） */
+function problemsText(engine, problems) {
+  return [
+    `${engine.displayName} を入れられない。何も落としていない。`,
+    ...bullets(problems, '  '),
+    ...commandLines([['直したら、もう一度入れる', installCommand(engine)]]),
+  ].join('\n');
+}
+
+/** 使えない引数のときの文 */
+function usageText(args, engines) {
+  return [
+    `「${args}」は使えない。使える形は次のとおり。`,
+    ...commandLines([
+      ['一覧', COMMAND],
+      ...engines.map((engine) => ['詳しく見る', describeCommand(engine)]),
+      ...engines.map((engine) => ['入れる', installCommand(engine)]),
+      ['進み具合', STATUS_COMMAND],
+    ]),
+  ].join('\n');
+}
+
+module.exports = {
+  listText,
+  describeText,
+  statusText,
+  installStartedText,
+  installedText,
+  alreadyInstallingText,
+  foundRunningText,
+  portBusyText,
+  problemsText,
+  usageText,
+};
