@@ -411,7 +411,7 @@ async function getForCheck(engine, endpoint, what) {
 }
 
 /**
- * 動いているのが表のエンジンで、声が入っているかを確かめる（流れの 5）。声の数を返す。
+ * 動いているのが表のエンジンで、声が入っているかを確かめる（流れの 5）。声の一覧（/speakers の中身）を返す。
  * この実行で起動したエンジン（launched が true）は、/version の版が表の版かも確かめる。
  * 起動する前からポートで動いていたエンジン（アプリなど）は、版が違っても失敗にしない（入れたファイルは、sha256 で照らしてあるため）
  */
@@ -429,9 +429,8 @@ async function verifyEngine(engine, launched) {
     }
   }
   const speakers = await getForCheck(engine, '/speakers', '声の一覧');
-  const count = Array.isArray(speakers) ? speakers.length : 0;
-  if (count === 0) throw new SetupError('声が 1 つも入っていなかった（/speakers が空）。');
-  return count;
+  if (!Array.isArray(speakers) || speakers.length === 0) throw new SetupError('声が 1 つも入っていなかった（/speakers が空）。');
+  return speakers;
 }
 
 /** 途中のファイルを消す */
@@ -467,6 +466,7 @@ function removeFailedFiles(paths, created) {
  * @param {object} engine  表のエンジン
  * @param {object} paths   engine-files.js の enginePaths() が返すもの
  * @param {{ platform: string, arch: string }} machine  process.platform と process.arch
+ * @returns {Promise<object[]|null>}  入れられたら、確かめたときの声の一覧（/speakers の中身）。失敗したら null
  */
 async function install(engine, paths, { platform, arch }) {
   const writer = new StateWriter(paths, {
@@ -497,17 +497,18 @@ async function install(engine, paths, { platform, arch }) {
       launched = new LaunchedEngine(engine, paths);
       await waitUntilReady(engine, launched, paths, platform);
     }
-    const voices = await verifyEngine(engine, launched !== null);
+    const speakers = await verifyEngine(engine, launched !== null);
     await launched?.stop();
     writer.write({
       status: 'done',
       launched: launched !== null,
       installDir: paths.install,
       diskUsage: folderSize(paths.install),
-      voices,
+      voices: speakers.length,
       sends: engine.sends.summary,
       finishedAt: new Date().toISOString(),
     });
+    return speakers;
   } catch (err) {
     // エンジンのファイルを消す前に止める（Windows では、動いているプロセスのファイルを消せないため）
     await launched?.stop();
@@ -518,6 +519,7 @@ async function install(engine, paths, { platform, arch }) {
     } catch {
       // 状態を書けないときは、知らせる手段がない
     }
+    return null;
   }
 }
 

@@ -9,6 +9,9 @@
  * 同じエンジンを、ほかのプロセスが入れている途中なら、何もせずに終わる（入れている途中の印。engines/engine-files.js）。
  * フックが確かめたあとに、ほかのプロセスが入れ終えていたときも、何もせずに終わる。
  * 確かめるために起動したエンジンは、確かめたら止める（この処理が終わったあとは動かない）。
+ * 入れられたら、読み上げの声（データフォルダの voice.json）を決め、結果を state.json に書き足す（engines/initial-voice.js。
+ * まだ声を選んでいない人には、そのエンジンの初期の声を書く。ただし、ほかのエンジンを入れたときに DEFAULT_VOICE_ENGINE が
+ * 応答していれば、今までの声のままにする。すでに選んでいる人の声は変えない）。書けなくても、入れる処理は失敗にしない。
  */
 'use strict';
 
@@ -16,6 +19,7 @@ const { getDataDir } = require('./lib/paths');
 const { findEngine } = require('./engines/catalog');
 const { enginePaths, isInstalled, writeState, acquireLock, releaseLock } = require('./engines/engine-files');
 const { install } = require('./engines/installer');
+const { recordInitialVoice } = require('./engines/initial-voice');
 
 async function main() {
   const dataDir = getDataDir();
@@ -42,7 +46,10 @@ async function main() {
   }
   if (!locked) return;
   try {
-    if (!isInstalled(paths, engine)) await install(engine, paths, { platform: process.platform, arch: process.arch });
+    if (!isInstalled(paths, engine)) {
+      const speakers = await install(engine, paths, { platform: process.platform, arch: process.arch });
+      await recordInitialVoice(dataDir, engine, paths, speakers, process.env);
+    }
   } finally {
     releaseLock(paths);
   }

@@ -18,9 +18,14 @@ function getWorkDir(dataDir) {
   return path.join(dataDir, 'tmp');
 }
 
-/** 声が作った音声の一時ファイル（AivisSpeech の WAV）を置くフォルダ */
+/** 声が作った音声の一時ファイル（エンジンの声の WAV）を置くフォルダ */
 function getAudioDir(dataDir) {
   return path.join(dataDir, 'audio');
 }
 
-module.exports = { getDataDir, getWorkDir, getAudioDir };
+/** 選んだ声（lib/voice-settings.js） */
+function getVoiceFile(dataDir) {
+  return path.join(dataDir, 'voice.json');
+}
+
+module.exports = { getDataDir, getWorkDir, getAudioDir, getVoiceFile };

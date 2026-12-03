@@ -3,7 +3,7 @@
  *
  *   splitSentences(text, maxChars)  文の終わり（句点・感嘆符・疑問符）と改行で文に分け、maxChars より長い文は読点などでさらに分ける
  *
- * 文ごとに音声を作る声（AivisSpeech）が使う。1 回に作る文章が短いほど、最初の音声が早くでき、エンジンのメモリも増えにくい
+ * 文ごとに音声を作る声（エンジンの声。voices/engine-voice.js）が使う。1 回に作る文章が短いほど、最初の音声が早くでき、エンジンのメモリも増えにくい
  * （AivisSpeech Engine の README は、1 回に送る文章を 500 文字以内にすすめている）。
  */
 'use strict';

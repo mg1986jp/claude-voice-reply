@@ -194,7 +194,7 @@ class PowerShellPlayer extends PersistentPlayer {
 /**
  * Mac の osascript が、起動してから ready と書くまでを待つ上限。
  * ready は、音を鳴らす仕組みを温め終えてから書く（Intel の Mac、Core i9-9980HK で測ると 0.5〜0.6 秒）。
- * 上限を過ぎたら osascript を止めて、鳴らせなかったことにする（鳴らし始めていなければ、AivisSpeech は OS の声で読み直す）
+ * 上限を過ぎたら osascript を止めて、鳴らせなかったことにする（鳴らし始めていなければ、エンジンの声は OS の声で読み直す）
  */
 const READY_TIMEOUT_MS = 5000;
 

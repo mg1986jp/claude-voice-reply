@@ -107,6 +107,22 @@ test('speak() は onSegment(文章, この声) を 1 回呼んでから PowerShe
   }
 });
 
+test('選んだ OS の声の名前（voice.json の osVoice）は、VOICE_REPLY_WIN_VOICE がないときに使う。どちらもなければ Haruka', async () => {
+  finishOnInput();
+  // [環境変数, 選んだ OS の声の名前, PowerShell に渡す声, 説明]
+  const cases = [
+    [{}, 'Microsoft Ayumi Desktop', 'Microsoft Ayumi Desktop', '選んだ声の名前を使う'],
+    [{ VOICE_REPLY_WIN_VOICE: 'Microsoft Ichiro Desktop' }, 'Microsoft Ayumi Desktop', 'Microsoft Ichiro Desktop', '環境変数のほうが先に効く'],
+    [{}, null, 'Microsoft Haruka Desktop', '選んでいない'],
+    [{}, '', 'Microsoft Haruka Desktop', '選んだ声の名前が空'],
+  ];
+  for (const [env, savedName, sapiVoice, label] of cases) {
+    fake.spawned.length = 0;
+    await windowsSapi.create(env, savedName).speak('読みます。');
+    assert.equal(fake.spawned[0].options.env.VOICE_REPLY_SAPI_VOICE, sapiVoice, label);
+  }
+});
+
 test('読み上げのスクリプトは、環境変数 VOICE_REPLY_SAPI_VOICE と VOICE_REPLY_SAPI_RATE で声と速さを受け取る', async () => {
   fake.spawned.length = 0;
   fake.onSpawn = (child) => child.once('input-end', () => setImmediate(() => child.finish(0)));

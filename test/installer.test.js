@@ -18,7 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
 const fake = require('./fixtures/fake-spawn').install();
-const { startFakeEngine, closedUrl, fail, AIVISSPEECH_UUID } = require('./fixtures/fake-engine');
+const { startFakeEngine, closedUrl, fail, AIVISSPEECH_UUID, DEFAULT_SPEAKERS } = require('./fixtures/fake-engine');
 const github = require('./fixtures/fake-github');
 const { routedFetch } = require('./fixtures/route-fetch');
 const { ENGINES, GITHUB_URL } = require('../scripts/engines/catalog');
@@ -216,7 +216,7 @@ test('install は、分かれた配布物を順に落としてつなぎ、照ら
   fs.mkdirSync(paths.install, { recursive: true });
   fs.writeFileSync(path.join(paths.install, 'old.txt'), 'old');
 
-  await ctx.run();
+  assert.deepEqual(await ctx.run(), DEFAULT_SPEAKERS, '確かめたときの声の一覧（/speakers の中身）を返す（setup-worker.js が初期の声を選ぶのに使う）');
 
   const total = PARTS[0][1].length + PARTS[1][1].length;
   assert.deepEqual(stateWithoutTimes(paths), {
@@ -273,7 +273,7 @@ test('install は、Windows では System32 の tar で展開し、run.exe を�
 
 test('install は、起動する前にエンジンがほかで動き始めていたら、起動せずにそのエンジンを確かめ、止めない。版が違っても失敗にしない', async (t) => {
   const ctx = await setUp(t, { running: { version: '1.2.0' } });
-  await ctx.run();
+  assert.deepEqual(await ctx.run(), DEFAULT_SPEAKERS, '動いていたエンジンの声の一覧を返す');
   const state = readState(ctx.paths);
   assert.deepEqual([state.status, state.launched, state.voices], ['done', false, 1]);
   assert.equal(ctx.running.count('/version'), 0, '版は確かめない（入れたファイルは、sha256 で照らしてある）');
@@ -307,7 +307,7 @@ test('install は、起動したエンジンの確かめで失敗したら、エ
   ];
   for (const [label, server, error] of cases) {
     const ctx = await setUp(t, { server });
-    await ctx.run();
+    assert.equal(await ctx.run(), null, `${label}: 入れられなかったときは null を返す`);
     assert.deepEqual(stateWithoutTimes(ctx.paths), failedState(ctx, 'start', error), label);
     assert.deepEqual(ctx.engineChild().kills, ['SIGTERM'], `${label}: エンジンを止める`);
     assert.deepEqual(leftovers(ctx), ['engine.log', 'state.json'], `${label}: エンジンのフォルダを消す`);
@@ -422,7 +422,7 @@ test('install は、落とすところで失敗したら、その理由を書き
   ];
   for (const [label, options, error] of cases) {
     const ctx = await setUp(t, options);
-    await ctx.run();
+    assert.equal(await ctx.run(), null, `${label}: 落とすところで失敗したときも null を返す`);
     const state = stateWithoutTimes(ctx.paths);
     assert.deepEqual([state.status, state.step, state.error, state.cleanupError], ['failed', 'download', error, null], label);
     assert.deepEqual(leftovers(ctx), ['state.json'], label);

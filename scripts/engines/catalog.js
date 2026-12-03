@@ -31,6 +31,17 @@
  *   sends         外に送るもの。summary は一覧に出す 1 文、details は説明に出す文
  *   license       ライセンスとクレジットの決まり（説明に出す）
  *   afterInstall  エンジンが入っているとき、動いているときに伝えること（一覧と status に出す）
+ *   voice         エンジンの声で読み上げるときの違い（voices/engine-voice.js が引く）
+ *     envPrefix       環境変数の名前の一部。VOICE_REPLY_（envPrefix）_URL、_STYLE で、URL とスタイル ID を変えられる
+ *                     （速さ VOICE_REPLY_ENGINE_SPEED と、文と文の間 VOICE_REPLY_PAUSE は、どのエンジンにも効く 1 つの設定。初期値もどのエンジンも同じ）
+ *     defaultStyleId  初期の声のスタイル ID（まだ声を選んでいない人に使う。setup で入れたときに voice.json に書く）
+ *     defaultVoice    初期の声の名前（話者／スタイル。説明に出す）
+ *     measuredSpeeds  speedScale と、1 秒に読む文字数の対応（初期の声で、本物の返事の要約を文ごとに作り、WAV の長さから測った値）。
+ *                     読み上げの時間の上限の見積もりに使う。速さの間は直線でつなぐ（voices/engine-voice.js の estimateCharsPerSecond()）。
+ *                     文と文の間が 0.1 秒（どちらのエンジンも、audio_query の postPhonemeLength の初期値）のときに測る。
+ *                     間を長くすると 1 文あたり（間 − 0.1）÷ speedScale 秒長くなる（初期の 0.4 で、速さ 1.4 なら約 0.21 秒、
+ *                     一番遅い 0.5 なら 0.6 秒。間 1.5・速さ 0.5 でも 2.8 秒）。時間の上限は 1 文ごとに「見積もり × 2.5 ＋ 30 秒」で、
+ *                     見積もりより 30 秒以上長いので、この値のまま見積もる
  */
 'use strict';
 
@@ -113,8 +124,20 @@ const ENGINES = [
       '声のモデルごとにライセンスがある。初期の声（まお、コハク）は ACML 1.0（禁止事項に当たらなければ、個人・法人、営利・非営利を問わず使える）',
     ],
     afterInstall: [
-      'エンジンが動いている間は、読み上げが AivisSpeech の声になる（VOICE_REPLY_ENGINE が auto のとき）',
+      '選んだ声が AivisSpeech の声のとき（声を選んでいないときも）、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
     ],
+    voice: {
+      envPrefix: 'AIVIS',
+      defaultStyleId: 888753760,
+      defaultVoice: 'まお／ノーマル',
+      // まお／ノーマルで、本物の返事の要約 402 文字を測った値（文と文の間は 0.1 秒）
+      measuredSpeeds: [
+        [0.8, 5.0],
+        [1.0, 6.09],
+        [1.2, 7.08],
+        [1.5, 8.5],
+      ],
+    },
   },
   {
     name: 'voicevox',
@@ -180,14 +203,36 @@ const ENGINES = [
       '読み上げの入った録画などを公開するときは、使う人がクレジットを書く',
     ],
     afterInstall: [
-      'VOICEVOX の声での読み上げは、まだできない（このプラグインのこのあとの版で使えるようにする）',
+      '選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
     ],
+    voice: {
+      envPrefix: 'VOICEVOX',
+      defaultStyleId: 3,
+      defaultVoice: 'ずんだもん／ノーマル',
+      // ずんだもん／ノーマルで、本物の返事の要約（文に分けたあとの 495 文字、14 文）を測った値（2026-12-03、文と文の間は 0.1 秒）。
+      // 速さに対してほぼ直線で伸びる（0.8 の値は、1.0 の値に速さを掛けた値と同じ）ので、測ったすべての速さを入れる
+      measuredSpeeds: [
+        [0.8, 4.73],
+        [1.0, 5.91],
+        [1.1, 6.5],
+        [1.2, 7.1],
+        [1.3, 7.69],
+        [1.4, 8.27],
+        [1.5, 8.89],
+      ],
+    },
   },
 ];
+
+/**
+ * 声を選んでいないとき（voice.json がないとき）に、VOICE_REPLY_ENGINE が auto で使うエンジン。
+ * 0.2.0 から、AivisSpeech Engine が応答すれば AivisSpeech の声で読んでいるので、それに合わせる
+ */
+const DEFAULT_VOICE_ENGINE = 'aivisspeech';
 
 /** 名前からエンジンを引く。ないときは null */
 function findEngine(name) {
   return ENGINES.find((engine) => engine.name === name) ?? null;
 }
 
-module.exports = { ENGINES, GITHUB_URL, findEngine };
+module.exports = { ENGINES, GITHUB_URL, DEFAULT_VOICE_ENGINE, findEngine };

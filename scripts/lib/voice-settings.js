@@ -1,0 +1,98 @@
+/**
+ * 選んだ声（データフォルダの voice.json）
+ *
+ * 中身（#38 の「設定の持ち方」）:
+ *   engine       エンジンの名前（エンジンの表 engines/catalog.js の name）。OS の声を選んだときは os
+ *   speakerUuid  話者の UUID（エンジンの声のとき）
+ *   styleId      スタイル ID（エンジンの声のとき。エンジンごとの番号なので、engine と一緒に使う）
+ *   speakerName  表示用の、話者の名前
+ *   styleName    表示用の、スタイルの名前。保存したスタイルがエンジンにないとき、同じ話者の同じ名前のスタイルを探すのにも使う
+ *   osVoice      OS の声の名前（ないこともある）。OS の声を選んだときと、エンジンが応答しなくて OS の声で読むときに使う
+ *
+ * 環境変数（VOICE_REPLY_ENGINE、VOICE_REPLY_（接頭辞）_STYLE、VOICE_REPLY_MAC_VOICE、VOICE_REPLY_WIN_VOICE）は、
+ * このファイルより先に効く（voices/index.js、voices/engine-voice.js、voices/mac-say.js、voices/windows-sapi.js）。
+ *
+ * 書く人と書き方（同時に書いても、書きかけのファイルを読まれず、選んだ声が消えないように）:
+ *   setup の worker（setup-worker.js）  writeVoiceIfAbsent()。別の名前に書いてから、ハードリンクで voice.json を作る。
+ *                                       リンクは原子的で、すでにある voice.json を上書きしない（まだ声を選んでいない人にだけ、初期の声を書く）
+ *   声を選ぶ画面（#29。まだない）       別の名前に書いてから、rename で voice.json に置き換える（いつも上書きする）
+ *   どちらが先でも、選んだ声が残る（画面が先なら worker のリンクは失敗し、worker が先なら画面が置き換える）。
+ *   画面が 2 つ同時に書いたときは、あとに置き換えたほうが残る（どちらも書き終えたファイルなので、壊れない）
+ */
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { getVoiceFile } = require('./paths');
+
+/** 文字列ならそのまま、そうでなければ null */
+function textOrNull(value) {
+  return typeof value === 'string' ? value : null;
+}
+
+/**
+ * 選んだ声を読む。ファイルがない、読めない、形が合わないときは null（声を選んでいないとして扱う）。
+ * エンジンの名前が表にあるかは、読む側（voices/index.js）が確かめる
+ * @param {string|null} dataDir  データフォルダ（Claude Code から渡されていなければ null）
+ * @returns {{ engine: string, speakerUuid?: string|null, styleId?: number, speakerName?: string|null, styleName?: string|null, osVoice: string|null }|null}
+ */
+function readVoice(dataDir) {
+  if (!dataDir) return null;
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(getVoiceFile(dataDir), 'utf8'));
+  } catch {
+    return null;
+  }
+  if (typeof data?.engine !== 'string') return null;
+  const osVoice = textOrNull(data.osVoice);
+  if (data.engine === 'os') return { engine: 'os', osVoice };
+  if (!Number.isSafeInteger(data.styleId)) return null;
+  return {
+    engine: data.engine,
+    speakerUuid: textOrNull(data.speakerUuid),
+    styleId: data.styleId,
+    speakerName: textOrNull(data.speakerName),
+    styleName: textOrNull(data.styleName),
+    osVoice,
+  };
+}
+
+/** voice.json があるか（中身が読めるかは問わない。読めない voice.json も、writeVoiceIfAbsent() は上書きしない） */
+function hasVoiceFile(dataDir) {
+  return fs.existsSync(getVoiceFile(dataDir));
+}
+
+/**
+ * まだ声を選んでいなければ（voice.json がなければ）、voice を書く。書いたら true、すでにあれば false（ほかの失敗は例外を投げる）。
+ * 書き方は、ファイルの頭の説明を参照（別の名前に書いてから、ハードリンクで作る）
+ * @param {string} dataDir  データフォルダ
+ * @param {object} voice    書く声（ファイルの頭の「中身」の形）
+ */
+function writeVoiceIfAbsent(dataDir, voice) {
+  const temp = path.join(dataDir, `voice.json.${process.pid}.tmp`);
+  fs.mkdirSync(dataDir, { recursive: true });
+  // 前に同じ pid の処理が、voice.json を作ったあと一時ファイルを消す前に落ちていると、一時ファイルが voice.json と同じ中身を
+  // 指して（ハードリンクのまま）残っている。そのまま書くと voice.json まで書き換わるので、先に消してから、新しいファイルとして書く
+  // （消すのは一時ファイルの名前だけで、voice.json は変わらない）
+  fs.rmSync(temp, { force: true });
+  try {
+    fs.writeFileSync(temp, `${JSON.stringify(voice, null, 2)}\n`);
+    return linkUnlessExists(temp, getVoiceFile(dataDir));
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+/** temp を指すハードリンク file を作る。作れたら true、file がすでにあれば false（ほかの失敗は例外を投げる） */
+function linkUnlessExists(temp, file) {
+  try {
+    fs.linkSync(temp, file);
+    return true;
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    return false;
+  }
+}
+
+module.exports = { readVoice, hasVoiceFile, writeVoiceIfAbsent };

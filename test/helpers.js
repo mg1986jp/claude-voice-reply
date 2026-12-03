@@ -18,6 +18,7 @@ const realFs = {
   readFileSync: fs.readFileSync,
   writeFileSync: fs.writeFileSync,
   renameSync: fs.renameSync,
+  linkSync: fs.linkSync,
   mkdirSync: fs.mkdirSync,
   readdirSync: fs.readdirSync,
   rmSync: fs.rmSync,
