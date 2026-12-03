@@ -220,7 +220,8 @@ class EngineKeeper {
   }
 
   /**
-   * 見張る。動かせないとき、ほかの見張り役がいるときはすぐに、動かしたときはエンジンを止めてから resolve する（reject しない）
+   * 見張る。動かせないとき、ほかの見張り役がいるときはすぐに、動かしたときはエンジンを止めてから resolve する（reject しない）。
+   * 見張っている間だけ、シグナル（STOP_SIGNALS）を受ける
    * @param {string} session  起動を頼んだセッション（作業中として数える）。ないときは ''（声を選ぶ画面から全部起動したときなど）
    */
   async run(session = '') {
@@ -229,9 +230,11 @@ class EngineKeeper {
       this.#onFinished = resolve;
     });
     if (session !== '') this.#beginWork(session);
-    for (const signal of STOP_SIGNALS) process.on(signal, () => this.#stop(`見張り役が ${signal} を受けた`));
+    const onSignal = (signal) => this.#stop(`見張り役が ${signal} を受けた`);
+    for (const signal of STOP_SIGNALS) process.on(signal, onSignal);
     this.#launch().catch((err) => this.#stop(`思いがけない失敗（${err.message}）`));
     await finished;
+    for (const signal of STOP_SIGNALS) process.off(signal, onSignal);
   }
 
   /** 思いがけない失敗で落ちる直前に呼ぶ。エンジンをすぐに止める（終わるのを待たない） */
