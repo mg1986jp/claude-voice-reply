@@ -405,7 +405,6 @@ ACML の禁止事項の要点です。正確な内容は条文（https://github.
 | 起動のしかた | 内容 |
 | :- | :- |
 | setup で入れる | `/voice-reply:setup voicevox install` で入れてから、`/voice-reply:setup` の一覧に出るコマンドで起動します（「入れたエンジンを起動する」を参照）。今の版では、setup で入れたエンジンは自動では動きません |
-| VOICEVOX（アプリ）を開いておく | [VOICEVOX](https://voicevox.hiroshiba.jp/) を開いている間は、アプリに入っているエンジンも動いています（このプラグインでは、まだ確かめていません） |
 | エンジンだけを起動する | [VOICEVOX ENGINE の Release](https://github.com/VOICEVOX/voicevox_engine/releases) から OS に合う CPU 版のファイル（7z 形式）を取ってきて展開し、`run.exe`（Windows）か `run`（Mac）を起動します（「setup を使わずに入れる」を参照） |
 
 - **初めて起動したとき**：声は初めから入っているので、何も落としません
