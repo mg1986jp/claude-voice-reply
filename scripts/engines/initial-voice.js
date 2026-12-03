@@ -5,7 +5,7 @@
  *   入れたのが DEFAULT_VOICE_ENGINE でなく、current-voice.json がなく、DEFAULT_VOICE_ENGINE がそのとき応答するとき
  *       書かない。声を選んでいない人は、auto で DEFAULT_VOICE_ENGINE の声を聞いているので、今までの声のままにする
  *       （AivisSpeech のアプリで読ませている人が VOICEVOX ENGINE を入れても、読み上げを AivisSpeech から外さない。
- *        選んだ声のエンジンを自動で動かす処理はまだないので、書くと、エンジンを起動するまで OS の声になる）
+ *        書くと、読み上げが、入れたエンジンの声に変わるため）
  *   current-voice.json がまだないとき
  *       入れたエンジンの初期の声を書く（DEFAULT_VOICE_ENGINE 自身を入れたときは、書いても書かなくても聞こえる声は同じ）
  *   current-voice.json があるとき
