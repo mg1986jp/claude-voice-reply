@@ -430,11 +430,23 @@ test('install は、落とすところで失敗したら、その理由を書き
   }
 });
 
-test('install は、落とす途中でつながりが切れたとき、ディスクの空きがなくなったときは、その理由と直し方を書く', async (t) => {
+test('install は、落とす途中でつながりが切れたとき、ディスクに書けないときは、その理由と直し方を書く', async (t) => {
   const cut = await setUp(t, { plan: { [releasePath(AIVISSPEECH, PARTS[0][0])]: github.cut } });
   await cut.run();
   assert.match(readState(cut.paths).error, /^fake-engine\.7z\.001 を落とせなかった（.+）。ネットワークを確かめてから、もう一度入れる。$/);
   assert.deepEqual(leftovers(cut), ['state.json']);
+
+  // fetch の失敗は TypeError であることだけが決まっていて、理由（cause）が付くとは限らない
+  const noCause = await setUp(t);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    throw new TypeError('fetch failed');
+  });
+  try {
+    await noCause.run();
+  } finally {
+    fetch.mock.restore();
+  }
+  assert.equal(readState(noCause.paths).error, 'fake-engine.7z.001 を落とせなかった（fetch failed）。ネットワークを確かめてから、もう一度入れる。');
 
   // [説明, 書くときの失敗の code, 失敗の文]
   const cases = [
@@ -443,7 +455,12 @@ test('install は、落とす途中でつながりが切れたとき、ディス
       'ENOSPC',
       (ctx) => `fake-engine.7z.001 を落とす途中で、ディスクの空きがなくなった。${ctx.paths.base} のあるディスクに空きを作ってから、もう一度入れる。`,
     ],
-    ['ほかの理由で書けない', 'EIO', () => 'fake-engine.7z.001 を落とせなかった（EIO: injected by test）。ネットワークを確かめてから、もう一度入れる。'],
+    [
+      'ほかの理由で書けない',
+      'EIO',
+      (ctx) =>
+        `fake-engine.7z.001 を ${ctx.paths.base} に書けなかった（EIO: injected by test）。データフォルダ（${ctx.paths.base}）に書き込めるかを確かめてから、もう一度入れる。`,
+    ],
   ];
   for (const [label, code, error] of cases) {
     const ctx = await setUp(t);

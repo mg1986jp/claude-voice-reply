@@ -163,9 +163,26 @@ class StateWriter {
 }
 
 /**
- * 1 つのファイルを落として handle に書き足し、sha256 を返す。表の大きさと違えば失敗にする
+ * 落としたものを handle に書き足す。書けなければ、ディスクのことを伝える SetupError を投げる
+ * （落とす側の失敗（ネットワーク）と分けるため、書き込みの失敗は、ここで SetupError にする）
+ */
+async function writeChunk(handle, chunk, file, folder) {
+  try {
+    await handle.write(chunk);
+  } catch (err) {
+    // 前提の確かめのあとに、ほかのものがディスクを使ったときなど（ディスクの空きを作れば直る）
+    if (err.code === 'ENOSPC') {
+      throw new SetupError(`${file.name} を落とす途中で、ディスクの空きがなくなった。${folder} のあるディスクに空きを作ってから、もう一度入れる。`);
+    }
+    throw new SetupError(`${file.name} を ${folder} に書けなかった（${err.message}）。データフォルダ（${folder}）に書き込めるかを確かめてから、もう一度入れる。`);
+  }
+}
+
+/**
+ * 1 つのファイルを落として handle に書き足し、sha256 を返す。表の大きさと違えば失敗にする。
+ * 書き込みの失敗は writeChunk() が SetupError にするので、ここで受ける SetupError でない失敗は、落とす側（fetch と、本文の読み込み）の失敗
  * @param {(bytes: number) => void} onBytes  届いたバイト数を知らせる
- * @param {string} folder  落としたものを書くフォルダ（ディスクの空きがなくなったときに、どのディスクに空きを作るかを伝える）
+ * @param {string} folder  落としたものを書くフォルダ（書けなかったときに、どこを確かめるかを伝える）
  */
 async function downloadFile(url, file, handle, onBytes, folder) {
   const abort = new AbortController();
@@ -186,7 +203,7 @@ async function downloadFile(url, file, handle, onBytes, folder) {
       restartTimer();
       hash.update(chunk);
       size += chunk.length;
-      await handle.write(chunk);
+      await writeChunk(handle, chunk, file, folder);
       onBytes(chunk.length);
     }
     if (size !== file.size) {
@@ -194,10 +211,6 @@ async function downloadFile(url, file, handle, onBytes, folder) {
     }
   } catch (err) {
     if (err instanceof SetupError) throw err;
-    // 前提の確かめのあとに、ほかのものがディスクを使ったときなど（ネットワークではなく、ディスクの空きを作れば直る）
-    if (err.code === 'ENOSPC') {
-      throw new SetupError(`${file.name} を落とす途中で、ディスクの空きがなくなった。${folder} のあるディスクに空きを作ってから、もう一度入れる。`);
-    }
     if (abort.signal.aborted) {
       throw new SetupError(
         `${file.name} を落とす途中で、${STALL_TIMEOUT_MS / 1000} 秒のあいだ何も届かなかった。ネットワークを確かめてから、もう一度入れる。`,
