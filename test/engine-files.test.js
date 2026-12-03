@@ -113,8 +113,11 @@ test('writeState は、書けなかったときは、書きかけのファイル
   ];
   for (const [label, method, behavior, code] of cases) {
     const restore = h.hookFs(method, { [temp]: { other: behavior } });
-    assert.throws(() => files.writeState(paths, { status: 'done' }), { code }, label);
-    restore();
+    try {
+      assert.throws(() => files.writeState(paths, { status: 'done' }), { code }, label);
+    } finally {
+      restore();
+    }
     assert.deepEqual(fs.readdirSync(paths.base), ['state.json'], `${label}: 書きかけのファイルを残さない`);
     assert.deepEqual(files.readState(paths), { status: 'installing', step: 'download' }, `${label}: 前の状態を残す`);
   }

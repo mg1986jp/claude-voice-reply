@@ -572,15 +572,21 @@ test('install は、失敗したときの片付けで、1 つを消せなくて�
 test('install は、state.json を書けなくても reject しない。進み具合を書けないときは、入れるのを続ける', async (t) => {
   const never = await setUp(t);
   const restoreNever = h.hookFs('renameSync', { [`${never.paths.state}.${process.pid}.tmp`]: { other: h.throws('EACCES') } });
-  await never.run();
-  restoreNever();
+  try {
+    await never.run();
+  } finally {
+    restoreNever();
+  }
   assert.equal(fs.existsSync(never.paths.state), false);
   assert.deepEqual(leftovers(never), [], '途中のファイルと、state.json の書きかけのファイルを残さない');
 
   const progress = await setUp(t);
   // 1 回目は落とし始め、2 回目は最初の進み具合
   const restoreProgress = h.hookFs('renameSync', { [`${progress.paths.state}.${process.pid}.tmp`]: { 2: h.throws('EBUSY') } });
-  await progress.run();
-  restoreProgress();
+  try {
+    await progress.run();
+  } finally {
+    restoreProgress();
+  }
   assert.equal(readState(progress.paths).status, 'done');
 });
