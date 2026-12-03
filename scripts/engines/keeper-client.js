@@ -30,7 +30,7 @@ const { ENGINES } = require('./catalog');
 const { platformOf } = require('./platforms');
 const { PortState, probeEngine } = require('./probe');
 const { enginePaths, keeperSocketUsable, isInstalled, isInstalling, isAlive } = require('./engine-files');
-const { readRecord, isOrphanedEngine, terminate } = require('./keeper-record');
+const { readRecord, writeRecord, isOrphanedEngine, terminate } = require('./keeper-record');
 const { KeeperState } = require('./keeper');
 const engineVoice = require('../voices/engine-voice');
 
@@ -394,9 +394,23 @@ function startEngines(engines, dataDir, env) {
   return results;
 }
 
+/** 取り残されたエンジンを止めたことを、記録に書く（ほかの見張り役が、もう新しい記録を書いていれば書かない） */
+function markOrphanStopped(paths, pid) {
+  const record = readRecord(paths);
+  if (record?.enginePid !== pid) return;
+  writeRecord(paths, {
+    ...record,
+    state: 'stopped',
+    enginePid: null,
+    endedAt: new Date().toISOString(),
+    endReason: '見張り役がいなくなっていたので、取り残されたエンジンを止めた',
+  });
+}
+
 /**
  * 取り残されたエンジン（見張り役が強制終了されて、動き続けているもの。Mac だけ）を止める（engines/keeper-record.js の説明）。
- * 見張り役につながるエンジンは止めない。waitMs まで、止めたエンジンが終わるのを待つ（SessionStart は待たない）。止めた数を返す
+ * 見張り役につながるエンジンは止めない。waitMs まで、止めたエンジンが終わるのを待つ（SessionStart は待たない）。
+ * 止めたら、記録にそのことを書く（記録が動いているエンジンを指したまま残らないように）。止めた数を返す
  */
 async function sweepOrphans(dataDir, waitMs = 0) {
   if (process.platform !== 'darwin') return 0;
@@ -407,6 +421,7 @@ async function sweepOrphans(dataDir, waitMs = 0) {
       if (!Number.isSafeInteger(pid) || pid <= 0 || !isAlive(pid)) return false;
       if ((await request(paths, { type: 'status' })) !== null || !isOrphanedEngine(record, paths)) return false;
       await terminate(pid, waitMs);
+      markOrphanStopped(paths, pid);
       return true;
     }),
   );
