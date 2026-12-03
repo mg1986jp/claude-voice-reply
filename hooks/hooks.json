@@ -24,6 +24,17 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "^voice-reply:setup$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/setup.js"],
+            "timeout": 30
+          }
+        ]
       }
     ],
     "PostToolUse": [

@@ -1,0 +1,254 @@
+/**
+ * /voice-reply:setup のフック（scripts/setup.js）を実際に起動するテスト: 引数の読み方、一覧・説明・進み具合、入れ始める前の確かめと、入れる処理の起動
+ *   node --test test/*.test.js
+ *
+ * フックは、偽の PC（test/fixtures/fake-setup.js）の上で動かす。OS、CPU、ディスクの空き、メモリ、tar --version は偽物にし、
+ * fetch の行き先は差し替える（エンジンのポートへの要求は、テストの中で動く偽のエンジンか、何も待ち受けていないポートに届く）。
+ * 入れる処理（setup-worker.js）は起動せず、起動を頼まれたこと（コマンド、引数、options）を書き留めるだけにする。
+ * フックが問い合わせる偽のエンジンが応えられるよう、フックは spawnSync ではなく、待たずに起動する。
+ */
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
+const h = require('./helpers');
+const { startFakeEngine, closedUrl } = require('./fixtures/fake-engine');
+const { ENGINES } = require('../scripts/engines/catalog');
+const { enginePaths, readState } = require('../scripts/engines/engine-files');
+const { assetFor, findProblems } = require('../scripts/engines/installer');
+const { PortState } = require('../scripts/engines/probe');
+const text = require('../scripts/engines/setup-text');
+
+const SETUP = path.join(__dirname, '..', 'scripts', 'setup.js');
+const WORKER = path.join(__dirname, '..', 'scripts', 'setup-worker.js');
+const FAKE_SETUP = path.join(__dirname, 'fixtures', 'fake-setup.js');
+const STDOUT_THROWS = path.join(__dirname, 'fixtures', 'stdout-throws.js');
+
+const [AIVISSPEECH, VOICEVOX] = ENGINES;
+const VOICEVOX_UUID = VOICEVOX.uuid;
+const MAC_TAR = 'bsdtar 3.5.3 - libarchive 3.7.4 zlib/1.2.12 liblzma/5.4.3 bz2lib/1.0.8\n';
+
+/** 偽の PC の初期値（Intel の Mac、macOS 26、空き 500 GB、メモリ 64 GB） */
+const PC = { platform: 'darwin', arch: 'x64', release: 25, totalMemory: 64 * 1024 ** 3, freeBytes: 500e9, tarStatus: 0, tarVersion: MAC_TAR, routes: {}, spawnEvent: 'spawn' };
+/** 偽の PC の初期値の、setup-text.js の machine */
+const MACHINE = { platform: 'darwin', platformName: 'Mac', arch: 'x64', freeBytes: 500e9, totalMemory: 64 * 1024 ** 3 };
+
+/** node を起動して、終わるのを待つ（標準入力に input を書く） */
+async function runNode(args, { env, input }) {
+  const child = spawn(process.execPath, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk) => (stdout += chunk));
+  child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+  child.stdin.end(input);
+  const [status] = await once(child, 'close');
+  return { status, stdout, stderr };
+}
+
+/** フックの入力（JSON の文字列）。fields で command_args などを足す */
+const inputWith = (fields) => JSON.stringify({ hook_event_name: 'UserPromptExpansion', command_name: 'voice-reply:setup', ...fields });
+
+/**
+ * フックを、偽の PC の上で起動する
+ * @param {object} options
+ *   input     フックの入力（初期値は、引数なし）
+ *   pc        偽の PC の値を変える（PC に足す）
+ *   dataDir   データフォルダ（初期値は、まだないフォルダ）
+ *   fixtures  一緒に読み込む道具
+ */
+async function runSetup(t, { input = inputWith({ command_args: '' }), pc = {}, dataDir, fixtures = [] } = {}) {
+  const workDir = h.makeWorkDir(t);
+  const spawnLog = path.join(workDir, 'spawn.log');
+  fs.writeFileSync(spawnLog, '');
+  const config = { ...PC, blockedUrl: await closedUrl(), spawnLog, ...pc };
+  const result = await runNode(['--require', FAKE_SETUP, ...fixtures.flatMap((fixture) => ['--require', fixture]), SETUP], {
+    env: { ...h.envWithoutVoiceReply(), CLAUDE_PLUGIN_DATA: dataDir, FAKE_SETUP: JSON.stringify(config) },
+    input,
+  });
+  /** 起動を頼まれた子プロセス */
+  result.spawned = fs
+    .readFileSync(spawnLog, 'utf8')
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => JSON.parse(line));
+  return result;
+}
+
+/** Claude に伝える文（コードブロックの中身） */
+function messageOf(result) {
+  assert.equal(result.status, 0, result.stderr);
+  const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+  const prefix = 'voice-reply の setup の結果:\n\n```text\n';
+  assert.ok(context.startsWith(prefix), context);
+  assert.ok(context.endsWith('\n```'), context);
+  return context.slice(prefix.length, -'\n```'.length);
+}
+
+/** テストの中で組み立てる、エンジンの様子（setup.js が集めるものと同じ形） */
+const viewOf = (engine, dataDir, fields = {}) => ({
+  engine,
+  paths: enginePaths(dataDir, engine, 'darwin'),
+  asset: assetFor(engine, 'darwin', 'x64'),
+  installing: false,
+  installed: false,
+  state: null,
+  port: PortState.NONE,
+  ...fields,
+});
+
+/** データフォルダ（まだないフォルダ） */
+const newDataDir = (t) => path.join(h.makeWorkDir(t), 'data');
+
+/** エンジンのフォルダに実行ファイルを置き、state.json に state を書く */
+function plantEngine(dataDir, engine, state) {
+  const paths = enginePaths(dataDir, engine, 'darwin');
+  fs.mkdirSync(paths.install, { recursive: true });
+  fs.writeFileSync(paths.executable, '');
+  fs.writeFileSync(paths.state, JSON.stringify(state));
+  return paths;
+}
+
+/** エンジンが入っていることにする（実行ファイルを置き、表の版をその場所に入れて確かめ終えたことを state.json に書く） */
+const plantInstalled = (dataDir, engine) =>
+  plantEngine(dataDir, engine, { status: 'done', version: engine.version, installDir: enginePaths(dataDir, engine, 'darwin').install });
+
+test('引数なしでは一覧、status では進み具合、エンジン名では説明を出し、何も落とさない。データフォルダがなければ作る', async (t) => {
+  // [説明, 引数, 期待する文]
+  const cases = [
+    ['一覧', '', (dataDir) => text.listText(ENGINES.map((engine) => viewOf(engine, dataDir)), MACHINE)],
+    ['進み具合', 'status', (dataDir) => text.statusText(ENGINES.map((engine) => viewOf(engine, dataDir)), MACHINE)],
+    ['説明', 'aivisspeech', (dataDir) => text.describeText(viewOf(AIVISSPEECH, dataDir), MACHINE)],
+    ['説明（大文字と前後の空白があってもよい）', '  VoiceVox ', (dataDir) => text.describeText(viewOf(VOICEVOX, dataDir), MACHINE)],
+  ];
+  for (const [label, args, expected] of cases) {
+    const dataDir = newDataDir(t);
+    const result = await runSetup(t, { input: inputWith({ command_args: args }), dataDir });
+    assert.equal(messageOf(result), expected(dataDir), label);
+    assert.deepEqual(result.spawned, [], `${label}: 入れる処理は起動しない`);
+    assert.deepEqual(fs.readdirSync(dataDir), [], `${label}: データフォルダを作り、何も書かない`);
+  }
+});
+
+test('フックの入力が使えないときは、引数なしとして一覧を出す', async (t) => {
+  for (const input of [inputWith({}), inputWith({ command_args: 1 }), 'null', '{']) {
+    const dataDir = newDataDir(t);
+    const result = await runSetup(t, { input, dataDir });
+    assert.equal(messageOf(result), text.listText(ENGINES.map((engine) => viewOf(engine, dataDir)), MACHINE), input);
+  }
+});
+
+test('使えない引数では、使える形を出す', async (t) => {
+  for (const args of ['foo', 'aivisspeech start', 'aivisspeech install now', 'status aivisspeech', ' Foo  Bar ']) {
+    const result = await runSetup(t, { input: inputWith({ command_args: args }), dataDir: newDataDir(t) });
+    assert.equal(messageOf(result), text.usageText(args.trim(), ENGINES), args);
+  }
+});
+
+test('データフォルダが渡されないとき、Mac と Windows 以外の OS では、使えなかったことを伝える', async (t) => {
+  assert.equal(messageOf(await runSetup(t, { dataDir: '' })), 'voice-reply の setup を使えなかった（Claude Code からプラグインのデータフォルダが渡されなかった）。');
+  assert.equal(
+    messageOf(await runSetup(t, { dataDir: newDataDir(t), pc: { platform: 'linux' } })),
+    'voice-reply の setup は、Mac と Windows でだけ使える（読み上げも Mac と Windows でだけ動く）。',
+  );
+});
+
+test('一覧は、エンジンのポートで動いているもの、入っているか、setup の状態を集めて出す', async (t) => {
+  const dataDir = newDataDir(t);
+  const engine = await startFakeEngine(t);
+  const state = readState(plantInstalled(dataDir, VOICEVOX));
+  const result = await runSetup(t, { dataDir, pc: { routes: { 'http://127.0.0.1:10101': engine.url }, freeBytes: null } });
+  const views = [viewOf(AIVISSPEECH, dataDir, { port: PortState.RUNNING }), viewOf(VOICEVOX, dataDir, { installed: true, state })];
+  assert.equal(messageOf(result), text.listText(views, { ...MACHINE, freeBytes: null }));
+});
+
+test('実行ファイルがあっても、確かめ終える前に止まったエンジンは、一覧で入っていないと出し、install で入れ直す', async (t) => {
+  const dataDir = newDataDir(t);
+  // 展開したフォルダの名前を変えたあと、確かめ終える前に、入れる処理が止まった（PC が落ちたなど）
+  const state = readState(plantEngine(dataDir, AIVISSPEECH, { status: 'installing', step: 'start', version: '1.3.0' }));
+  const list = await runSetup(t, { dataDir });
+  const views = [viewOf(AIVISSPEECH, dataDir, { state }), viewOf(VOICEVOX, dataDir)];
+  assert.equal(messageOf(list), text.listText(views, MACHINE));
+  const install = await runSetup(t, { input: inputWith({ command_args: 'aivisspeech install' }), dataDir });
+  assert.equal(messageOf(install), text.installStartedText(AIVISSPEECH));
+  assert.deepEqual(
+    install.spawned.map((child) => child.args),
+    [[WORKER, 'aivisspeech']],
+  );
+});
+
+test('install は、前提を確かめてから、入れる処理をフックから切り離して起動し、入れ始めたことを伝える', async (t) => {
+  const dataDir = newDataDir(t);
+  const result = await runSetup(t, { input: inputWith({ command_args: 'aivisspeech install' }), dataDir });
+  assert.equal(messageOf(result), text.installStartedText(AIVISSPEECH));
+  assert.deepEqual(result.spawned, [
+    { command: process.execPath, args: [WORKER, 'aivisspeech'], options: { cwd: dataDir, detached: true, stdio: 'ignore', windowsHide: true } },
+  ]);
+});
+
+test('install は、入れる処理を起動できなかったら、そのことを伝える', async (t) => {
+  const result = await runSetup(t, { input: inputWith({ command_args: 'voicevox install' }), dataDir: newDataDir(t), pc: { spawnEvent: 'error' } });
+  assert.equal(messageOf(result), 'VOICEVOX ENGINE を入れる処理を起動できなかった（spawn EAGAIN: injected by test）。何も落としていない。');
+});
+
+test('install は、入れている途中、もう入っている、もう動いている、ポートがふさがっているときは、入れる処理を起動しない', async (t) => {
+  const running = await startFakeEngine(t);
+  const other = await startFakeEngine(t, { uuid: VOICEVOX_UUID });
+  // [説明, データフォルダを用意する関数, 偽の PC, 期待する文]
+  const cases = [
+    [
+      '入れている途中（印の pid のプロセスが動いている）',
+      (dataDir) => {
+        const paths = enginePaths(dataDir, AIVISSPEECH, 'darwin');
+        fs.mkdirSync(paths.base, { recursive: true });
+        fs.writeFileSync(paths.lock, `${process.pid}`);
+      },
+      {},
+      () => text.alreadyInstallingText(AIVISSPEECH),
+    ],
+    [
+      'もう入っている（ポートで動いているものがあっても、入っていると知らせる）',
+      (dataDir) => plantInstalled(dataDir, AIVISSPEECH),
+      { routes: { 'http://127.0.0.1:10101': other.url } },
+      (dataDir) => text.installedText(viewOf(AIVISSPEECH, dataDir, { installed: true, port: PortState.OTHER }), MACHINE),
+    ],
+    ['もう動いている（アプリなど）', () => {}, { routes: { 'http://127.0.0.1:10101': running.url } }, () => text.foundRunningText(AIVISSPEECH)],
+    ['ポートをほかのものが使っている', () => {}, { routes: { 'http://127.0.0.1:10101': other.url } }, () => text.portBusyText(AIVISSPEECH)],
+  ];
+  for (const [label, prepare, pc, expected] of cases) {
+    const dataDir = newDataDir(t);
+    prepare(dataDir);
+    const before = readState(enginePaths(dataDir, AIVISSPEECH, 'darwin'));
+    const result = await runSetup(t, { input: inputWith({ command_args: 'aivisspeech install' }), dataDir, pc });
+    assert.equal(messageOf(result), expected(dataDir), label);
+    assert.deepEqual(result.spawned, [], `${label}: 入れる処理は起動しない`);
+    assert.deepEqual(readState(enginePaths(dataDir, AIVISSPEECH, 'darwin')), before, `${label}: 状態は変えない`);
+  }
+});
+
+test('install は、前提が足りないときは、何が足りないかと、どうすればよいかを出して、入れる処理を起動しない', async (t) => {
+  // [説明, 偽の PC, findProblems に渡るはずの、この PC のこと]
+  const cases = [
+    ['OS が古く、空きが足りず、tar で 7z を展開できない', { release: 21, freeBytes: 1e9, tarVersion: 'bsdtar 3.7.2 - libarchive 3.7.2 zlib/1.2.13' }, { release: 21, freeBytes: 1e9, canExtract: false }],
+    ['空きを確かめられない（古い Node）', { freeBytes: null }, { release: 25, freeBytes: null, canExtract: true }],
+    ['tar --version が失敗する', { tarStatus: 1 }, { release: 25, freeBytes: 500e9, canExtract: false }],
+    ['配布物がない', { arch: 'ia32' }, { arch: 'ia32', release: 25, freeBytes: 500e9, canExtract: true }],
+  ];
+  for (const [label, pc, facts] of cases) {
+    const dataDir = newDataDir(t);
+    const result = await runSetup(t, { input: inputWith({ command_args: 'voicevox install' }), dataDir, pc });
+    const problems = findProblems(VOICEVOX, enginePaths(dataDir, VOICEVOX, 'darwin'), { platform: 'darwin', arch: 'x64', ...facts });
+    assert.ok(problems.length > 0, label);
+    assert.equal(messageOf(result), text.problemsText(VOICEVOX, problems), label);
+    assert.deepEqual(result.spawned, [], label);
+  }
+});
+
+test('思いがけない例外が起きても、終了コード 0 で終わる', async (t) => {
+  const result = await runSetup(t, { dataDir: newDataDir(t), fixtures: [STDOUT_THROWS] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+});

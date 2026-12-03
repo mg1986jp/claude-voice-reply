@@ -282,8 +282,12 @@ test('WAV を消せないときは、そのまま残す（古くなってから�
     restores.push(h.hookFs('rmSync', { [file]: { other: h.throws('EBUSY') } }));
     return osascript.PLAY;
   });
-  const outcome = await env.voice.speak('読みます。');
-  restores.forEach((restore) => restore());
+  let outcome;
+  try {
+    outcome = await env.voice.speak('読みます。');
+  } finally {
+    restores.forEach((restore) => restore());
+  }
   assert.equal(outcome, SpeakOutcome.FINISHED);
   assert.deepEqual(listDir(env.audioDir), [path.basename(env.played[0].file)]);
 });
@@ -304,8 +308,12 @@ test('読み始めるときに、1 時間より前の WAV を片付ける（WAV 
     fs.utimesSync(path.join(env.audioDir, name), time, time);
   }
   const restore = h.hookFs('statSync', { [path.join(env.audioDir, files[2][0])]: { other: h.throws('EBUSY') } });
-  const outcome = await env.voice.speak('読みます。');
-  restore();
+  let outcome;
+  try {
+    outcome = await env.voice.speak('読みます。');
+  } finally {
+    restore();
+  }
 
   assert.equal(outcome, SpeakOutcome.FINISHED);
   assert.deepEqual(listDir(env.audioDir).sort(), files.filter(([, , kept]) => kept).map(([name]) => name).sort());

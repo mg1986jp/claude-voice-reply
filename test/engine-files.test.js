@@ -1,0 +1,348 @@
+/**
+ * データフォルダの中のエンジンのファイル（scripts/engines/engine-files.js）のテスト: 置き場所、setup の状態、入れている途中の印
+ *   node --test test/*.test.js
+ *
+ * ほかのプロセスが動いているか（process.kill(pid, 0)）は、process.kill を偽物にして決める（どの OS でも同じに確かめるため）。
+ */
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const h = require('./helpers');
+const { ENGINES } = require('../scripts/engines/catalog');
+const files = require('../scripts/engines/engine-files');
+
+const [AIVISSPEECH] = ENGINES;
+
+/** process.kill(pid, 0) の結果を、pid ごとの表で決める（表の値が null なら動いている、それ以外はその code で失敗する） */
+function fakeKill(t, table) {
+  const answers = { null: () => true };
+  return t.mock.method(process, 'kill', (pid) => {
+    const code = h.lookup(table, pid, null);
+    return h.lookup(answers, String(code), () => {
+      throw h.fsError(code);
+    })();
+  });
+}
+
+test('enginePaths は、データフォルダの engines/（名前）の下の置き場所を返す。実行ファイルは OS ごとに違い、OS を渡さなければ動いている OS のもの', () => {
+  const base = path.join('/data', 'engines', 'aivisspeech');
+  const install = path.join(base, '1.3.0');
+  assert.deepEqual(files.enginePaths('/data', AIVISSPEECH, 'darwin'), {
+    base,
+    install,
+    partial: `${install}.partial`,
+    archive: `${install}.download`,
+    executable: path.join(install, 'run'),
+    state: path.join(base, 'state.json'),
+    lock: path.join(base, 'install.lock'),
+    log: path.join(base, 'engine.log'),
+  });
+  assert.equal(files.enginePaths('/data', AIVISSPEECH, 'win32').executable, path.join(install, 'run.exe'));
+  assert.deepEqual(files.enginePaths('/data', AIVISSPEECH), files.enginePaths('/data', AIVISSPEECH, process.platform));
+});
+
+test('isInstalled は、実行ファイルがあり、state.json が、表の版をその場所に入れて確かめ終えたことを示すときだけ true を返す', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  assert.equal(files.isInstalled(paths, AIVISSPEECH), false, 'エンジンのフォルダも state.json もない');
+  fs.mkdirSync(paths.install, { recursive: true });
+  const done = { status: 'done', version: '1.3.0', installDir: paths.install };
+  const placeState = (state) => ({ true: () => fs.rmSync(paths.state, { force: true }), false: () => files.writeState(paths, state) });
+  const placeExecutable = { true: () => fs.writeFileSync(paths.executable, ''), false: () => fs.rmSync(paths.executable, { force: true }) };
+  // [説明, state.json の中身（null なら置かない）, 実行ファイルがあるか, 入っているか]
+  const cases = [
+    ['state.json がない（名前を変えたあと、状態を書く前に止まった）', null, true, false],
+    ['確かめている途中で止まった（PC が落ちたなど）', { ...done, status: 'installing', step: 'start' }, true, false],
+    ['入れられず、エンジンのフォルダを消せずに残った', { ...done, status: 'failed' }, true, false],
+    ['ほかの版を入れた', { ...done, version: '1.2.0' }, true, false],
+    ['ほかの場所に入れた（データフォルダの場所が変わったなど）', { ...done, installDir: path.join('/elsewhere', '1.3.0') }, true, false],
+    ['確かめ終えたが、実行ファイルがない', done, false, false],
+    ['確かめ終えて、実行ファイルがある', done, true, true],
+  ];
+  for (const [label, state, hasExecutable, expected] of cases) {
+    placeState(state)[String(state === null)]();
+    placeExecutable[String(hasExecutable)]();
+    assert.equal(files.isInstalled(paths, AIVISSPEECH), expected, label);
+  }
+});
+
+test('readState は state.json を読み、ないとき、JSON として読めないとき、オブジェクトでないときは null を返す', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  assert.equal(files.readState(paths), null, 'ない');
+  fs.mkdirSync(paths.base, { recursive: true });
+  // [説明, 中身, 読んだ結果]
+  const cases = [
+    ['JSON として読めない', '{', null],
+    ['null', 'null', null],
+    ['数', '1', null],
+    ['オブジェクト', '{"status":"done","voices":2}', { status: 'done', voices: 2 }],
+  ];
+  for (const [label, text, expected] of cases) {
+    fs.writeFileSync(paths.state, text);
+    assert.deepEqual(files.readState(paths), expected, label);
+  }
+});
+
+test('writeState は、フォルダを作って state.json に書き、書きかけのファイルを残さない。書けないときは例外を投げる', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  files.writeState(paths, { status: 'installing', step: 'download' });
+  assert.deepEqual(files.readState(paths), { status: 'installing', step: 'download' });
+  assert.equal(fs.readFileSync(paths.state, 'utf8'), '{\n  "status": "installing",\n  "step": "download"\n}\n');
+  assert.deepEqual(fs.readdirSync(paths.base), ['state.json']);
+  fs.rmSync(paths.base, { recursive: true });
+  fs.writeFileSync(paths.base, '');
+  // フォルダの場所にファイルがあるときの失敗の code は、OS で違うことがある
+  assert.throws(() => files.writeState(paths, {}), { code: /^(EEXIST|ENOTDIR)$/ });
+});
+
+test('writeState は、書けなかったときは、書きかけのファイルを消してから例外を投げ、前の状態を残す', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  files.writeState(paths, { status: 'installing', step: 'download' });
+  const temp = `${paths.state}.${process.pid}.tmp`;
+  /** 書きかけのファイルを作ってから、空きがなくなったことにする */
+  const writeHalf = (real, [file, data]) => {
+    real(file, data.slice(0, 5));
+    throw h.fsError('ENOSPC');
+  };
+  // [説明, 失敗させる fs の関数, 動き, 投げる例外の code]
+  const cases = [
+    ['名前を変えられない（書き終えた書きかけのファイルがある）', 'renameSync', h.throws('EACCES'), 'EACCES'],
+    ['書いている途中で空きがなくなった', 'writeFileSync', writeHalf, 'ENOSPC'],
+  ];
+  for (const [label, method, behavior, code] of cases) {
+    const restore = h.hookFs(method, { [temp]: { other: behavior } });
+    try {
+      assert.throws(() => files.writeState(paths, { status: 'done' }), { code }, label);
+    } finally {
+      restore();
+    }
+    assert.deepEqual(fs.readdirSync(paths.base), ['state.json'], `${label}: 書きかけのファイルを残さない`);
+    assert.deepEqual(files.readState(paths), { status: 'installing', step: 'download' }, `${label}: 前の状態を残す`);
+  }
+});
+
+test('isInstalling は、入れている途中の印があり、その pid のプロセスが動いているときだけ true を返す', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  assert.equal(files.isInstalling(paths), false, '印がない');
+  fs.mkdirSync(paths.base, { recursive: true });
+  fakeKill(t, { 4242: 'ESRCH', 4343: 'EPERM' });
+  // [説明, 印の中身, 入れている途中か]
+  const cases = [
+    ['動いている pid', `${process.pid}`, true],
+    ['動いている pid（前後の空白と改行は除く）', ` ${process.pid}\n`, true],
+    ['動いていない pid', '4242', false],
+    ['動いているが、シグナルを送る権限がない pid', '4343', true],
+    ['pid として読めない', 'abc', false],
+    ['0', '0', false],
+    ['負の数', '-5', false],
+    ['小数', '1.5', false],
+    ['空', '', false],
+  ];
+  for (const [label, text, expected] of cases) {
+    fs.writeFileSync(paths.lock, text);
+    assert.equal(files.isInstalling(paths), expected, label);
+  }
+});
+
+test('acquireLock は、印がなければこのプロセスの pid で作って true を返し、作業用のファイルを残さない', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  assert.equal(files.acquireLock(paths), true);
+  assert.equal(fs.readFileSync(paths.lock, 'utf8'), `${process.pid}`);
+  assert.deepEqual(fs.readdirSync(paths.base), ['install.lock']);
+});
+
+test('acquireLock は、動いている処理の印があれば false を返して印を変えず、止まった処理の印なら作り直して true を返す', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  fs.mkdirSync(paths.base, { recursive: true });
+  fakeKill(t, { 4242: 'ESRCH' });
+  fs.writeFileSync(paths.lock, '4141');
+  assert.equal(files.acquireLock(paths), false, 'pid 4141 は動いている');
+  assert.equal(fs.readFileSync(paths.lock, 'utf8'), '4141');
+  fs.writeFileSync(paths.lock, '4242');
+  assert.equal(files.acquireLock(paths), true, 'pid 4242 は止まっている');
+  assert.equal(fs.readFileSync(paths.lock, 'utf8'), `${process.pid}`);
+  assert.deepEqual(fs.readdirSync(paths.base), ['install.lock']);
+});
+
+test('acquireLock は、残った印を回収する間に、ほかのプロセスが割り込んでも、印を取るのは 1 つのプロセスだけにする', (t) => {
+  fakeKill(t, { 4242: 'ESRCH' });
+  /** 印の場所に、pid を書いたファイルを置く（ほかのプロセスが印を作ったことにする） */
+  const plantLock = (file, pid) => fs.writeFileSync(file, String(pid));
+  // [説明, 残った印（pid 4242）を移すときに起こすこと, acquireLock の結果, そのあとの印の pid]
+  // pid 4141 と 4343 は、動いているほかのプロセス
+  const cases = [
+    [
+      '移す前に、ほかのプロセスが先に回収し、まだ印を作っていない（印を作るのを 1 回だけ試して、取れる）',
+      (_real, [from]) => {
+        fs.rmSync(from);
+        throw h.fsError('ENOENT');
+      },
+      true,
+      process.pid,
+    ],
+    [
+      '移す前に、ほかのプロセスが先に回収して、印を作っていた（取らない）',
+      // 残った印がなくなり、ほかのプロセスの印ができている
+      (_real, [from]) => {
+        plantLock(from, 4141);
+        throw h.fsError('ENOENT');
+      },
+      false,
+      4141,
+    ],
+    [
+      '確かめたあとに、ほかのプロセスが回収して作った印を、移してしまった（元に戻して、取らない）',
+      (real, args) => {
+        plantLock(args[0], 4141);
+        return real(...args);
+      },
+      false,
+      4141,
+    ],
+  ];
+  for (const [label, onRename, expected, owner] of cases) {
+    const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+    fs.mkdirSync(paths.base, { recursive: true });
+    plantLock(paths.lock, 4242);
+    const restore = h.hookFs('renameSync', { [paths.lock]: { 1: onRename } });
+    try {
+      assert.equal(files.acquireLock(paths), expected, label);
+    } finally {
+      restore();
+    }
+    assert.equal(fs.readFileSync(paths.lock, 'utf8'), String(owner), `${label}: 印の pid`);
+    assert.deepEqual(fs.readdirSync(paths.base), ['install.lock'], `${label}: 作業用のファイルを残さない`);
+  }
+});
+
+test('acquireLock は、移してしまった印を戻せないとき（その間に、さらにほかのプロセスが印を作った）も、印を取らない', (t) => {
+  fakeKill(t, { 4242: 'ESRCH' });
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  fs.mkdirSync(paths.base, { recursive: true });
+  fs.writeFileSync(paths.lock, '4242');
+  // pid 4141 のプロセスが回収して作った印を移し、その間に pid 4343 のプロセスが印を作った
+  const anotherTookOver = (real, args) => {
+    fs.writeFileSync(args[0], '4141');
+    real(...args);
+    fs.writeFileSync(args[0], '4343');
+  };
+  const restore = h.hookFs('renameSync', { [paths.lock]: { 1: anotherTookOver } });
+  try {
+    assert.equal(files.acquireLock(paths), false);
+  } finally {
+    restore();
+  }
+  assert.equal(fs.readFileSync(paths.lock, 'utf8'), '4343');
+  assert.deepEqual(fs.readdirSync(paths.base), ['install.lock']);
+});
+
+test('acquireLock は、回収の途中で止まった処理が .stale のファイルを残していても、印を回収して作れる', (t) => {
+  fakeKill(t, { 4242: 'ESRCH', 9999: 'ESRCH' });
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  fs.mkdirSync(paths.base, { recursive: true });
+  // 止まった処理が残したもの（ほかの pid のものと、このプロセスと同じ pid だった処理のもの）
+  const otherStale = `${paths.lock}.9999.stale`;
+  fs.writeFileSync(otherStale, '4242');
+  fs.writeFileSync(`${paths.lock}.${process.pid}.stale`, '4242');
+  // 移したあと、消す前に止まった（印の場所には何もない）
+  assert.equal(files.acquireLock(paths), true, '印の場所に何もない');
+  assert.equal(fs.readFileSync(paths.lock, 'utf8'), `${process.pid}`);
+  // 残った印もあるとき
+  fs.writeFileSync(paths.lock, '4242');
+  fs.writeFileSync(`${paths.lock}.${process.pid}.stale`, '4242');
+  assert.equal(files.acquireLock(paths), true, '残った印も回収する');
+  assert.equal(fs.readFileSync(paths.lock, 'utf8'), `${process.pid}`);
+  assert.deepEqual(fs.readdirSync(paths.base), ['install.lock'], '動いていないプロセスの .stale は、印を取ったあとに片付ける');
+});
+
+/** .stale を片付けるテストのデータフォルダ（9999 と 8888 は動いていない pid、7777 は動いている pid） */
+function plantStales(t) {
+  fakeKill(t, { 9999: 'ESRCH', 8888: 'ESRCH' });
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  fs.mkdirSync(paths.base, { recursive: true });
+  const names = ['install.lock.9999.stale', 'install.lock.8888.stale', 'install.lock.7777.stale', 'install.lock.x.stale', 'state.json'];
+  names.forEach((name) => fs.writeFileSync(path.join(paths.base, name), '4242'));
+  return paths;
+}
+
+test('acquireLock は、印を取れたら、pid のプロセスが動いていない .stale だけを片付ける（動いているプロセスの .stale は、回収の途中なので残す）', (t) => {
+  const paths = plantStales(t);
+  // ほかのプロセス（7777）が入れている途中で、印を取れないときは、何も片付けない
+  fs.writeFileSync(paths.lock, '7777');
+  assert.equal(files.acquireLock(paths), false);
+  assert.deepEqual(fs.readdirSync(paths.base).sort(), [
+    'install.lock',
+    'install.lock.7777.stale',
+    'install.lock.8888.stale',
+    'install.lock.9999.stale',
+    'install.lock.x.stale',
+    'state.json',
+  ]);
+
+  fs.rmSync(paths.lock);
+  assert.equal(files.acquireLock(paths), true);
+  assert.deepEqual(fs.readdirSync(paths.base).sort(), ['install.lock', 'install.lock.7777.stale', 'install.lock.x.stale', 'state.json']);
+});
+
+test('acquireLock は、.stale を片付けられなくても、印を取れたとして続ける', (t) => {
+  // [説明, 失敗させる fs の関数, 失敗させるパス（データフォルダの中の名前。空ならデータフォルダ）, 残るもの]
+  const cases = [
+    ['一覧を読めない', 'readdirSync', '', ['install.lock.8888.stale', 'install.lock.9999.stale']],
+    ['1 つを消せない（残りは片付ける）', 'rmSync', 'install.lock.9999.stale', ['install.lock.9999.stale']],
+  ];
+  for (const [label, method, name, stales] of cases) {
+    const paths = plantStales(t);
+    const restore = h.hookFs(method, { [path.join(paths.base, name)]: { other: h.throws('EBUSY') } });
+    let acquired;
+    try {
+      acquired = files.acquireLock(paths);
+    } finally {
+      restore();
+    }
+    assert.equal(acquired, true, label);
+    assert.equal(fs.readFileSync(paths.lock, 'utf8'), `${process.pid}`, label);
+    assert.deepEqual(
+      fs.readdirSync(paths.base).sort(),
+      ['install.lock', 'install.lock.7777.stale', ...stales, 'install.lock.x.stale', 'state.json'].sort(),
+      label,
+    );
+  }
+});
+
+test('acquireLock は、残った印を移せないとき（ENOENT のほか）は、例外を投げ、作業用のファイルを残さない', (t) => {
+  fakeKill(t, { 4242: 'ESRCH' });
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  fs.mkdirSync(paths.base, { recursive: true });
+  fs.writeFileSync(paths.lock, '4242');
+  const restore = h.hookFs('renameSync', { [paths.lock]: { 1: h.throws('EPERM') } });
+  try {
+    assert.throws(() => files.acquireLock(paths), { code: 'EPERM' });
+  } finally {
+    restore();
+  }
+  assert.deepEqual(fs.readdirSync(paths.base), ['install.lock']);
+});
+
+test('acquireLock は、印を作れないとき（ハードリンクを作れないディスクなど）は例外を投げ、作業用のファイルを残さない', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  t.mock.method(fs, 'linkSync', () => {
+    throw h.fsError('EPERM');
+  });
+  assert.throws(() => files.acquireLock(paths), { code: 'EPERM' });
+  assert.deepEqual(fs.readdirSync(paths.base), []);
+});
+
+test('releaseLock は、このプロセスの印だけを消す', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  files.releaseLock(paths);
+  assert.equal(fs.existsSync(paths.base), false, '印がなければ何もしない');
+  fs.mkdirSync(paths.base, { recursive: true });
+  fs.writeFileSync(paths.lock, '4141');
+  files.releaseLock(paths);
+  assert.equal(fs.readFileSync(paths.lock, 'utf8'), '4141', 'ほかのプロセスの印は消さない');
+  fs.writeFileSync(paths.lock, `${process.pid}`);
+  files.releaseLock(paths);
+  assert.equal(fs.existsSync(paths.lock), false);
+});
