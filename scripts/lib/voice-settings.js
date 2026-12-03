@@ -1,5 +1,5 @@
 /**
- * 選んだ声（データフォルダの voice.json）
+ * 選んだ声（データフォルダの current-voice.json）
  *
  * 中身（#38 の「設定の持ち方」）:
  *   engine       エンジンの名前（エンジンの表 engines/catalog.js の name）。OS の声を選んだときは os
@@ -13,11 +13,14 @@
  * このファイルより先に効く（voices/index.js、voices/engine-voice.js、voices/mac-say.js、voices/windows-sapi.js）。
  *
  * 書く人と書き方（同時に書いても、書きかけのファイルを読まれず、選んだ声が消えないように）:
- *   setup の worker（setup-worker.js）  writeVoiceIfAbsent()。別の名前に書いてから、ハードリンクで voice.json を作る。
- *                                       リンクは原子的で、すでにある voice.json を上書きしない（まだ声を選んでいない人にだけ、初期の声を書く）
- *   声を選ぶ画面（#29。まだない）       別の名前に書いてから、rename で voice.json に置き換える（いつも上書きする）
+ *   setup の worker（setup-worker.js）  writeVoiceIfAbsent()。別の名前に書いてから、ハードリンクで current-voice.json を作る。
+ *                                       リンクは原子的で、すでにある current-voice.json を上書きしない（まだ声を選んでいない人にだけ、初期の声を書く）
+ *   声を選ぶ画面（#29。まだない）       別の名前に書いてから、rename で current-voice.json に置き換える（いつも上書きする）
  *   どちらが先でも、選んだ声が残る（画面が先なら worker のリンクは失敗し、worker が先なら画面が置き換える）。
  *   画面が 2 つ同時に書いたときは、あとに置き換えたほうが残る（どちらも書き終えたファイルなので、壊れない）
+ *
+ * ファイルの名前は、0.9.0 までは voice.json だった。中身が「今選んでいる声」の記録なので、0.10.0 で current-voice.json に変えた。
+ * 使っている人はいない前提で、古い名前のファイルは読まず、移さない（残っていても使わない）
  */
 'use strict';
 
@@ -58,23 +61,23 @@ function readVoice(dataDir) {
   };
 }
 
-/** voice.json があるか（中身が読めるかは問わない。読めない voice.json も、writeVoiceIfAbsent() は上書きしない） */
+/** current-voice.json があるか（中身が読めるかは問わない。読めない current-voice.json も、writeVoiceIfAbsent() は上書きしない） */
 function hasVoiceFile(dataDir) {
   return fs.existsSync(getVoiceFile(dataDir));
 }
 
 /**
- * まだ声を選んでいなければ（voice.json がなければ）、voice を書く。書いたら true、すでにあれば false（ほかの失敗は例外を投げる）。
+ * まだ声を選んでいなければ（current-voice.json がなければ）、voice を書く。書いたら true、すでにあれば false（ほかの失敗は例外を投げる）。
  * 書き方は、ファイルの頭の説明を参照（別の名前に書いてから、ハードリンクで作る）
  * @param {string} dataDir  データフォルダ
  * @param {object} voice    書く声（ファイルの頭の「中身」の形）
  */
 function writeVoiceIfAbsent(dataDir, voice) {
-  const temp = path.join(dataDir, `voice.json.${process.pid}.tmp`);
+  const temp = path.join(dataDir, `current-voice.json.${process.pid}.tmp`);
   fs.mkdirSync(dataDir, { recursive: true });
-  // 前に同じ pid の処理が、voice.json を作ったあと一時ファイルを消す前に落ちていると、一時ファイルが voice.json と同じ中身を
-  // 指して（ハードリンクのまま）残っている。そのまま書くと voice.json まで書き換わるので、先に消してから、新しいファイルとして書く
-  // （消すのは一時ファイルの名前だけで、voice.json は変わらない）
+  // 前に同じ pid の処理が、current-voice.json を作ったあと一時ファイルを消す前に落ちていると、一時ファイルが current-voice.json と同じ中身を
+  // 指して（ハードリンクのまま）残っている。そのまま書くと current-voice.json まで書き換わるので、先に消してから、新しいファイルとして書く
+  // （消すのは一時ファイルの名前だけで、current-voice.json は変わらない）
   fs.rmSync(temp, { force: true });
   try {
     fs.writeFileSync(temp, `${JSON.stringify(voice, null, 2)}\n`);

@@ -118,10 +118,10 @@ const VOICEVOX_SPEAKERS = [
 /** 選んだ声: ずんだもん／あまあま（VOICEVOX の初期の声のノーマルと見分けられるように） */
 const ZUNDAMON = { engine: 'voicevox', speakerUuid: 'zundamon-uuid', styleId: 1, speakerName: 'ずんだもん', styleName: 'あまあま' };
 
-/** データフォルダに voice.json（中身はそのまま書く）を置き、そのデータフォルダを返す */
+/** データフォルダに current-voice.json（中身はそのまま書く）を置き、そのデータフォルダを返す */
 function dataDirWithVoice(t, content) {
   const dataDir = h.makeWorkDir(t);
-  fs.writeFileSync(path.join(dataDir, 'voice.json'), content);
+  fs.writeFileSync(path.join(dataDir, 'current-voice.json'), content);
   return dataDir;
 }
 
@@ -138,14 +138,14 @@ async function startBothEngines(t) {
   return { aivis, voicevox, envFor };
 }
 
-test('auto は、選んだ声（voice.json）のエンジンに問い合わせて決める。OS の声を選んでいれば問い合わせずに OS の声。表にないエンジンや読めない voice.json は、選んでいないときと同じ', async (t) => {
-  // [説明, voice.json の中身, AivisSpeech の様子, VOICEVOX の様子, 選ぶ声, [AivisSpeech への /version の数, VOICEVOX への /version の数]]
+test('auto は、選んだ声（current-voice.json）のエンジンに問い合わせて決める。OS の声を選んでいれば問い合わせずに OS の声。表にないエンジンや読めない current-voice.json は、選んでいないときと同じ', async (t) => {
+  // [説明, current-voice.json の中身, AivisSpeech の様子, VOICEVOX の様子, 選ぶ声, [AivisSpeech への /version の数, VOICEVOX への /version の数]]
   const cases = [
     ['VOICEVOX の声を選んでいて、VOICEVOX が応える → VOICEVOX（失敗したら OS の声に切り替える）', JSON.stringify(ZUNDAMON), 'up', 'up', 'EngineVoiceWithFallback', [0, 1]],
     ['VOICEVOX の声を選んでいて、VOICEVOX が応えない → AivisSpeech が動いていても OS の声', JSON.stringify(ZUNDAMON), 'up', 'down', 'MacSay', [0, 0]],
     ['OS の声を選んでいる → どちらにも問い合わせずに OS の声', JSON.stringify({ engine: 'os' }), 'up', 'up', 'MacSay', [0, 0]],
     ['表にないエンジンの声を選んでいる → AivisSpeech で決める', JSON.stringify({ ...ZUNDAMON, engine: 'unknown' }), 'up', 'up', 'EngineVoiceWithFallback', [1, 0]],
-    ['voice.json が読めない → AivisSpeech で決める', '{', 'up', 'up', 'EngineVoiceWithFallback', [1, 0]],
+    ['current-voice.json が読めない → AivisSpeech で決める', '{', 'up', 'up', 'EngineVoiceWithFallback', [1, 0]],
   ];
   for (const [label, content, aivisState, voicevoxState, expected, probes] of cases) {
     const engines = await startBothEngines(t);
@@ -176,8 +176,8 @@ test('VOICE_REPLY_ENGINE がエンジンの名前か os のときは、選んだ
   }
 });
 
-test('OS の声で読むときは、選んだ OS の声の名前（voice.json の osVoice）を使う。VOICE_REPLY_MAC_VOICE のほうが先に効く', async (t) => {
-  // [説明, voice.json の中身, 環境変数, say に渡す声]
+test('OS の声で読むときは、選んだ OS の声の名前（current-voice.json の osVoice）を使う。VOICE_REPLY_MAC_VOICE のほうが先に効く', async (t) => {
+  // [説明, current-voice.json の中身, 環境変数, say に渡す声]
   const cases = [
     ['OS の声を選んでいる', { engine: 'os', osVoice: 'Otoya' }, {}, 'Otoya'],
     ['エンジンの声を選んでいて、エンジンが応えないので OS の声で読む', { ...ZUNDAMON, osVoice: 'Otoya' }, {}, 'Otoya'],

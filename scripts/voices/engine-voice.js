@@ -6,7 +6,7 @@
  * ここに、エンジンの名前で分ける書き方を入れない。
  *
  * 設定（環境変数。（接頭辞）は表の voice.envPrefix。AivisSpeech は AIVIS、VOICEVOX は VOICEVOX）:
- *   VOICE_REPLY_（接頭辞）_STYLE  スタイル ID（整数）。選んだ声（データフォルダの voice.json。lib/voice-settings.js）より先に効く。
+ *   VOICE_REPLY_（接頭辞）_STYLE  スタイル ID（整数）。選んだ声（データフォルダの current-voice.json。lib/voice-settings.js）より先に効く。
  *                               どちらもなければ、表の voice.defaultStyleId（AivisSpeech はまお／ノーマル、VOICEVOX はずんだもん／ノーマル）
  *   VOICE_REPLY_（接頭辞）_URL    エンジンの URL（初期値: http://127.0.0.1:（表の port））
  *   VOICE_REPLY_ENGINE_SPEED    話す速さ（speedScale。0.5〜2.0、初期値 1.4）。どのエンジンの声にも効く
@@ -211,8 +211,8 @@ function textOrNull(value) {
 }
 
 /**
- * エンジンの初期の声を、voice.json に書く形（lib/voice-settings.js）で返す。setup でエンジンを入れたときに、
- * まだ声を選んでいない人の voice.json に書く（setup-worker.js）。
+ * エンジンの初期の声を、current-voice.json に書く形（lib/voice-settings.js）で返す。setup でエンジンを入れたときに、
+ * まだ声を選んでいない人の current-voice.json に書く（setup-worker.js）。
  * 声を選んでいないときに読むスタイル（表の voice.defaultStyleId、なければ読み上げ用の最初のスタイル）を、
  * 入れたエンジンの声の一覧（/speakers）から引く。読み上げに使えるスタイルが 1 つもなければ null
  */

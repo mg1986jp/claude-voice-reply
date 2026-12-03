@@ -107,7 +107,7 @@ test('speak() は onSegment(文章, この声) を 1 回呼んでから PowerShe
   }
 });
 
-test('選んだ OS の声の名前（voice.json の osVoice）は、VOICE_REPLY_WIN_VOICE がないときに使う。どちらもなければ Haruka', async () => {
+test('選んだ OS の声の名前（current-voice.json の osVoice）は、VOICE_REPLY_WIN_VOICE がないときに使う。どちらもなければ Haruka', async () => {
   finishOnInput();
   // [環境変数, 選んだ OS の声の名前, PowerShell に渡す声, 説明]
   const cases = [

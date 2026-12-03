@@ -109,7 +109,7 @@ test('speak() は、全体を 1 つの区切りとして onSegment(文章, こ�
   }
 });
 
-test('選んだ OS の声の名前（voice.json の osVoice）は、VOICE_REPLY_MAC_VOICE がないときに使う。どちらもなければ Kyoko', async () => {
+test('選んだ OS の声の名前（current-voice.json の osVoice）は、VOICE_REPLY_MAC_VOICE がないときに使う。どちらもなければ Kyoko', async () => {
   finishOnInput();
   // [環境変数, 選んだ OS の声の名前, say に渡す声, 説明]
   const cases = [

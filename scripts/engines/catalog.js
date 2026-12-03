@@ -34,7 +34,7 @@
  *   voice         エンジンの声で読み上げるときの違い（voices/engine-voice.js が引く）
  *     envPrefix       環境変数の名前の一部。VOICE_REPLY_（envPrefix）_URL、_STYLE で、URL とスタイル ID を変えられる
  *                     （速さ VOICE_REPLY_ENGINE_SPEED と、文と文の間 VOICE_REPLY_PAUSE は、どのエンジンにも効く 1 つの設定。初期値もどのエンジンも同じ）
- *     defaultStyleId  初期の声のスタイル ID（まだ声を選んでいない人に使う。setup で入れたときに voice.json に書く）
+ *     defaultStyleId  初期の声のスタイル ID（まだ声を選んでいない人に使う。setup で入れたときに current-voice.json に書く）
  *     defaultVoice    初期の声の名前（話者／スタイル。説明に出す）
  *     measuredSpeeds  speedScale と、1 秒に読む文字数の対応（初期の声で、本物の返事の要約を文ごとに作り、WAV の長さから測った値）。
  *                     読み上げの時間の上限の見積もりに使う。速さの間は直線でつなぐ（voices/engine-voice.js の estimateCharsPerSecond()）。
@@ -225,7 +225,7 @@ const ENGINES = [
 ];
 
 /**
- * 声を選んでいないとき（voice.json がないとき）に、VOICE_REPLY_ENGINE が auto で使うエンジン。
+ * 声を選んでいないとき（current-voice.json がないとき）に、VOICE_REPLY_ENGINE が auto で使うエンジン。
  * 0.2.0 から、AivisSpeech Engine が応答すれば AivisSpeech の声で読んでいるので、それに合わせる
  */
 const DEFAULT_VOICE_ENGINE = 'aivisspeech';

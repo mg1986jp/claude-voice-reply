@@ -74,7 +74,7 @@ const holdPlaying = (held) => (file, child) => {
 /**
  * 偽のエンジンと、それにつなぐ声を用意する。偽の osascript は、渡された WAV をすぐに鳴らし終える
  * @param {{ env?: object, speakers?: object[], plan?: object, engineName?: string, saved?: object|null }} options
- *   engineName は表のエンジンの名前（初期値は aivisspeech）、saved は選んだ声（voice.json を読んだ形）
+ *   engineName は表のエンジンの名前（初期値は aivisspeech）、saved は選んだ声（current-voice.json を読んだ形）
  */
 async function setup(t, { env = {}, speakers, plan, engineName = 'aivisspeech', saved = null } = {}) {
   const dataDir = h.makeWorkDir(t);
@@ -476,7 +476,7 @@ test('初期の声は、表の defaultStyleId（AivisSpeech はまお／ノー�
   }
 });
 
-test('defaultVoice() は、エンジンの初期の声を voice.json に書く形で返す。名前と UUID が文字列でなければ null にし、読み上げに使えるスタイルがなければ null を返す', () => {
+test('defaultVoice() は、エンジンの初期の声を current-voice.json に書く形で返す。名前と UUID が文字列でなければ null にし、読み上げに使えるスタイルがなければ null を返す', () => {
   const zundamon = {
     name: 'ずんだもん',
     speaker_uuid: 'zundamon-uuid',

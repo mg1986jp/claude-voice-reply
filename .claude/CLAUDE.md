@@ -27,16 +27,17 @@
 - **入れる処理**：フック（`setup.js`）は、入っているか、ポートで何が動いているか、前提が足りるかを確かめてから、`setup-worker.js` をフックから切り離して起動し、すぐに答える。落とす、照らす、展開する、起動して確かめる、止める、は `setup-worker.js` が行う（`engines/installer.js`）。Claude Code を閉じても、入れる処理は続く
 - **状態**：進み具合と結果は、データフォルダの `engines/（名前）/state.json` に書く。書くのは入れる処理（`setup-worker.js` のプロセス。`engines/installer.js` と `engines/initial-voice.js` を含む）だけで、別の名前で書いてから置き換える。同じエンジンを2つの処理で同時に入れないよう、入れている間は `install.lock`（処理の pid）を置く。入っているかは、実行ファイルがあることに加えて、`state.json` が表の版をその場所に入れて確かめ終えたこと（`done`）を示すかで見る（確かめ終える前に止まったエンジンは、次の `install` で入れ直す）
 - **エンジンは止める**：入れる処理は、エンジンを起動して `/version`・`/engine_manifest`・`/speakers` を確かめたら止める（この実行で起動したエンジンは、`/version` の版が表の版かも確かめる）。動かすのは、選んだ声のエンジンだけにするため（使っていないエンジンが動きっぱなしで、メモリを使い続けないように）。選んだ声のエンジンを動かす処理は、まだない（ロードマップの4回目の PR と #29）
-- **初期の声**：入れ終えたら、`setup-worker.js` が `scripts/engines/initial-voice.js` で、まだ声を選んでいない人（データフォルダに `voice.json` がない人）に、そのエンジンの初期の声（表の `voice.defaultStyleId`）を書く。ただし、表の `DEFAULT_VOICE_ENGINE` 以外のエンジンを入れたときに、`DEFAULT_VOICE_ENGINE` がそのとき応答していれば書かない（声を選んでいない人は、その声を聞いているため）。すでに選んでいる人の声は変えない（「選んだ声（`voice.json`）」を参照）。どうしたか（書いた、書かなかった、書けなかったときはその理由）は `state.json` の `voice` に書き足し、`setup-text.js` が status と一覧に出す（書かなかったときは、`VOICE_REPLY_ENGINE` で選べることも出す）。書けなくても、入れる処理は失敗にしない
+- **初期の声**：入れ終えたら、`setup-worker.js` が `scripts/engines/initial-voice.js` で、まだ声を選んでいない人（データフォルダに `current-voice.json` がない人）に、そのエンジンの初期の声（表の `voice.defaultStyleId`）を書く。ただし、表の `DEFAULT_VOICE_ENGINE` 以外のエンジンを入れたときに、`DEFAULT_VOICE_ENGINE` がそのとき応答していれば書かない（声を選んでいない人は、その声を聞いているため）。すでに選んでいる人の声は変えない（「選んだ声（`current-voice.json`）」を参照）。どうしたか（書いた、書かなかった、書けなかったときはその理由）は `state.json` の `voice` に書き足し、`setup-text.js` が status と一覧に出す（書かなかったときは、`VOICE_REPLY_ENGINE` で選べることも出す）。書けなくても、入れる処理は失敗にしない
 - **エンジンの見分け方**：ポートの `/engine_manifest` の uuid を、表の uuid と比べる（同じなら、アプリなどが動かしているものでも、そのエンジンとして使う）
 - **エンジンの出力**：起動したエンジンの標準出力は捨て、標準エラー出力だけを `engine.log` に書く。どちらのエンジンも、アクセスログ（読んだ文章が URL の中に入る）を標準出力に出すため。起動に失敗したときは、`engine.log` と、エンジンが自分で書くログ（表の `logFiles`。AivisSpeech Engine は標準エラー出力にほとんど何も出さず、自分のデータの `Logs` に書く）の両方を案内する
 - **配布物の sha256**：GitHub の API（リリースのアセットの `digest`）から取って表に書き、落とした配布物で計算した値とも照らしてから書く
 - **落とし方**：Node の `fetch` で落とすので、Mac で隔離の印（`com.apple.quarantine`）は付かず、Gatekeeper の確認は出ない（どちらのエンジンも Apple の公証を受けていない）。展開は OS に入っている tar（bsdtar）で行い、7z を読むツールは足さない
 
-### 選んだ声（`voice.json`）
+### 選んだ声（`current-voice.json`）
 
-- **中身と読み方**：データフォルダの `voice.json` に、選んだ声（エンジン名、話者の UUID、スタイル ID、表示用の名前、OS の声の名前）を持つ。読むのは `scripts/lib/voice-settings.js` の `readVoice()` だけで、形が合わなければ、声を選んでいないものとして扱う。環境変数（`VOICE_REPLY_ENGINE`、`VOICE_REPLY_（接頭辞）_STYLE`、`VOICE_REPLY_MAC_VOICE`、`VOICE_REPLY_WIN_VOICE`）は、ファイルより先に効かせる
+- **中身と読み方**：データフォルダの `current-voice.json` に、選んだ声（エンジン名、話者の UUID、スタイル ID、表示用の名前、OS の声の名前）を持つ。読むのは `scripts/lib/voice-settings.js` の `readVoice()` だけで、形が合わなければ、声を選んでいないものとして扱う。環境変数（`VOICE_REPLY_ENGINE`、`VOICE_REPLY_（接頭辞）_STYLE`、`VOICE_REPLY_MAC_VOICE`、`VOICE_REPLY_WIN_VOICE`）は、ファイルより先に効かせる
 - **書き方**：書く人が同時に書いても、書きかけを読まれず、選んだ声が消えないようにする。setup の worker は、別の名前に書いてからハードリンクで作る（`writeVoiceIfAbsent()`。すでにあれば上書きしない）。声を選ぶ画面（#29）は、別の名前に書いてから rename で置き換える（いつも上書きする）
+- **ファイルの名前**：0.9.0 までは `voice.json` だった。中身が「今選んでいる声」の記録なので、0.10.0 で `current-voice.json` に変えた。使っている人はいない前提で、古い名前からは移さない
 - **保存したスタイルがないとき**：同じ話者で同じ名前のスタイル、同じ話者の最初のスタイル、エンジンの初期の声、読み上げ用の最初のスタイルの順に探す（`scripts/voices/engine-voice.js` の `styleChoices()`）
 
 ### エンジンの声の音の鳴らし方

@@ -13,7 +13,7 @@
  *                               持たない声では、時間の上限を設けない
  *
  * どの声で読むか（環境変数 VOICE_REPLY_ENGINE）:
- *   auto（初期値）  選んだ声（データフォルダの voice.json。lib/voice-settings.js）のエンジンが短い時間で応答すればその声、
+ *   auto（初期値）  選んだ声（データフォルダの current-voice.json。lib/voice-settings.js）のエンジンが短い時間で応答すればその声、
  *                   応答しなければ OS の声。OS の声を選んでいれば OS の声。
  *                   声を選んでいないとき（選んだエンジンが表にないときも）は、DEFAULT_VOICE_ENGINE（AivisSpeech Engine）で同じように決める。
  *                   エンジンの声が 1 文目の音を鳴らし始める前に失敗したら（音を鳴らすプロセスを起動できない、WAV を読み込めないときも）、
@@ -78,7 +78,7 @@ class EngineVoiceWithFallback {
 /**
  * 実行中の OS の声を返す。対応していない OS では null。
  * 読み上げが動く OS かどうか（エンジンの声の音を鳴らせるのも同じ OS だけ）を確かめるのにも使う。
- * @param {string|null} savedName  選んだ OS の声の名前（voice.json の osVoice）。環境変数のほうが先に効く
+ * @param {string|null} savedName  選んだ OS の声の名前（current-voice.json の osVoice）。環境変数のほうが先に効く
  */
 function getOsVoice(env = process.env, savedName = null) {
   switch (process.platform) {
