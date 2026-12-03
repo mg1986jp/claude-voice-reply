@@ -72,6 +72,10 @@ function hasVoiceFile(dataDir) {
 function writeVoiceIfAbsent(dataDir, voice) {
   const temp = path.join(dataDir, `voice.json.${process.pid}.tmp`);
   fs.mkdirSync(dataDir, { recursive: true });
+  // 前に同じ pid の処理が、voice.json を作ったあと一時ファイルを消す前に落ちていると、一時ファイルが voice.json と同じ中身を
+  // 指して（ハードリンクのまま）残っている。そのまま書くと voice.json まで書き換わるので、先に消してから、新しいファイルとして書く
+  // （消すのは一時ファイルの名前だけで、voice.json は変わらない）
+  fs.rmSync(temp, { force: true });
   try {
     fs.writeFileSync(temp, `${JSON.stringify(voice, null, 2)}\n`);
     return linkUnlessExists(temp, getVoiceFile(dataDir));

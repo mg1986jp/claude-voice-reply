@@ -102,6 +102,23 @@ test('writeVoiceIfAbsent() は、voice.json を作れないとき（すでにあ
   assert.deepEqual(fs.readdirSync(dataDir), []);
 });
 
+test('前の worker が、voice.json を作ったあと一時ファイルを消す前に落ちて、一時ファイルが voice.json と同じ中身を指して残っていても、voice.json は変わらない', (t) => {
+  // 同じ pid の worker が、残った一時ファイル（voice.json へのハードリンク）にそのまま書くと、voice.json の中身まで書き換わる
+  const dataDir = h.makeWorkDir(t);
+  fs.writeFileSync(voiceFile(dataDir), `${JSON.stringify(CHOSEN)}\n`);
+  fs.linkSync(voiceFile(dataDir), workerTemp(dataDir));
+  assert.equal(writeVoiceIfAbsent(dataDir, ZUNDAMON), false, 'voice.json があるので書かない');
+  assert.deepEqual(readVoice(dataDir), CHOSEN, '選んであった声のまま');
+  assert.deepEqual(fs.readdirSync(dataDir), ['voice.json'], '残っていた一時ファイルも消す');
+
+  // 一時ファイルだけが残っている（voice.json はない）ときは、消してから書く
+  const leftoverOnly = h.makeWorkDir(t);
+  fs.writeFileSync(workerTemp(leftoverOnly), 'old');
+  assert.equal(writeVoiceIfAbsent(leftoverOnly, ZUNDAMON), true);
+  assert.deepEqual(readVoice(leftoverOnly), asRead(ZUNDAMON));
+  assert.deepEqual(fs.readdirSync(leftoverOnly), ['voice.json']);
+});
+
 test('setup の worker と声を選ぶ画面が同時に書いても、どちらの順でも、画面で選んだ声が残る', (t) => {
   // 画面が先: worker が一時ファイルを書いたあと、voice.json を作る直前に、画面が voice.json を置き換える → worker は上書きしない
   const screenFirst = h.makeWorkDir(t);
