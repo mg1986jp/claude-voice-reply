@@ -28,6 +28,9 @@ const { platformOf, osRelease, freeSpace, canExtract7z } = require('./engines/pl
 const { PortState, probeEngine } = require('./engines/probe');
 const { enginePaths, isInstalled, isInstalling, readState } = require('./engines/engine-files');
 const { findProblems, assetFor } = require('./engines/installer');
+const { keeperStatus } = require('./engines/keeper-client');
+const { readRecord } = require('./engines/keeper-record');
+const { keeperMinutes } = require('./engines/keeper');
 const text = require('./engines/setup-text');
 
 const WORKER = path.join(__dirname, 'setup-worker.js');
@@ -67,6 +70,9 @@ async function engineView(engine, dataDir, machine) {
     installed: isInstalled(paths, engine),
     state: readState(paths),
     port: await probeEngine(engine),
+    keeper: await keeperStatus(engine, dataDir),
+    record: readRecord(paths),
+    idleMinutes: keeperMinutes(engine, process.env).idle,
   };
 }
 
