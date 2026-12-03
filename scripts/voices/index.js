@@ -13,13 +13,16 @@
  *                               持たない声では、時間の上限を設けない
  *
  * どの声で読むか（環境変数 VOICE_REPLY_ENGINE）:
- *   auto（初期値）  エンジン（DEFAULT_VOICE_ENGINE。AivisSpeech Engine）が短い時間で応答すればその声、応答しなければ OS の声。
+ *   auto（初期値）  選んだ声（データフォルダの voice.json。lib/voice-settings.js）のエンジンが短い時間で応答すればその声、
+ *                   応答しなければ OS の声。OS の声を選んでいれば OS の声。
+ *                   声を選んでいないとき（選んだエンジンが表にないときも）は、DEFAULT_VOICE_ENGINE（AivisSpeech Engine）で同じように決める。
  *                   エンジンの声が 1 文目の音を鳴らし始める前に失敗したら（音を鳴らすプロセスを起動できない、WAV を読み込めないときも）、
  *                   OS の声で全部読む。音を鳴らし始めたあとに失敗したら、そこでやめる
  *   エンジンの名前  いつもそのエンジンの声（エンジンの表 engines/catalog.js の name。aivisspeech、voicevox）。
  *                   エンジンが動いているかを確かめず、失敗しても OS の声に切り替えない
  *   os              いつも OS の声（Mac は say、Windows は SAPI の声）
  *   これ以外の値は auto として扱う。
+ * VOICE_REPLY_ENGINE が auto でないときは、選んだ声のエンジンより先に効く（選んだ声のスタイルは、同じエンジンのときだけ使う）。
  *
  * エンジンの声は、どのエンジンも voices/engine-voice.js で読む（エンジンごとの違いは表から引く）。エンジンを足すときは、表に足す。
  * OS の声を足すときは、このフォルダにファイルを足して、getOsVoice() で選べるようにする。
@@ -30,6 +33,8 @@ const macSay = require('./mac-say');
 const windowsSapi = require('./windows-sapi');
 const engineVoice = require('./engine-voice');
 const { ENGINES, DEFAULT_VOICE_ENGINE, findEngine } = require('../engines/catalog');
+const { getDataDir } = require('../lib/paths');
+const { readVoice } = require('../lib/voice-settings');
 
 /** VOICE_REPLY_ENGINE に書ける値 */
 const CHOICES = ['auto', 'os', ...ENGINES.map((engine) => engine.name)];
@@ -73,30 +78,43 @@ class EngineVoiceWithFallback {
 /**
  * 実行中の OS の声を返す。対応していない OS では null。
  * 読み上げが動く OS かどうか（エンジンの声の音を鳴らせるのも同じ OS だけ）を確かめるのにも使う。
+ * @param {string|null} savedName  選んだ OS の声の名前（voice.json の osVoice）。環境変数のほうが先に効く
  */
-function getOsVoice(env = process.env) {
+function getOsVoice(env = process.env, savedName = null) {
   switch (process.platform) {
     case 'darwin':
-      return macSay.create(env);
+      return macSay.create(env, savedName);
     case 'win32':
-      return windowsSapi.create(env);
+      return windowsSapi.create(env, savedName);
     default:
       return null;
   }
 }
 
 /**
- * 読み上げに使う声を選ぶ（VOICE_REPLY_ENGINE と、エンジンが応答するかで決める）。対応していない OS では null。
+ * auto のときに使うエンジン（表の 1 つ）。OS の声を選んでいるときは null。
+ * 声を選んでいないとき、選んだエンジンが表にないときは DEFAULT_VOICE_ENGINE
+ */
+function autoEngine(saved) {
+  if (saved?.engine === 'os') return null;
+  return findEngine(saved?.engine) ?? findEngine(DEFAULT_VOICE_ENGINE);
+}
+
+/**
+ * 読み上げに使う声を選ぶ（VOICE_REPLY_ENGINE、選んだ声、エンジンが応答するかで決める）。対応していない OS では null。
  * auto のときはエンジンに問い合わせるので、ほかのタブの読み上げと重ならないよう、ロックを取ってから呼ぶ
  * （ほかのタブがエンジンで音声を作っている最中に問い合わせると、応答が遅れて OS の声に切り替わるおそれがあるため）。
  */
 async function chooseVoice(env = process.env) {
-  const osVoice = getOsVoice(env);
+  const saved = readVoice(getDataDir(env));
+  const osVoice = getOsVoice(env, saved?.osVoice ?? null);
   if (!osVoice) return null;
   const requested = parseEngine(env.VOICE_REPLY_ENGINE);
   if (requested === 'os') return osVoice;
-  if (requested !== 'auto') return engineVoice.create(findEngine(requested), env);
-  const voice = engineVoice.create(findEngine(DEFAULT_VOICE_ENGINE), env);
+  if (requested !== 'auto') return engineVoice.create(findEngine(requested), env, saved);
+  const engine = autoEngine(saved);
+  if (engine === null) return osVoice;
+  const voice = engineVoice.create(engine, env, saved);
   return (await voice.isAvailable()) ? new EngineVoiceWithFallback(voice, osVoice) : osVoice;
 }
 

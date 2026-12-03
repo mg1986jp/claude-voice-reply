@@ -6,7 +6,8 @@
  * ここに、エンジンの名前で分ける書き方を入れない。
  *
  * 設定（環境変数。（接頭辞）は表の voice.envPrefix。AivisSpeech は AIVIS、VOICEVOX は VOICEVOX）:
- *   VOICE_REPLY_（接頭辞）_STYLE  スタイル ID（整数）。初期値は表の voice.defaultStyleId（AivisSpeech はまお／ノーマル）
+ *   VOICE_REPLY_（接頭辞）_STYLE  スタイル ID（整数）。選んだ声（データフォルダの voice.json。lib/voice-settings.js）より先に効く。
+ *                               どちらもなければ、表の voice.defaultStyleId（AivisSpeech はまお／ノーマル、VOICEVOX はずんだもん／ノーマル）
  *   VOICE_REPLY_（接頭辞）_SPEED  話す速さ（speedScale。0.5〜2.0、初期値は表の voice.defaultSpeed）
  *   VOICE_REPLY_（接頭辞）_URL    エンジンの URL（初期値: http://127.0.0.1:（表の port））
  *   VOICE_REPLY_PAUSE           文と文の間（秒。0〜1.5、初期値 0.4）。各文の音声の後ろに入れる無音の長さ（postPhonemeLength）。
@@ -14,7 +15,10 @@
  *                               初期の速さ 1.4 なら約 0.29 秒）。どのエンジンの声にも効く
  *
  * 使うスタイル（#resolveStyle()。エンジンの /speakers のうち、表の voice.styleTypes の種類のスタイルから、次の順に探す）:
- *   環境変数のスタイル ID、エンジンの初期の声（表の voice.defaultStyleId）、読み上げ用の最初のスタイル
+ *   環境変数のスタイル ID があるとき  その ID、エンジンの初期の声（表の voice.defaultStyleId）、読み上げ用の最初のスタイル
+ *   このエンジンの声を選んでいるとき  保存したスタイル ID、同じ話者で同じ名前のスタイル、同じ話者の最初のスタイル、
+ *                                     エンジンの初期の声、読み上げ用の最初のスタイル（#38 の「設定の持ち方」の順）
+ *   どちらでもないとき                エンジンの初期の声、読み上げ用の最初のスタイル
  *
  * 読み方:
  *   文に分け（lib/sentences.js）、1 文ずつ audio_query → synthesis で WAV を作り、一時ファイルに書いて鳴らす（lib/wav-player.js）。
@@ -154,11 +158,22 @@ function speechStyles(speakers, styleTypes) {
 /**
  * 使うスタイルの探し方（上から順に試し、最初に見つかったものを使う）。どれも、読み上げに使えるスタイルの並びを受け取り、
  * 見つかったスタイルか undefined を返す
+ * @param {object} voice             表の voice
+ * @param {number|null} envStyleId  環境変数のスタイル ID（ないときは null）
+ * @param {object|null} saved       選んだ声（このエンジンの声を選んでいないときは null）
  */
-function styleChoices(voice, envStyleId) {
+function styleChoices(voice, envStyleId, saved) {
   const byId = (id) => (styles) => styles.find((style) => style.id === id);
   const fallbacks = [byId(voice.defaultStyleId), (styles) => styles[0]];
-  return envStyleId === null ? fallbacks : [byId(envStyleId), ...fallbacks];
+  if (envStyleId !== null) return [byId(envStyleId), ...fallbacks];
+  if (saved === null) return fallbacks;
+  const sameSpeaker = (style) => saved.speakerUuid !== null && style.speakerUuid === saved.speakerUuid;
+  return [
+    byId(saved.styleId),
+    (styles) => styles.find((style) => sameSpeaker(style) && saved.styleName !== null && style.name === saved.styleName),
+    (styles) => styles.find(sameSpeaker),
+    ...fallbacks,
+  ];
 }
 
 /** ファイルを消す。既に無い場合などは無視する */
@@ -334,17 +349,18 @@ class EngineVoice {
 }
 
 /**
- * エンジンの表の 1 つ（voice を持つもの）と、環境変数の設定から作る
- * @param {object} engine  エンジンの表（engines/catalog.js）の 1 つ
+ * エンジンの表の 1 つ（voice を持つもの）と、環境変数の設定、選んだ声から作る
+ * @param {object} engine       エンジンの表（engines/catalog.js）の 1 つ
+ * @param {object|null} saved  選んだ声（lib/voice-settings.js の readVoice()）。ほかのエンジンの声のときは使わない
  */
-function create(engine, env) {
+function create(engine, env, saved = null) {
   const { voice } = engine;
   const setting = (key) => env[`VOICE_REPLY_${voice.envPrefix}_${key}`];
   const dataDir = getDataDir(env);
   return new EngineVoice({
     engine,
     baseUrl: parseUrl(setting('URL'), `http://127.0.0.1:${engine.port}`),
-    choices: styleChoices(voice, parseStyleId(setting('STYLE'))),
+    choices: styleChoices(voice, parseStyleId(setting('STYLE')), saved?.engine === engine.name ? saved : null),
     speed: parseSpeed(setting('SPEED'), voice.defaultSpeed),
     pause: parsePause(env.VOICE_REPLY_PAUSE),
     audioDir: dataDir ? getAudioDir(dataDir) : path.join(os.tmpdir(), 'voice-reply-audio'),
