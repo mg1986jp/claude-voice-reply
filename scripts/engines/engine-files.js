@@ -7,6 +7,7 @@
  *   （版）.download    落とす途中の配布物（分かれているときは、つないだもの）。展開が終わったら消す
  *   state.json         setup の状態（進み具合と結果）。書くのは、入れる処理（setup-worker.js）だけ
  *   install.lock       入れている途中の印。入れる処理のプロセスの番号（pid）が入っている。同じエンジンを 2 つの処理で同時に入れないため
+ *   install.lock.（pid）.stale  残った印を回収している途中のもの（acquireLock()）。回収の途中で処理が止まると残るが、次の install の邪魔はしない
  *   engine.log         エンジンの標準エラー出力。起動のたびに作り直す（標準出力は捨てる。アクセスログに、読んだ文章が入るため）
  *
  * データフォルダは、プラグインを更新しても残り、アンインストールで消える（lib/paths.js）。
@@ -85,14 +86,19 @@ function isAlive(pid) {
   }
 }
 
-/** 入れている途中の印に入っている pid。印がないとき、pid として読めないときは null */
-function lockOwner(paths) {
+/** 印のファイルに入っている pid。ファイルがないとき、pid として読めないときは null */
+function pidIn(file) {
   try {
-    const pid = Number(fs.readFileSync(paths.lock, 'utf8').trim());
+    const pid = Number(fs.readFileSync(file, 'utf8').trim());
     return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
   } catch {
     return null;
   }
+}
+
+/** 入れている途中の印に入っている pid。印がないとき、pid として読めないときは null */
+function lockOwner(paths) {
+  return pidIn(paths.lock);
 }
 
 /** 入れている途中か（印があり、その pid のプロセスが動いている） */
@@ -113,10 +119,38 @@ function linkIfAbsent(from, to) {
 }
 
 /**
+ * 前の処理が途中で終わって残った印（stalePid のプロセスが動いていないと確かめた印）を回収し、このプロセスの印を作る。作れたら true。
+ * 残った印は、消さずに、このプロセスだけの名前（install.lock.（pid）.stale）に移す。名前を変えられるのは 1 つのプロセスだけなので、
+ * 2 つのプロセスが同じ残った印を見つけても、回収するのは 1 つだけになる（消してから作り直すと、あとから消した側が、
+ * 先に回収した側の新しい印を消して、両方が印を取れてしまう）。
+ * - 移したものの pid が stalePid と同じなら、残った印なので消して、印を作り直す
+ * - 違えば、確かめたあとに、ほかのプロセスが回収して作った印を移してしまったので、元に戻して false を返す
+ * - 移すときに、印がもうなければ（ENOENT）、ほかのプロセスが先に回収したので、印を作るのを 1 回だけ試す
+ * 回収の途中で処理が止まって .stale のファイルが残っても、印の場所には何も残らない（次の install は、そのまま印を作れる）
+ */
+function reclaimStaleLock(paths, temp, stalePid) {
+  const moved = `${paths.lock}.${process.pid}.stale`;
+  try {
+    fs.renameSync(paths.lock, moved);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    return linkIfAbsent(temp, paths.lock);
+  }
+  if (pidIn(moved) !== stalePid) {
+    // 戻せないのは、その間に、さらにほかのプロセスが印を作ったとき（このプロセスは、どちらにしても印を取らない）
+    linkIfAbsent(moved, paths.lock);
+    fs.rmSync(moved, { force: true });
+    return false;
+  }
+  fs.rmSync(moved, { force: true });
+  return linkIfAbsent(temp, paths.lock);
+}
+
+/**
  * 入れている途中の印を、このプロセスの pid で作る。ほかのプロセスが入れている途中なら false。
  * 印は、pid を書いた別の名前のファイルからハードリンクで作る（すでにあれば失敗するので、2 つのプロセスが同時に作っても 1 つだけが取れる。
  * pid を書く前の空の印を、ほかのプロセスに読まれることもない）。
- * 前の処理が途中で終わって残った印（その pid のプロセスが動いていない）は、消してから 1 回だけ作り直す。
+ * 前の処理が途中で終わって残った印（その pid のプロセスが動いていない）は、回収してから作り直す（reclaimStaleLock()）。
  * 印を作れないとき（ハードリンクを作れないディスクなど）は、例外を投げる
  */
 function acquireLock(paths) {
@@ -125,9 +159,9 @@ function acquireLock(paths) {
   fs.writeFileSync(temp, String(process.pid));
   try {
     if (linkIfAbsent(temp, paths.lock)) return true;
-    if (isInstalling(paths)) return false;
-    fs.rmSync(paths.lock, { force: true });
-    return linkIfAbsent(temp, paths.lock);
+    const owner = lockOwner(paths);
+    if (owner !== null && isAlive(owner)) return false;
+    return reclaimStaleLock(paths, temp, owner);
   } finally {
     fs.rmSync(temp, { force: true });
   }

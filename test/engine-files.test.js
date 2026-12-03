@@ -163,6 +163,111 @@ test('acquireLock は、動いている処理の印があれば false を返し�
   assert.deepEqual(fs.readdirSync(paths.base), ['install.lock']);
 });
 
+test('acquireLock は、残った印を回収する間に、ほかのプロセスが割り込んでも、印を取るのは 1 つのプロセスだけにする', (t) => {
+  fakeKill(t, { 4242: 'ESRCH' });
+  /** 印の場所に、pid を書いたファイルを置く（ほかのプロセスが印を作ったことにする） */
+  const plantLock = (file, pid) => fs.writeFileSync(file, String(pid));
+  // [説明, 残った印（pid 4242）を移すときに起こすこと, acquireLock の結果, そのあとの印の pid]
+  // pid 4141 と 4343 は、動いているほかのプロセス
+  const cases = [
+    [
+      '移す前に、ほかのプロセスが先に回収し、まだ印を作っていない（印を作るのを 1 回だけ試して、取れる）',
+      (_real, [from]) => {
+        fs.rmSync(from);
+        throw h.fsError('ENOENT');
+      },
+      true,
+      process.pid,
+    ],
+    [
+      '移す前に、ほかのプロセスが先に回収して、印を作っていた（取らない）',
+      // 残った印がなくなり、ほかのプロセスの印ができている
+      (_real, [from]) => {
+        plantLock(from, 4141);
+        throw h.fsError('ENOENT');
+      },
+      false,
+      4141,
+    ],
+    [
+      '確かめたあとに、ほかのプロセスが回収して作った印を、移してしまった（元に戻して、取らない）',
+      (real, args) => {
+        plantLock(args[0], 4141);
+        return real(...args);
+      },
+      false,
+      4141,
+    ],
+  ];
+  for (const [label, onRename, expected, owner] of cases) {
+    const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+    fs.mkdirSync(paths.base, { recursive: true });
+    plantLock(paths.lock, 4242);
+    const restore = h.hookFs('renameSync', { [paths.lock]: { 1: onRename } });
+    try {
+      assert.equal(files.acquireLock(paths), expected, label);
+    } finally {
+      restore();
+    }
+    assert.equal(fs.readFileSync(paths.lock, 'utf8'), String(owner), `${label}: 印の pid`);
+    assert.deepEqual(fs.readdirSync(paths.base), ['install.lock'], `${label}: 作業用のファイルを残さない`);
+  }
+});
+
+test('acquireLock は、移してしまった印を戻せないとき（その間に、さらにほかのプロセスが印を作った）も、印を取らない', (t) => {
+  fakeKill(t, { 4242: 'ESRCH' });
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  fs.mkdirSync(paths.base, { recursive: true });
+  fs.writeFileSync(paths.lock, '4242');
+  // pid 4141 のプロセスが回収して作った印を移し、その間に pid 4343 のプロセスが印を作った
+  const anotherTookOver = (real, args) => {
+    fs.writeFileSync(args[0], '4141');
+    real(...args);
+    fs.writeFileSync(args[0], '4343');
+  };
+  const restore = h.hookFs('renameSync', { [paths.lock]: { 1: anotherTookOver } });
+  try {
+    assert.equal(files.acquireLock(paths), false);
+  } finally {
+    restore();
+  }
+  assert.equal(fs.readFileSync(paths.lock, 'utf8'), '4343');
+  assert.deepEqual(fs.readdirSync(paths.base), ['install.lock']);
+});
+
+test('acquireLock は、回収の途中で止まった処理が .stale のファイルを残していても、印を回収して作れる', (t) => {
+  fakeKill(t, { 4242: 'ESRCH', 9999: 'ESRCH' });
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  fs.mkdirSync(paths.base, { recursive: true });
+  // 止まった処理が残したもの（ほかの pid のものと、このプロセスと同じ pid だった処理のもの）
+  const otherStale = `${paths.lock}.9999.stale`;
+  fs.writeFileSync(otherStale, '4242');
+  fs.writeFileSync(`${paths.lock}.${process.pid}.stale`, '4242');
+  // 移したあと、消す前に止まった（印の場所には何もない）
+  assert.equal(files.acquireLock(paths), true, '印の場所に何もない');
+  assert.equal(fs.readFileSync(paths.lock, 'utf8'), `${process.pid}`);
+  // 残った印もあるとき
+  fs.writeFileSync(paths.lock, '4242');
+  fs.writeFileSync(`${paths.lock}.${process.pid}.stale`, '4242');
+  assert.equal(files.acquireLock(paths), true, '残った印も回収する');
+  assert.equal(fs.readFileSync(paths.lock, 'utf8'), `${process.pid}`);
+  assert.deepEqual(fs.readdirSync(paths.base).sort(), ['install.lock', 'install.lock.9999.stale'], 'ほかのプロセスの .stale には触らない');
+});
+
+test('acquireLock は、残った印を移せないとき（ENOENT のほか）は、例外を投げ、作業用のファイルを残さない', (t) => {
+  fakeKill(t, { 4242: 'ESRCH' });
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  fs.mkdirSync(paths.base, { recursive: true });
+  fs.writeFileSync(paths.lock, '4242');
+  const restore = h.hookFs('renameSync', { [paths.lock]: { 1: h.throws('EPERM') } });
+  try {
+    assert.throws(() => files.acquireLock(paths), { code: 'EPERM' });
+  } finally {
+    restore();
+  }
+  assert.deepEqual(fs.readdirSync(paths.base), ['install.lock']);
+});
+
 test('acquireLock は、印を作れないとき（ハードリンクを作れないディスクなど）は例外を投げ、作業用のファイルを残さない', (t) => {
   const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
   t.mock.method(fs, 'linkSync', () => {
