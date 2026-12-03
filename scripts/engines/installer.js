@@ -164,17 +164,27 @@ class StateWriter {
 
 /**
  * 落としたものを handle に書き足す。書けなければ、ディスクのことを伝える SetupError を投げる
- * （落とす側の失敗（ネットワーク）と分けるため、書き込みの失敗は、ここで SetupError にする）
+ * （落とす側の失敗（ネットワーク）と分けるため、書き込みの失敗は、ここで SetupError にする）。
+ * 1 回の書き込みで全部を書けるとは限らない（書けた量は bytesWritten）ので、書けなかった残りを、全部書けるまで続けて書く。
+ * 1 回の書き込みで 1 バイトも進まなければ、書き込みの失敗にする（止まらずに書き続けないため）
  */
 async function writeChunk(handle, chunk, file, folder) {
-  try {
-    await handle.write(chunk);
-  } catch (err) {
-    // 前提の確かめのあとに、ほかのものがディスクを使ったときなど（ディスクの空きを作れば直る）
-    if (err.code === 'ENOSPC') {
-      throw new SetupError(`${file.name} を落とす途中で、ディスクの空きがなくなった。${folder} のあるディスクに空きを作ってから、もう一度入れる。`);
+  const cannotWrite = (reason) =>
+    new SetupError(`${file.name} を ${folder} に書けなかった（${reason}）。データフォルダ（${folder}）に書き込めるかを確かめてから、もう一度入れる。`);
+  let written = 0;
+  while (written < chunk.length) {
+    let bytesWritten;
+    try {
+      ({ bytesWritten } = await handle.write(chunk, written, chunk.length - written));
+    } catch (err) {
+      // 前提の確かめのあとに、ほかのものがディスクを使ったときなど（ディスクの空きを作れば直る）
+      if (err.code === 'ENOSPC') {
+        throw new SetupError(`${file.name} を落とす途中で、ディスクの空きがなくなった。${folder} のあるディスクに空きを作ってから、もう一度入れる。`);
+      }
+      throw cannotWrite(err.message);
     }
-    throw new SetupError(`${file.name} を ${folder} に書けなかった（${err.message}）。データフォルダ（${folder}）に書き込めるかを確かめてから、もう一度入れる。`);
+    if (bytesWritten === 0) throw cannotWrite('1 回の書き込みで、1 バイトも進まなかった');
+    written += bytesWritten;
   }
 }
 

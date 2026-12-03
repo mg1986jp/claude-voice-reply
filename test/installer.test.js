@@ -479,6 +479,42 @@ test('install は、落とす途中でつながりが切れたとき、ディス
   }
 });
 
+test('install は、落としたものを一度に書けなくても、残りを続けて書く。1 回の書き込みで 1 バイトも進まなければ、書き込みの失敗にする', async (t) => {
+  // 毎回、頼まれた量の半分（端数は切り上げ）だけを書けるディスク
+  const realOpen = fs.promises.open;
+  const half = await setUp(t);
+  const openHalf = t.mock.method(fs.promises, 'open', async (...args) => {
+    const handle = await realOpen(...args);
+    return {
+      write: (buffer, offset = 0, length = buffer.length - offset) => handle.write(buffer, offset, Math.ceil(length / 2)),
+      close: () => handle.close(),
+    };
+  });
+  try {
+    await half.run();
+  } finally {
+    openHalf.mock.restore();
+  }
+  assert.equal(readState(half.paths).status, 'done');
+  // 違うときに、大きな Buffer どうしの差分を作らないよう、大きさと sha256 で比べる
+  const digest = (buffer) => ({ bytes: buffer.length, sha256: crypto.createHash('sha256').update(buffer).digest('hex') });
+  assert.deepEqual(half.archives.map(digest), [digest(Buffer.concat(PARTS.map(([, content]) => content)))], '落としたものを、欠けずに書いてから展開する');
+
+  // 書き込みが 1 バイトも進まないディスク（止まらずに書き続けない）
+  const stuck = await setUp(t);
+  const openStuck = t.mock.method(fs.promises, 'open', async () => ({ write: async () => ({ bytesWritten: 0 }), close: async () => {} }));
+  try {
+    await stuck.run();
+  } finally {
+    openStuck.mock.restore();
+  }
+  assert.equal(
+    readState(stuck.paths).error,
+    `fake-engine.7z.001 を ${stuck.paths.base} に書けなかった（1 回の書き込みで、1 バイトも進まなかった）。データフォルダ（${stuck.paths.base}）に書き込めるかを確かめてから、もう一度入れる。`,
+  );
+  assert.deepEqual(stuck.archives, [], '展開しない');
+});
+
 test('install は、落とす途中で 60 秒のあいだ何も届かなければやめる', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const ctx = await setUp(t, { plan: { [releasePath(AIVISSPEECH, PARTS[0][0])]: github.hold } });
