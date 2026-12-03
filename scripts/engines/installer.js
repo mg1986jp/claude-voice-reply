@@ -173,12 +173,12 @@ async function downloadFile(url, file, handle, onBytes) {
     timer = setTimeout(() => abort.abort(), STALL_TIMEOUT_MS);
   };
   restartTimer();
+  const hash = crypto.createHash('sha256');
   try {
     const response = await fetch(url, { signal: abort.signal });
     if (!response.ok) {
       throw new SetupError(`${file.name} を落とせなかった（HTTP ${response.status}）。しばらくしてから、もう一度入れる。`);
     }
-    const hash = crypto.createHash('sha256');
     let size = 0;
     for await (const chunk of response.body) {
       restartTimer();
@@ -190,7 +190,6 @@ async function downloadFile(url, file, handle, onBytes) {
     if (size !== file.size) {
       throw new SetupError(`${file.name} の大きさが、このプラグインに書いてある大きさと合わない（落としたのは ${size} バイト、書いてあるのは ${file.size} バイト）。もう一度入れる。`);
     }
-    return hash.digest('hex');
   } catch (err) {
     if (err instanceof SetupError) throw err;
     if (abort.signal.aborted) {
@@ -202,6 +201,7 @@ async function downloadFile(url, file, handle, onBytes) {
   } finally {
     clearTimeout(timer);
   }
+  return hash.digest('hex');
 }
 
 /** 配布物を落とし（分かれていれば順につなぎ）、ファイルごとに表の sha256 と比べる（流れの 3） */
