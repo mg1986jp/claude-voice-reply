@@ -42,7 +42,7 @@ async function main() {
   }
   if (!locked) return;
   try {
-    if (!isInstalled(paths)) await install(engine, paths, { platform: process.platform, arch: process.arch });
+    if (!isInstalled(paths, engine)) await install(engine, paths, { platform: process.platform, arch: process.arch });
   } finally {
     releaseLock(paths);
   }

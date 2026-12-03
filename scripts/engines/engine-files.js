@@ -2,7 +2,7 @@
  * データフォルダの中の、エンジンのファイル（置き場所、setup の状態、入れている途中の印）
  *
  * 置き場所（（データフォルダ）/engines/（エンジン名）/ の下）:
- *   （版）/            エンジンのフォルダ。展開が終わってから、この名前にする（この中に実行ファイルがあれば、入っている）
+ *   （版）/            エンジンのフォルダ。展開が終わってから、この名前にする（入っているかは isInstalled() で見る）
  *   （版）.partial/    展開の途中
  *   （版）.download    落とす途中の配布物（分かれているときは、つないだもの）。展開が終わったら消す
  *   state.json         setup の状態（進み具合と結果）。書くのは、入れる処理（setup-worker.js）だけ
@@ -32,9 +32,20 @@ function enginePaths(dataDir, engine, platform = process.platform) {
   };
 }
 
-/** 表の版が入っているか（エンジンのフォルダに実行ファイルがあるか） */
-function isInstalled(paths) {
-  return fs.existsSync(paths.executable);
+/**
+ * 表の版が入っているか。エンジンのフォルダに実行ファイルがあり、state.json が、表の版をその場所に入れて確かめ終えたこと
+ * （status が done、version が表の版、installDir がエンジンのフォルダ）を示すときだけ true。
+ * 展開したフォルダの名前を変えたあと、確かめ終える前に処理が止まったとき（PC が落ちたなど）は、実行ファイルがあっても
+ * 入っていないとする（次の install で入れ直す。入れる処理は、名前を変える前に、残ったエンジンのフォルダを消す）
+ */
+function isInstalled(paths, engine) {
+  const state = readState(paths);
+  return (
+    state?.status === 'done' &&
+    state.version === engine.version &&
+    state.installDir === paths.install &&
+    fs.existsSync(paths.executable)
+  );
 }
 
 /** setup の状態。ないとき、読めないときは null */

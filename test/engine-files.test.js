@@ -44,13 +44,28 @@ test('enginePaths は、データフォルダの engines/（名前）の下の�
   assert.deepEqual(files.enginePaths('/data', AIVISSPEECH), files.enginePaths('/data', AIVISSPEECH, process.platform));
 });
 
-test('isInstalled は、エンジンのフォルダに実行ファイルがあるときだけ true を返す', (t) => {
+test('isInstalled は、実行ファイルがあり、state.json が、表の版をその場所に入れて確かめ終えたことを示すときだけ true を返す', (t) => {
   const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
-  assert.equal(files.isInstalled(paths), false, 'フォルダがない');
+  assert.equal(files.isInstalled(paths, AIVISSPEECH), false, 'エンジンのフォルダも state.json もない');
   fs.mkdirSync(paths.install, { recursive: true });
-  assert.equal(files.isInstalled(paths), false, 'フォルダだけある（展開の途中で失敗して残ったものなど）');
-  fs.writeFileSync(paths.executable, '');
-  assert.equal(files.isInstalled(paths), true);
+  const done = { status: 'done', version: '1.3.0', installDir: paths.install };
+  const placeState = (state) => ({ true: () => fs.rmSync(paths.state, { force: true }), false: () => files.writeState(paths, state) });
+  const placeExecutable = { true: () => fs.writeFileSync(paths.executable, ''), false: () => fs.rmSync(paths.executable, { force: true }) };
+  // [説明, state.json の中身（null なら置かない）, 実行ファイルがあるか, 入っているか]
+  const cases = [
+    ['state.json がない（名前を変えたあと、状態を書く前に止まった）', null, true, false],
+    ['確かめている途中で止まった（PC が落ちたなど）', { ...done, status: 'installing', step: 'start' }, true, false],
+    ['入れられず、エンジンのフォルダを消せずに残った', { ...done, status: 'failed' }, true, false],
+    ['ほかの版を入れた', { ...done, version: '1.2.0' }, true, false],
+    ['ほかの場所に入れた（データフォルダの場所が変わったなど）', { ...done, installDir: path.join('/elsewhere', '1.3.0') }, true, false],
+    ['確かめ終えたが、実行ファイルがない', done, false, false],
+    ['確かめ終えて、実行ファイルがある', done, true, true],
+  ];
+  for (const [label, state, hasExecutable, expected] of cases) {
+    placeState(state)[String(state === null)]();
+    placeExecutable[String(hasExecutable)]();
+    assert.equal(files.isInstalled(paths, AIVISSPEECH), expected, label);
+  }
 });
 
 test('readState は state.json を読み、ないとき、JSON として読めないとき、オブジェクトでないときは null を返す', (t) => {

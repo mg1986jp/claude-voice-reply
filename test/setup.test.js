@@ -103,13 +103,18 @@ const viewOf = (engine, dataDir, fields = {}) => ({
 /** データフォルダ（まだないフォルダ） */
 const newDataDir = (t) => path.join(h.makeWorkDir(t), 'data');
 
-/** エンジンが入っていることにする（実行ファイルを置く） */
-function plantInstalled(dataDir, engine) {
+/** エンジンのフォルダに実行ファイルを置き、state.json に state を書く */
+function plantEngine(dataDir, engine, state) {
   const paths = enginePaths(dataDir, engine, 'darwin');
   fs.mkdirSync(paths.install, { recursive: true });
   fs.writeFileSync(paths.executable, '');
+  fs.writeFileSync(paths.state, JSON.stringify(state));
   return paths;
 }
+
+/** エンジンが入っていることにする（実行ファイルを置き、表の版をその場所に入れて確かめ終えたことを state.json に書く） */
+const plantInstalled = (dataDir, engine) =>
+  plantEngine(dataDir, engine, { status: 'done', version: engine.version, installDir: enginePaths(dataDir, engine, 'darwin').install });
 
 test('引数なしでは一覧、status では進み具合、エンジン名では説明を出し、何も落とさない。データフォルダがなければ作る', async (t) => {
   // [説明, 引数, 期待する文]
@@ -154,12 +159,25 @@ test('データフォルダが渡されないとき、Mac と Windows 以外の 
 test('一覧は、エンジンのポートで動いているもの、入っているか、setup の状態を集めて出す', async (t) => {
   const dataDir = newDataDir(t);
   const engine = await startFakeEngine(t);
-  plantInstalled(dataDir, VOICEVOX);
-  const state = { status: 'failed', step: 'download' };
-  fs.writeFileSync(enginePaths(dataDir, VOICEVOX, 'darwin').state, JSON.stringify(state));
+  const state = readState(plantInstalled(dataDir, VOICEVOX));
   const result = await runSetup(t, { dataDir, pc: { routes: { 'http://127.0.0.1:10101': engine.url }, freeBytes: null } });
   const views = [viewOf(AIVISSPEECH, dataDir, { port: PortState.RUNNING }), viewOf(VOICEVOX, dataDir, { installed: true, state })];
   assert.equal(messageOf(result), text.listText(views, { ...MACHINE, freeBytes: null }));
+});
+
+test('実行ファイルがあっても、確かめ終える前に止まったエンジンは、一覧で入っていないと出し、install で入れ直す', async (t) => {
+  const dataDir = newDataDir(t);
+  // 展開したフォルダの名前を変えたあと、確かめ終える前に、入れる処理が止まった（PC が落ちたなど）
+  const state = readState(plantEngine(dataDir, AIVISSPEECH, { status: 'installing', step: 'start', version: '1.3.0' }));
+  const list = await runSetup(t, { dataDir });
+  const views = [viewOf(AIVISSPEECH, dataDir, { state }), viewOf(VOICEVOX, dataDir)];
+  assert.equal(messageOf(list), text.listText(views, MACHINE));
+  const install = await runSetup(t, { input: inputWith({ command_args: 'aivisspeech install' }), dataDir });
+  assert.equal(messageOf(install), text.installStartedText(AIVISSPEECH));
+  assert.deepEqual(
+    install.spawned.map((child) => child.args),
+    [[WORKER, 'aivisspeech']],
+  );
 });
 
 test('install は、前提を確かめてから、入れる処理をフックから切り離して起動し、入れ始めたことを伝える', async (t) => {
@@ -203,10 +221,11 @@ test('install は、入れている途中、もう入っている、もう動い
   for (const [label, prepare, pc, expected] of cases) {
     const dataDir = newDataDir(t);
     prepare(dataDir);
+    const before = readState(enginePaths(dataDir, AIVISSPEECH, 'darwin'));
     const result = await runSetup(t, { input: inputWith({ command_args: 'aivisspeech install' }), dataDir, pc });
     assert.equal(messageOf(result), expected(dataDir), label);
     assert.deepEqual(result.spawned, [], `${label}: 入れる処理は起動しない`);
-    assert.equal(readState(enginePaths(dataDir, AIVISSPEECH, 'darwin')), null, `${label}: 状態は書かない`);
+    assert.deepEqual(readState(enginePaths(dataDir, AIVISSPEECH, 'darwin')), before, `${label}: 状態は変えない`);
   }
 });
 

@@ -64,7 +64,7 @@ async function engineView(engine, dataDir, machine) {
     paths,
     asset: assetFor(engine, machine.platform, machine.arch),
     installing: isInstalling(paths),
-    installed: isInstalled(paths),
+    installed: isInstalled(paths, engine),
     state: readState(paths),
     port: await probeEngine(engine),
   };

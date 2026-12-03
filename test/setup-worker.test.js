@@ -62,13 +62,30 @@ test('入っていなければ、入れる処理を動かして結果を state.j
   assert.deepEqual(fs.readdirSync(paths.base), ['state.json'], '印と途中のファイルは残さない');
 });
 
-test('フックが確かめたあとに、ほかの処理が入れ終えていたら、何もせずに終わる', async (t) => {
-  const dataDir = h.makeWorkDir(t);
+/** エンジンのフォルダに実行ファイルを置き、state.json に state を書く */
+function plantEngine(dataDir, state) {
   const paths = pathsOf(dataDir);
   fs.mkdirSync(paths.install, { recursive: true });
   fs.writeFileSync(paths.executable, '');
+  fs.writeFileSync(paths.state, JSON.stringify(state));
+  return paths;
+}
+
+test('フックが確かめたあとに、ほかの処理が入れ終えていたら、何もせずに終わる', async (t) => {
+  const dataDir = h.makeWorkDir(t);
+  const done = { status: 'done', version: '1.3.0', installDir: pathsOf(dataDir).install };
+  const paths = plantEngine(dataDir, done);
   await runWorker(t, dataDir);
-  assert.deepEqual(fs.readdirSync(paths.base), ['1.3.0'], '状態を書かず、印も残さない');
+  assert.deepEqual(readState(paths), done, '状態を変えない');
+  assert.deepEqual(fs.readdirSync(paths.base).sort(), ['1.3.0', 'state.json'], '印を残さない');
+});
+
+test('前の実行が、展開したフォルダの名前を変えたあと、確かめ終える前に止まっていたら、入れ直す', async (t) => {
+  const dataDir = h.makeWorkDir(t);
+  const paths = plantEngine(dataDir, { status: 'installing', step: 'start', version: '1.3.0' });
+  await runWorker(t, dataDir);
+  const state = readState(paths);
+  assert.deepEqual([state.status, state.step], ['failed', 'download'], '入れる処理を動かした（偽の PC では、落とすところで失敗する）');
 });
 
 test('ほかのプロセスが入れている途中なら、何もせずに終わる', async (t) => {

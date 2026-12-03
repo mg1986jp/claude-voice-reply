@@ -243,7 +243,24 @@ test('install は、分かれた配布物を順に落としてつなぎ、照ら
   assert.deepEqual(ctx.server.requests.map((request) => request.path), ['/version', '/engine_manifest', '/speakers']);
   assert.deepEqual(leftovers(ctx), ['1.3.0', 'engine.log', 'state.json'], '途中のファイルは消す');
   assert.deepEqual(fs.readdirSync(paths.install).sort(), ['lib', 'run', 'run.exe'], '前のエンジンのフォルダの中身は残さない');
-  assert.equal(isInstalled(paths), true);
+  assert.equal(isInstalled(paths, ctx.engine), true);
+});
+
+test('install は、前の実行が、展開したフォルダの名前を変えたあと、確かめ終える前に止まっていても（PC が落ちたなど）、入れ直せる', async (t) => {
+  const ctx = await setUp(t);
+  const { paths } = ctx;
+  // 前の実行が残したもの: 実行ファイルのあるエンジンのフォルダと、確かめている途中の状態
+  fs.mkdirSync(paths.install, { recursive: true });
+  fs.writeFileSync(paths.executable, 'old');
+  fs.writeFileSync(path.join(paths.install, 'old.txt'), 'old');
+  fs.writeFileSync(paths.state, JSON.stringify({ engine: 'aivisspeech', version: '1.3.0', status: 'installing', step: 'start' }));
+  assert.equal(isInstalled(paths, ctx.engine), false, '確かめ終えていないエンジンは、入っていないとする');
+
+  await ctx.run();
+
+  assert.equal(readState(paths).status, 'done');
+  assert.deepEqual(fs.readdirSync(paths.install).sort(), ['lib', 'run', 'run.exe'], '前の実行が残したエンジンのフォルダは、入れ直したものに替わる');
+  assert.equal(isInstalled(paths, ctx.engine), true);
 });
 
 test('install は、Windows では System32 の tar で展開し、run.exe を起動する', async (t) => {
@@ -269,7 +286,7 @@ test('install は、ポートをほかのものが使っていたら止まり、
   assert.deepEqual(stateWithoutTimes(ctx.paths), failedState(ctx, 'start', 'ポート 10101 をほかのものが使っている。それを止めてから、もう一度入れる。'));
   assert.equal(ctx.engineChild(), undefined);
   assert.deepEqual(leftovers(ctx), ['state.json']);
-  assert.equal(isInstalled(ctx.paths), false);
+  assert.equal(isInstalled(ctx.paths, ctx.engine), false);
 });
 
 test('install は、起動したエンジンの確かめで失敗したら、エンジンを止めてから、展開したエンジンのフォルダを消す（次の install で入れ直せる）', async (t) => {
@@ -286,7 +303,7 @@ test('install は、起動したエンジンの確かめで失敗したら、エ
     assert.deepEqual(stateWithoutTimes(ctx.paths), failedState(ctx, 'start', error), label);
     assert.deepEqual(ctx.engineChild().kills, ['SIGTERM'], `${label}: エンジンを止める`);
     assert.deepEqual(leftovers(ctx), ['engine.log', 'state.json'], `${label}: エンジンのフォルダを消す`);
-    assert.equal(isInstalled(ctx.paths), false, label);
+    assert.equal(isInstalled(ctx.paths, ctx.engine), false, label);
   }
 });
 
@@ -298,7 +315,7 @@ test('install は、確かめで失敗したあと、もう一度 install すれ
   fake.onSpawn = (child) => h.lookup({ tar: extract(ctx.archives), run: launch(ctx, good) }, path.basename(child.command), unexpected)(child);
   await ctx.run();
   assert.equal(readState(ctx.paths).status, 'done');
-  assert.equal(isInstalled(ctx.paths), true);
+  assert.equal(isInstalled(ctx.paths, ctx.engine), true);
 });
 
 test('install は、起動したエンジンが応答する前に終わったら、その理由を書いて、展開したエンジンのフォルダを消す', async (t) => {
@@ -489,7 +506,8 @@ test('install は、失敗したときに途中のファイルやエンジンの
   await ctx.run();
   const state = readState(ctx.paths);
   assert.deepEqual([state.status, state.cleanupError], ['failed', 'EBUSY: injected by test']);
-  assert.equal(isInstalled(ctx.paths), true, '消せなかったエンジンのフォルダ');
+  assert.equal(fs.existsSync(ctx.paths.executable), true, '消せなかったエンジンのフォルダ');
+  assert.equal(isInstalled(ctx.paths, ctx.engine), false, '消せずに残っても、入っていないとする（次の install で入れ直せる）');
 });
 
 test('install は、state.json を書けなくても reject しない。進み具合を書けないときは、入れるのを続ける', async (t) => {
