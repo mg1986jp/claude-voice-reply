@@ -31,6 +31,14 @@
  *   sends         外に送るもの。summary は一覧に出す 1 文、details は説明に出す文
  *   license       ライセンスとクレジットの決まり（説明に出す）
  *   afterInstall  エンジンが入っているとき、動いているときに伝えること（一覧と status に出す）
+ *   voice         エンジンの声で読み上げるときの違い（voices/engine-voice.js が引く）
+ *     envPrefix       環境変数の名前の一部。VOICE_REPLY_（envPrefix）_URL、_SPEED、_STYLE で、URL・速さ・スタイル ID を変えられる
+ *     defaultStyleId  初期の声のスタイル ID（まだ声を選んでいない人に使う。setup で入れたときに voice.json に書く）
+ *     defaultVoice    初期の声の名前（話者／スタイル。説明に出す）
+ *     styleTypes      読み上げに使うスタイルの種類（/speakers の style.type。type がないスタイルは talk として扱う）
+ *     defaultSpeed    初期の速さ（speedScale）
+ *     measuredSpeeds  speedScale と、1 秒に読む文字数の対応（初期の声で、本物の返事の要約を文ごとに作り、WAV の長さから測った値）。
+ *                     読み上げの時間の上限の見積もりに使う。速さの間は直線でつなぐ（voices/engine-voice.js の estimateCharsPerSecond()）
  */
 'use strict';
 
@@ -115,6 +123,20 @@ const ENGINES = [
     afterInstall: [
       'エンジンが動いている間は、読み上げが AivisSpeech の声になる（VOICE_REPLY_ENGINE が auto のとき）',
     ],
+    voice: {
+      envPrefix: 'AIVIS',
+      defaultStyleId: 888753760,
+      defaultVoice: 'まお／ノーマル',
+      styleTypes: ['talk'],
+      defaultSpeed: 1.4,
+      // まお／ノーマルで、本物の返事の要約 402 文字を測った値（文と文の間は 0.1 秒）
+      measuredSpeeds: [
+        [0.8, 5.0],
+        [1.0, 6.09],
+        [1.2, 7.08],
+        [1.5, 8.5],
+      ],
+    },
   },
   {
     name: 'voicevox',
@@ -185,9 +207,15 @@ const ENGINES = [
   },
 ];
 
+/**
+ * 声を選んでいないとき（voice.json がないとき）に、VOICE_REPLY_ENGINE が auto で使うエンジン。
+ * 0.2.0 から、AivisSpeech Engine が応答すれば AivisSpeech の声で読んでいるので、それに合わせる
+ */
+const DEFAULT_VOICE_ENGINE = 'aivisspeech';
+
 /** 名前からエンジンを引く。ないときは null */
 function findEngine(name) {
   return ENGINES.find((engine) => engine.name === name) ?? null;
 }
 
-module.exports = { ENGINES, GITHUB_URL, findEngine };
+module.exports = { ENGINES, GITHUB_URL, DEFAULT_VOICE_ENGINE, findEngine };

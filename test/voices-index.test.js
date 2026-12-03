@@ -83,14 +83,14 @@ test('VOICE_REPLY_ENGINE で声を選ぶ。auto（初期値。決まりに合わ
   };
   // [説明, VOICE_REPLY_ENGINE, エンジンの様子, 選ぶ声, /version への問い合わせの数]
   const cases = [
-    ['auto でエンジンが応える → AivisSpeech（失敗したら OS の声に切り替える）', 'auto', 'up', 'AivisSpeechWithFallback', 1],
-    ['設定がなければ auto', undefined, 'up', 'AivisSpeechWithFallback', 1],
-    ['大文字や前後の空白は気にしない', ' AUTO ', 'up', 'AivisSpeechWithFallback', 1],
-    ['決まりに合わない値は auto', 'say', 'up', 'AivisSpeechWithFallback', 1],
+    ['auto でエンジンが応える → AivisSpeech（失敗したら OS の声に切り替える）', 'auto', 'up', 'EngineVoiceWithFallback', 1],
+    ['設定がなければ auto', undefined, 'up', 'EngineVoiceWithFallback', 1],
+    ['大文字や前後の空白は気にしない', ' AUTO ', 'up', 'EngineVoiceWithFallback', 1],
+    ['決まりに合わない値は auto', 'say', 'up', 'EngineVoiceWithFallback', 1],
     ['auto でエンジンが失敗を返す（500） → OS の声', 'auto', 'error', 'MacSay', 1],
     ['auto でエンジンにつながらない → OS の声', 'auto', 'down', 'MacSay', 0],
-    ['aivisspeech は、エンジンに問い合わせずに AivisSpeech（OS の声に切り替えない）', 'aivisspeech', 'down', 'AivisSpeech', 0],
-    ['大文字の AivisSpeech も aivisspeech', 'AivisSpeech', 'up', 'AivisSpeech', 0],
+    ['aivisspeech は、エンジンに問い合わせずに AivisSpeech（OS の声に切り替えない）', 'aivisspeech', 'down', 'EngineVoice', 0],
+    ['大文字の AivisSpeech も aivisspeech', 'AivisSpeech', 'up', 'EngineVoice', 0],
     ['os は、エンジンに問い合わせずに OS の声', 'os', 'up', 'MacSay', 0],
   ];
   for (const [label, engineName, stateName, expected, probes] of cases) {
@@ -124,7 +124,7 @@ test('AivisSpeech の音を鳴らす osascript を起動できない、または
     const voice = await chooseVoice({ CLAUDE_PLUGIN_DATA: h.makeWorkDir(t), VOICE_REPLY_AIVIS_URL: engine.url });
     const segments = [];
     await voice.speak('一文目です。二文目です。', { onSegment: (segment, by) => segments.push([segment, nameOf(by)]) });
-    assert.deepEqual(segments, [['一文目です。', 'AivisSpeech'], ['一文目です。二文目です。', 'MacSay']], label);
+    assert.deepEqual(segments, [['一文目です。', 'EngineVoice'], ['一文目です。二文目です。', 'MacSay']], label);
     assert.equal(spawnedBy('osascript').length, 1, `${label}: AivisSpeech は音を鳴らそうとした`);
     assert.deepEqual(spawnedBy('say').map((child) => child.input), ['一文目です。二文目です。'], `${label}: OS の声で全部読む`);
   }
@@ -136,7 +136,7 @@ test('AivisSpeech が 1 文目を鳴らし始める前に失敗したら、OS �
   const voice = await chooseVoice({ CLAUDE_PLUGIN_DATA: h.makeWorkDir(t), VOICE_REPLY_AIVIS_URL: engine.url });
   const segments = [];
   await voice.speak('一文目です。二文目です。', { onSegment: (segment, by) => segments.push([segment, nameOf(by)]) });
-  assert.deepEqual(segments, [['一文目です。', 'AivisSpeech'], ['一文目です。二文目です。', 'MacSay']]);
+  assert.deepEqual(segments, [['一文目です。', 'EngineVoice'], ['一文目です。二文目です。', 'MacSay']]);
   assert.deepEqual(spawnedBy('say').map((child) => child.input), ['一文目です。二文目です。'], 'OS の声で全部読む');
   assert.deepEqual(spawnedBy('osascript').map(passedFiles), [[]], 'AivisSpeech では WAV を渡していない（何も鳴らしていない）');
 });
@@ -147,7 +147,7 @@ test('AivisSpeech が読んでいる途中で失敗したら、そこでやめ�
   const voice = await chooseVoice({ CLAUDE_PLUGIN_DATA: h.makeWorkDir(t), VOICE_REPLY_AIVIS_URL: engine.url });
   const segments = [];
   await voice.speak('一文目です。二文目です。', { onSegment: (segment, by) => segments.push([segment, nameOf(by)]) });
-  assert.deepEqual(segments, [['一文目です。', 'AivisSpeech'], ['二文目です。', 'AivisSpeech']]);
+  assert.deepEqual(segments, [['一文目です。', 'EngineVoice'], ['二文目です。', 'EngineVoice']]);
   assert.equal(passedFiles(spawnedBy('osascript')[0]).length, 1, '1 文目だけ鳴らす');
   assert.deepEqual(spawnedBy('say'), [], 'OS の声で読み直さない');
 });

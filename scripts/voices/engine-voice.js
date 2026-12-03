@@ -1,14 +1,20 @@
 /**
- * 声: AivisSpeech Engine（利用者が起動しておいたエンジンの HTTP API で音声を作り、WAV を鳴らす）
+ * 声: 読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE。動いているエンジンの HTTP API で音声を作り、WAV を鳴らす）
  *
- * 設定（環境変数）:
- *   VOICE_REPLY_AIVIS_STYLE  スタイル ID（整数、初期値: 888753760 = まお／ノーマル）。
- *                            エンジンに入っていなければ、入っている声の最初のスタイルを使う
- *   VOICE_REPLY_AIVIS_SPEED  話す速さ（speedScale。0.5〜2.0、初期値 1.4）
- *   VOICE_REPLY_PAUSE        文と文の間（秒。0〜1.5、初期値 0.4）。各文の音声の後ろに入れる無音の長さ（postPhonemeLength）。
- *                            速さ 1.0 のときの長さで、速くすると同じ割合で短くなる（エンジンが speedScale で割って入れるため。
- *                            初期の速さ 1.4 なら約 0.29 秒）。今は AivisSpeech の声にだけ効く
- *   VOICE_REPLY_AIVIS_URL    エンジンの URL（初期値: http://127.0.0.1:10101）
+ * どのエンジンも、VOICEVOX ENGINE から派生した同じ形の API（/version、/speakers、/audio_query、/synthesis。引数も同じ）なので、
+ * 読み上げの処理はこの 1 つにまとめ、エンジンごとの違いは、エンジンの表（engines/catalog.js）の voice から引く。
+ * ここに、エンジンの名前で分ける書き方を入れない。
+ *
+ * 設定（環境変数。（接頭辞）は表の voice.envPrefix。AivisSpeech は AIVIS、VOICEVOX は VOICEVOX）:
+ *   VOICE_REPLY_（接頭辞）_STYLE  スタイル ID（整数）。初期値は表の voice.defaultStyleId（AivisSpeech はまお／ノーマル）
+ *   VOICE_REPLY_（接頭辞）_SPEED  話す速さ（speedScale。0.5〜2.0、初期値は表の voice.defaultSpeed）
+ *   VOICE_REPLY_（接頭辞）_URL    エンジンの URL（初期値: http://127.0.0.1:（表の port））
+ *   VOICE_REPLY_PAUSE           文と文の間（秒。0〜1.5、初期値 0.4）。各文の音声の後ろに入れる無音の長さ（postPhonemeLength）。
+ *                               速さ 1.0 のときの長さで、速くすると同じ割合で短くなる（エンジンが speedScale で割って入れるため。
+ *                               初期の速さ 1.4 なら約 0.29 秒）。どのエンジンの声にも効く
+ *
+ * 使うスタイル（#resolveStyle()。エンジンの /speakers のうち、表の voice.styleTypes の種類のスタイルから、次の順に探す）:
+ *   環境変数のスタイル ID、エンジンの初期の声（表の voice.defaultStyleId）、読み上げ用の最初のスタイル
  *
  * 読み方:
  *   文に分け（lib/sentences.js）、1 文ずつ audio_query → synthesis で WAV を作り、一時ファイルに書いて鳴らす（lib/wav-player.js）。
@@ -36,10 +42,10 @@ const { splitSentences } = require('../lib/sentences');
 const { createWavPlayer } = require('../lib/wav-player');
 const { getDataDir, getAudioDir } = require('../lib/paths');
 
-const DEFAULT_URL = 'http://127.0.0.1:10101';
-const DEFAULT_STYLE_ID = 888753760; // まお／ノーマル（エンジンの初期のモデル）
-const DEFAULT_SPEED = 1.4;
-/** エンジンが受け付ける speedScale の範囲（AivisSpeech Engine 1.2.0 の API の説明） */
+/**
+ * エンジンが受け付ける speedScale の範囲（AivisSpeech Engine 1.2.0 の API の説明。
+ * VOICEVOX ENGINE 0.26.2 でも、0.5 と 2.0 で音声を作れることを 2026-12-03 に確かめた）
+ */
 const SPEED_MIN = 0.5;
 const SPEED_MAX = 2.0;
 
@@ -47,7 +53,8 @@ const SPEED_MAX = 2.0;
  * 文と文の間（postPhonemeLength、秒）。各文の音声の後ろに、この長さの無音が入る。
  * エンジンは、この長さを speedScale で割って入れる（AivisSpeech Engine 1.2.0 の
  * voicevox_engine/tts_pipeline/style_bert_vits2_tts_engine.py で、無音のサンプル数を
- * 「サンプリング周波数 × postPhonemeLength ÷ speedScale」としている）。
+ * 「サンプリング周波数 × postPhonemeLength ÷ speedScale」としている。VOICEVOX ENGINE 0.26.2 も同じで、
+ * 2026-12-03 に、間 0 と 1.0 の WAV の長さの差が、速さ 1.0 で 1.00 秒、2.0 で 0.50 秒だった）。
  * つまり速さ 1.0 のときの長さで、速くすると同じ割合で短くなる（初期の速さ 1.4 なら 0.4 ÷ 1.4 ≒ 0.29 秒）。
  * 聞こえる間は、これに声の前後の無音と、鳴らす処理の分（約 0.1 秒）が加わる（初期の値で、見積もりは約 0.7 秒）
  */
@@ -67,20 +74,6 @@ const PAUSE_MAX = 1.5;
  */
 const PROBE_TIMEOUT_MS = 1500;
 
-/**
- * speedScale と、1 秒に読む文字数の対応（まお／ノーマルで、本物の返事の要約 402 文字を測った値）。
- * speedScale と速さは比例しない（無音など、速さによらない部分があるため）。
- * 文と文の間が 0.1 秒（エンジンの初期値）のときに測った。間を長くすると 1 文あたり（間 − 0.1）÷ speedScale 秒長くなる
- * （初期の 0.4 で、速さ 1.4 なら約 0.21 秒、一番遅い 0.5 なら 0.6 秒。間 1.5・速さ 0.5 でも 2.8 秒）。
- * 時間の上限は 1 文ごとに「見積もり × 2.5 ＋ 30 秒」で、見積もりより 30 秒以上長いので、この値のまま見積もる
- */
-const MEASURED_SPEEDS = [
-  [0.8, 5.0],
-  [1.0, 6.09],
-  [1.2, 7.08],
-  [1.5, 8.5],
-];
-
 /** 一時ファイルの WAV の名前 */
 const AUDIO_FILE_PATTERN = /^[0-9a-f-]{36}\.wav$/;
 /**
@@ -96,17 +89,17 @@ const SpeakOutcome = Object.freeze({
   FAILED: 'failed',
 });
 
-/** スタイル ID。整数でなければ初期値を使う（ID は負の数のこともある） */
+/** スタイル ID。整数でなければ null（設定がないとき。ID は負の数のこともある） */
 function parseStyleId(value) {
   const text = (value ?? '').trim();
   const id = Number(text);
-  return /^-?\d+$/.test(text) && Number.isSafeInteger(id) ? id : DEFAULT_STYLE_ID;
+  return /^-?\d+$/.test(text) && Number.isSafeInteger(id) ? id : null;
 }
 
 /** speedScale。SPEED_MIN〜SPEED_MAX の数でなければ初期値を使う（設定がないときは NaN になり、初期値を使う） */
-function parseSpeed(value) {
+function parseSpeed(value, defaultSpeed) {
   const speed = Number.parseFloat(value);
-  return Number.isFinite(speed) && speed >= SPEED_MIN && speed <= SPEED_MAX ? speed : DEFAULT_SPEED;
+  return Number.isFinite(speed) && speed >= SPEED_MIN && speed <= SPEED_MAX ? speed : defaultSpeed;
 }
 
 /** 文と文の間（秒）。PAUSE_MIN〜PAUSE_MAX の数でなければ初期値を使う（設定がないときは NaN になり、初期値を使う） */
@@ -116,33 +109,56 @@ function parsePause(value) {
 }
 
 /** エンジンの URL（末尾の / を除く）。http か https の URL でなければ初期値を使う（設定がないときは URL として読めず、初期値を使う） */
-function parseUrl(value) {
+function parseUrl(value, defaultUrl) {
   try {
     const { protocol } = new URL(value);
     if (protocol === 'http:' || protocol === 'https:') return value.replace(/\/+$/, '');
   } catch {
     // URL として読めないときは初期値を使う
   }
-  return DEFAULT_URL;
+  return defaultUrl;
 }
 
 /**
- * speedScale から、1 秒に読む文字数を見積もる。測った値の間は直線でつなぐ。
+ * speedScale から、1 秒に読む文字数を見積もる（measuredSpeeds は表の voice.measuredSpeeds）。測った値の間は直線でつなぐ。
  * 測った範囲の外は、上限が短くなる向き（実際より速い見積もり）にずれないようにする:
- *   遅い側（0.8 より下）: 0.8 の値から speedScale に比例して下げる。実際は比例するほど遅くならない（速さによらない無音などがあるため）ので、
- *                         見積もりは実際より遅くなり、上限は長くなる向きにずれる
- *   速い側（1.5 より上）: 1.5 の値で頭打ちにする。実際はそれより速いので、上限は長くなる向きにずれる
+ *   遅い側（一番遅い測った速さより下）: その値から speedScale に比例して下げる。実際は比例するほど遅くならない
+ *                                     （速さによらない無音などがあるため）ので、見積もりは実際より遅くなり、上限は長くなる向きにずれる
+ *   速い側（一番速い測った速さより上）: その値で頭打ちにする。実際はそれより速いので、上限は長くなる向きにずれる
  * 測った値の間も、速さが上がるほど伸びが鈍る形なので、直線でつなぐと実際より少し遅めの見積もりになる。
  */
-function estimateCharsPerSecond(speed) {
-  const [slowestSpeed, slowestRate] = MEASURED_SPEEDS[0];
-  const [fastestSpeed, fastestRate] = MEASURED_SPEEDS[MEASURED_SPEEDS.length - 1];
+function estimateCharsPerSecond(measuredSpeeds, speed) {
+  const [slowestSpeed, slowestRate] = measuredSpeeds[0];
+  const [fastestSpeed, fastestRate] = measuredSpeeds[measuredSpeeds.length - 1];
   if (speed <= slowestSpeed) return (slowestRate * speed) / slowestSpeed;
   if (speed >= fastestSpeed) return fastestRate;
-  const upper = MEASURED_SPEEDS.findIndex(([measured]) => measured >= speed);
-  const [lowSpeed, lowRate] = MEASURED_SPEEDS[upper - 1];
-  const [highSpeed, highRate] = MEASURED_SPEEDS[upper];
+  const upper = measuredSpeeds.findIndex(([measured]) => measured >= speed);
+  const [lowSpeed, lowRate] = measuredSpeeds[upper - 1];
+  const [highSpeed, highRate] = measuredSpeeds[upper];
   return lowRate + ((highRate - lowRate) * (speed - lowSpeed)) / (highSpeed - lowSpeed);
+}
+
+/**
+ * エンジンの声の一覧（/speakers）のうち、読み上げに使えるスタイル（表の voice.styleTypes の種類で、ID が整数のもの）を、
+ * 並んでいる順に返す。type がないスタイルは talk として扱う
+ * @returns {{ id: number, name: unknown, speakerUuid: unknown, speakerName: unknown }[]}
+ */
+function speechStyles(speakers, styleTypes) {
+  return (Array.isArray(speakers) ? speakers : []).flatMap((speaker) =>
+    (Array.isArray(speaker?.styles) ? speaker.styles : [])
+      .filter((style) => Number.isSafeInteger(style?.id) && styleTypes.includes(style.type ?? 'talk'))
+      .map((style) => ({ id: style.id, name: style.name, speakerUuid: speaker.speaker_uuid, speakerName: speaker.name })),
+  );
+}
+
+/**
+ * 使うスタイルの探し方（上から順に試し、最初に見つかったものを使う）。どれも、読み上げに使えるスタイルの並びを受け取り、
+ * 見つかったスタイルか undefined を返す
+ */
+function styleChoices(voice, envStyleId) {
+  const byId = (id) => (styles) => styles.find((style) => style.id === id);
+  const fallbacks = [byId(voice.defaultStyleId), (styles) => styles[0]];
+  return envStyleId === null ? fallbacks : [byId(envStyleId), ...fallbacks];
 }
 
 /** ファイルを消す。既に無い場合などは無視する */
@@ -155,20 +171,11 @@ function removeFile(file) {
   }
 }
 
-/**
- * HTTP の要求を送る。応答が 2xx でなければ例外を投げる。
- * 失敗の応答の本文は読まない（speak() の終わりに AbortController で要求ごと取りやめるので、接続は残らない）
- */
-async function request(url, init) {
-  const response = await fetch(url, init);
-  if (!response.ok) throw new Error(`AivisSpeech Engine responded ${response.status}`);
-  return response;
-}
-
-/** AivisSpeech Engine で読み上げる */
-class AivisSpeech {
+/** エンジンでの読み上げ */
+class EngineVoice {
+  #engine;
   #baseUrl;
-  #styleId;
+  #choices;
   #speed;
   #pause;
   #audioDir;
@@ -176,9 +183,10 @@ class AivisSpeech {
   #player = null;
   #killed = false;
 
-  constructor({ baseUrl, styleId, speed, pause, audioDir }) {
+  constructor({ engine, baseUrl, choices, speed, pause, audioDir }) {
+    this.#engine = engine;
     this.#baseUrl = baseUrl;
-    this.#styleId = styleId;
+    this.#choices = choices;
     this.#speed = speed;
     this.#pause = pause;
     this.#audioDir = audioDir;
@@ -198,7 +206,7 @@ class AivisSpeech {
   /**
    * 文ごとに作って、順に鳴らす。どんなときも reject せず、SpeakOutcome のどれかで resolve する
    * @param {string} text                                     読む文章
-   * @param {{ onSegment?: (segment: string, voice: AivisSpeech) => void }} options
+   * @param {{ onSegment?: (segment: string, voice: EngineVoice) => void }} options
    */
   async speak(text, { onSegment = () => {} } = {}) {
     const sentences = splitSentences(text);
@@ -253,20 +261,30 @@ class AivisSpeech {
     this.#player?.stop();
   }
 
-  /** 1 秒に読む文字数（speedScale から見積もる）。まお／ノーマルで測った値なので、ほかの声では実際の速さとずれることがある */
+  /** 1 秒に読む文字数（speedScale から見積もる）。エンジンの初期の声で測った値なので、ほかの声では実際の速さとずれることがある */
   charsPerSecond() {
-    return estimateCharsPerSecond(this.#speed);
+    return estimateCharsPerSecond(this.#engine.voice.measuredSpeeds, this.#speed);
   }
 
-  /** 使うスタイル ID を決める。設定のスタイルがエンジンに入っていなければ、入っている声の最初のスタイル（読み上げ用のもの） */
+  /**
+   * HTTP の要求を送る。応答が 2xx でなければ例外を投げる。
+   * 失敗の応答の本文は読まない（speak() の終わりに AbortController で要求ごと取りやめるので、接続は残らない）
+   */
+  async #request(url, init) {
+    const response = await fetch(url, init);
+    if (!response.ok) throw new Error(`${this.#engine.displayName} が ${response.status} を返した`);
+    return response;
+  }
+
+  /** 使うスタイル ID を決める（探す順は、ファイルの頭の説明を参照） */
   async #resolveStyle(signal) {
-    const speakers = await (await request(`${this.#baseUrl}/speakers`, { signal })).json();
-    const styles = (Array.isArray(speakers) ? speakers : [])
-      .flatMap((speaker) => (Array.isArray(speaker?.styles) ? speaker.styles : []))
-      .filter((style) => Number.isSafeInteger(style?.id) && (style.type ?? 'talk') === 'talk');
-    if (styles.some((style) => style.id === this.#styleId)) return this.#styleId;
-    if (styles.length === 0) throw new Error('AivisSpeech Engine has no voices');
-    return styles[0].id;
+    const speakers = await (await this.#request(`${this.#baseUrl}/speakers`, { signal })).json();
+    const styles = speechStyles(speakers, this.#engine.voice.styleTypes);
+    for (const choose of this.#choices) {
+      const style = choose(styles);
+      if (style !== undefined) return style.id;
+    }
+    throw new Error(`${this.#engine.displayName} に、読み上げに使える声が 1 つもない`);
   }
 
   /**
@@ -276,10 +294,10 @@ class AivisSpeech {
   async #prepare(sentence, styleId, signal) {
     try {
       const queryUrl = `${this.#baseUrl}/audio_query?speaker=${styleId}&text=${encodeURIComponent(sentence)}`;
-      const query = await (await request(queryUrl, { method: 'POST', signal })).json();
+      const query = await (await this.#request(queryUrl, { method: 'POST', signal })).json();
       query.speedScale = this.#speed;
       query.postPhonemeLength = this.#pause;
-      const synthesis = await request(`${this.#baseUrl}/synthesis?speaker=${styleId}`, {
+      const synthesis = await this.#request(`${this.#baseUrl}/synthesis?speaker=${styleId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(query),
@@ -315,13 +333,19 @@ class AivisSpeech {
   }
 }
 
-/** 環境変数の設定から作る */
-function create(env) {
+/**
+ * エンジンの表の 1 つ（voice を持つもの）と、環境変数の設定から作る
+ * @param {object} engine  エンジンの表（engines/catalog.js）の 1 つ
+ */
+function create(engine, env) {
+  const { voice } = engine;
+  const setting = (key) => env[`VOICE_REPLY_${voice.envPrefix}_${key}`];
   const dataDir = getDataDir(env);
-  return new AivisSpeech({
-    baseUrl: parseUrl(env.VOICE_REPLY_AIVIS_URL),
-    styleId: parseStyleId(env.VOICE_REPLY_AIVIS_STYLE),
-    speed: parseSpeed(env.VOICE_REPLY_AIVIS_SPEED),
+  return new EngineVoice({
+    engine,
+    baseUrl: parseUrl(setting('URL'), `http://127.0.0.1:${engine.port}`),
+    choices: styleChoices(voice, parseStyleId(setting('STYLE'))),
+    speed: parseSpeed(setting('SPEED'), voice.defaultSpeed),
     pause: parsePause(env.VOICE_REPLY_PAUSE),
     audioDir: dataDir ? getAudioDir(dataDir) : path.join(os.tmpdir(), 'voice-reply-audio'),
   });

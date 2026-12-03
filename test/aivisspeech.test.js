@@ -1,5 +1,5 @@
 /**
- * AivisSpeech の声（scripts/voices/aivisspeech.js）のテスト
+ * エンジンの声（scripts/voices/engine-voice.js）を、AivisSpeech Engine の表で使うときのテスト
  *   node --test test/*.test.js
  *
  * エンジンは、テストの中で動く偽物（test/fixtures/fake-engine.js）を使う。本物のエンジンにはつながない。
@@ -22,7 +22,11 @@ Object.defineProperty(process, 'platform', { ...realPlatform, value: 'darwin' })
 const fake = require('./fixtures/fake-spawn').install();
 const osascript = require('./fixtures/fake-osascript');
 // spawn を差し替えたあとに読み込む（scripts/lib/wav-player.js は読み込んだ時点で spawn を受け取る）
-const aivisspeech = require('../scripts/voices/aivisspeech');
+const engineVoice = require('../scripts/voices/engine-voice');
+const { findEngine } = require('../scripts/engines/catalog');
+
+/** エンジン共通の読み上げ処理を、AivisSpeech Engine の表で作る */
+const aivisspeech = { create: (env) => engineVoice.create(findEngine('aivisspeech'), env), SpeakOutcome: engineVoice.SpeakOutcome };
 
 const { SpeakOutcome } = aivisspeech;
 
