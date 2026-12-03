@@ -10,13 +10,38 @@
  *   install.lock.（pid）.stale  残った印を回収している途中のもの（acquireLockFile()）。回収の途中で処理が止まると残るが、次の install の邪魔はしない。
  *                      印を取れたプロセスが、pid のプロセスが動いていないものを片付ける
  *   engine.log         エンジンの標準エラー出力。起動のたびに作り直す（標準出力は捨てる。アクセスログに、読んだ文章が入るため）
+ *   keeper.json        見張り役（engines/keeper.js）の記録（engines/keeper-record.js）。書くのは見張り役だけ
+ *   keeper.lock        見張り役が、待ち受けを始めるまでの短い間だけ置く印（中身は pid）。2 つの見張り役が、残ったソケットのファイルを
+ *                      同時に片付けて、両方が待ち受けてしまわないため（acquireLockFile()）
+ *   keeper.sock        見張り役が待ち受ける Unix ドメインソケット（Mac）。Windows は名前付きパイプなので、ファイルは作らない
+ *                      （keeperSocket の説明を参照）
  *
  * データフォルダは、プラグインを更新しても残り、アンインストールで消える（lib/paths.js）。
  */
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+
+/**
+ * Unix ドメインソケットのパスの長さの上限（バイト。Mac の sockaddr_un の sun_path は 104 バイトで、終わりの印に 1 バイト使う）。
+ * 超えるときは、見張り役を使わない（エンジンを自動では起動しない。keeperSocketUsable()）
+ */
+const MAX_SOCKET_PATH_BYTES = 103;
+
+/**
+ * 見張り役が待ち受ける場所。
+ *   Mac      エンジンのフォルダの keeper.sock（データフォルダごとに別になる）
+ *   Windows  名前付きパイプ \\.\pipe\voice-reply-（データフォルダのパスの sha256 の頭 12 桁）-（エンジン名）。
+ *            パイプの名前は PC 全体で 1 つの空間なので、データフォルダのパスから作った短いハッシュを入れて、
+ *            --plugin-dir で読み込んだプラグインと、インストールしたプラグインの見張り役を分ける（issue #42 の 2026-12-03 の追記）
+ */
+function keeperSocket(dataDir, engine, base, platform) {
+  if (platform !== 'win32') return path.join(base, 'keeper.sock');
+  const hash = crypto.createHash('sha256').update(dataDir).digest('hex').slice(0, 12);
+  return `\\\\.\\pipe\\voice-reply-${hash}-${engine.name}`;
+}
 
 /** そのエンジンのファイルの置き場所 */
 function enginePaths(dataDir, engine, platform = process.platform) {
@@ -31,7 +56,15 @@ function enginePaths(dataDir, engine, platform = process.platform) {
     state: path.join(base, 'state.json'),
     lock: path.join(base, 'install.lock'),
     log: path.join(base, 'engine.log'),
+    keeperRecord: path.join(base, 'keeper.json'),
+    keeperLock: path.join(base, 'keeper.lock'),
+    keeperSocket: keeperSocket(dataDir, engine, base, platform),
   };
+}
+
+/** 見張り役の待ち受ける場所を使えるか（Mac で、ソケットのパスが長すぎないか。Windows のパイプの名前は短いので、いつも使える） */
+function keeperSocketUsable(paths) {
+  return Buffer.byteLength(paths.keeperSocket) <= MAX_SOCKET_PATH_BYTES;
 }
 
 /**
@@ -206,7 +239,7 @@ function takeLock(lockFile, temp) {
  * 3 つ以上のプロセスが同時に回収したときと、pid が使い回されたときは防げない。くわしくは reclaimStaleLock() のコメント）。
  * 印を作れたら、回収の途中で止まったプロセスが残した .stale を片付ける（removeAbandonedStale()）。
  * 印を作れないとき（ハードリンクを作れないディスクなど）は、例外を投げる。
- * 使うところ：入れている途中の印（install.lock。acquireLock()）
+ * 使うところ：入れている途中の印（install.lock。acquireLock()）と、見張り役が待ち受けを始める間の印（keeper.lock。engines/keeper.js）
  */
 function acquireLockFile(lockFile) {
   fs.mkdirSync(path.dirname(lockFile), { recursive: true });
@@ -239,9 +272,11 @@ function releaseLock(paths) {
 
 module.exports = {
   enginePaths,
+  keeperSocketUsable,
   isInstalled,
   readState,
   writeState,
+  isAlive,
   isInstalling,
   acquireLock,
   releaseLock,

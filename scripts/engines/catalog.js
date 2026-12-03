@@ -31,6 +31,12 @@
  *   sends         外に送るもの。summary は一覧に出す 1 文、details は説明に出す文
  *   license       ライセンスとクレジットの決まり（説明に出す）
  *   afterInstall  エンジンが入っているとき、動いているときに伝えること（一覧と status に出す）
+ *   idleMinutes   見張り役（engines/keeper.js）が、使われなくなってからエンジンを止めるまでの時間（分）の初期値。
+ *                 環境変数 VOICE_REPLY_ENGINE_IDLE_MINUTES で、どのエンジンもまとめて変えられる。
+ *                 起動し直すのに時間と手間がかかるエンジンほど長くする（止めたあとの最初の返事は、起動を待つことになるため）
+ *   startWaitSeconds  読み上げ（speak.js）が、起動の途中のエンジンを待つ上限（秒）。超えたら、auto では OS の声で読み、
+ *                 エンジンの起動は止めずに続ける（次の返事から、エンジンの声で読む）。待つ間は、ほかのタブの読み上げを待たせない
+ *                 （読み上げの順番待ちに並ぶ前に待つ）
  *   voice         エンジンの声で読み上げるときの違い（voices/engine-voice.js が引く）
  *     envPrefix       環境変数の名前の一部。VOICE_REPLY_（envPrefix）_URL、_STYLE で、URL とスタイル ID を変えられる
  *                     （速さ VOICE_REPLY_ENGINE_SPEED と、文と文の間 VOICE_REPLY_PAUSE は、どのエンジンにも効く 1 つの設定。初期値もどのエンジンも同じ）
@@ -126,6 +132,10 @@ const ENGINES = [
     afterInstall: [
       '選んだ声が AivisSpeech の声のとき（声を選んでいないときも）、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
     ],
+    // 起動に約 10 秒（Windows では約 15 秒）かかり、起動のたびに AivisHub へ起動の知らせが行くので、作業の合間の休みでは止めない長さにする
+    idleMinutes: 30,
+    // 2026-12-03 に Windows 11 で、1 つだけの起動は 15.2 秒、VOICEVOX ENGINE と同時の起動は 58.8 秒、前もって読み込むのに約 4.3 秒かかった
+    startWaitSeconds: 60,
     voice: {
       envPrefix: 'AIVIS',
       defaultStyleId: 888753760,
@@ -205,6 +215,11 @@ const ENGINES = [
     afterInstall: [
       '選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
     ],
+    // 起動と前もって読み込むことで約 2.5 秒（Mac で測った値）と短く、外にも何も送らないので、早めに止めてメモリを空ける
+    idleMinutes: 10,
+    // 2026-12-03 に、Mac では起動に約 1.3 秒と前もって読み込むのに約 1.2 秒、Windows 11 では AivisSpeech Engine と同時の起動に 6.2 秒と
+    // 前もって読み込むのに約 2.1 秒かかった。その数倍を見込む
+    startWaitSeconds: 30,
     voice: {
       envPrefix: 'VOICEVOX',
       defaultStyleId: 3,

@@ -459,4 +459,4 @@ async function install(engine, paths, { platform, arch }) {
   }
 }
 
-module.exports = { findProblems, install, assetFor, formatGb };
+module.exports = { findProblems, install, assetFor, formatGb, logsToCheck };
