@@ -243,6 +243,53 @@ test('進み具合は、入れ終わったエンジンの結果（かかった�
   );
 });
 
+test('入っているエンジンには、入れ終えたときに読み上げの声をどうしたかを、一覧と進み具合に出す。書かなかったときは、VOICE_REPLY_ENGINE で選べることも出す', () => {
+  const after = '  選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）';
+  const choose = '  VOICEVOX ENGINE の声で読みたいときは、VOICE_REPLY_ENGINE で選べる（例：VOICE_REPLY_ENGINE=voicevox）';
+  const describe = '  詳しく見る：/voice-reply:setup voicevox';
+  // [説明, state.json の voice, 出す行]
+  const cases = [
+    ['書いた', { result: 'written' }, ['  入れたとき、まだ声を選んでいなかったので、読み上げの声をこのエンジンの初期の声にした']],
+    [
+      'AivisSpeech Engine が動いていたので、書かなかった',
+      { result: 'default-engine-running' },
+      ['  入れたとき、AivisSpeech Engine が動いていたので、読み上げの声は変えなかった（今までの声のまま）', choose],
+    ],
+    ['声がもう選んであったので、書かなかった', { result: 'already-chosen' }, ['  声はもう選んであったので、読み上げの声は変えなかった', choose]],
+    [
+      '書けなかった（理由を出す）',
+      { result: 'failed', error: 'EACCES: permission denied' },
+      ['  読み上げの声を書けなかった（EACCES: permission denied）。読み上げは今までの声のまま', choose],
+    ],
+    ['記録がない（この版より前に入れた）', undefined, []],
+    ['知らない結果（オブジェクトが元から持つ名前の toString でも、案内を出さない）', { result: 'toString' }, []],
+  ];
+  for (const [label, voice, lines] of cases) {
+    const state = {
+      status: 'done',
+      version: '0.26.2',
+      port: 50021,
+      startedAt: localIso(10, 4, 25),
+      finishedAt: localIso(10, 6, 5),
+      launched: true,
+      installDir: '/data/engines/voicevox/0.26.2',
+      diskUsage: 2.1e9,
+      voices: 44,
+      sends: VOICEVOX.sends.summary,
+      voice,
+    };
+    const stopped = viewOf(VOICEVOX, MAC, { installed: true, state });
+    const running = viewOf(VOICEVOX, MAC, { installed: true, state, port: PortState.RUNNING });
+    const start = ['  起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる）：', `    '${stopped.paths.executable}' --port 50021`];
+    /** 表の afterInstall の行より後ろ */
+    const afterLines = (output) => output.slice(output.indexOf(after) + 1);
+    assert.deepEqual(afterLines(listBlock(stopped)), [...lines, describe, ...start], `${label}: 一覧・止まっている`);
+    assert.deepEqual(afterLines(listBlock(running)), [...lines, describe], `${label}: 一覧・動いている`);
+    assert.deepEqual(afterLines(text.statusText([stopped], MAC).split('\n')), [...lines, ...start], `${label}: 進み具合・止まっている`);
+    assert.deepEqual(afterLines(text.statusText([running], MAC).split('\n')), lines, `${label}: 進み具合・動いている`);
+  }
+});
+
 test('進み具合は、エンジンごとの様子を、空の行で分けて出す', () => {
   const done = {
     status: 'done',
