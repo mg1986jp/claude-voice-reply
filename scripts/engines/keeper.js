@@ -202,7 +202,8 @@ class EngineKeeper {
   #timer = null;
   #record = null;
   #readyAt = null;
-  #onFinished = () => {};
+  /** 見張りを終えたことを run() に知らせる（run() が決める） */
+  #onFinished = null;
 
   /**
    * @param {object} engine   表のエンジン
@@ -262,28 +263,34 @@ class EngineKeeper {
       return false;
     }
     if (!locked) return false;
+    let server = null;
     try {
-      if (await isListening(this.#paths.keeperSocket)) return false;
-      // Mac で、強制終了された見張り役が残したソケットのファイル（つながらない）を消す。Windows のパイプは、見張り役が終われば消える
-      if (this.#platform !== 'win32') fs.rmSync(this.#paths.keeperSocket, { force: true });
-      const server = net.createServer((socket) => this.#accept(socket));
-      const listening = await new Promise((resolve) => {
-        server.once('error', () => resolve(false));
-        server.listen(this.#paths.keeperSocket, () => resolve(true));
-      });
-      if (!listening) return false;
-      server.on('error', () => {});
-      this.#server = server;
-      return true;
+      server = await this.#openServer();
     } catch {
-      return false;
-    } finally {
-      try {
-        releaseLockFile(this.#paths.keeperLock);
-      } catch {
-        // 印を消せなくても、印の pid のプロセス（この見張り役）が終われば、次の見張り役が回収する
-      }
+      // 待ち受けを始められなかった（残ったソケットのファイルを消せなかったなど）
     }
+    try {
+      releaseLockFile(this.#paths.keeperLock);
+    } catch {
+      // 印を消せなくても、印の pid のプロセス（この見張り役）が終われば、次の見張り役が回収する
+    }
+    if (server === null) return false;
+    server.on('error', () => {});
+    this.#server = server;
+    return true;
+  }
+
+  /** 待ち受けを始める（#listen() が、見張り役の印を持っている間に呼ぶ）。ほかの見張り役が待ち受けているとき、始められなかったときは null */
+  async #openServer() {
+    if (await isListening(this.#paths.keeperSocket)) return null;
+    // Mac で、強制終了された見張り役が残したソケットのファイル（つながらない）を消す。Windows のパイプは、見張り役が終われば消える
+    if (this.#platform !== 'win32') fs.rmSync(this.#paths.keeperSocket, { force: true });
+    const server = net.createServer((socket) => this.#accept(socket));
+    const listening = await new Promise((resolve) => {
+      server.once('error', () => resolve(false));
+      server.listen(this.#paths.keeperSocket, () => resolve(true));
+    });
+    return listening ? server : null;
   }
 
   /** 流れの 3〜5。どこで失敗しても、#stop() で終わる */
