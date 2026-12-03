@@ -8,8 +8,8 @@
  *   2. 前提を確かめる（findProblems()）。足りなければ、何が足りないかと、どうすればよいかを出して止める。   … setup.js（フック）が行う
  *   3. 表の版の配布物を GitHub のリリースから落とし、表の sha256 と比べる。                                 … install()（setup-worker.js が、フックから切り離したプロセスで動かす）
  *   4. tar -xf で（版）.partial に展開し、終わったら（版）に名前を変える（install()）。配布物は消す。
- *   5. 表の引数で起動し、/version が応答するまで待つ（上限 5 分）。/engine_manifest の uuid と、/speakers に声が出るかを確かめ、
- *      確かめたらエンジンを止める。
+ *   5. 表の引数で起動し、/version が応答するまで待つ（上限 5 分）。/engine_manifest の uuid、/version の版が表の版か、
+ *      /speakers に声が出るかを確かめ、確かめたらエンジンを止める。
  *   6. 結果を state.json に書く。
  *
  * エンジンを止めるのは、動かすのを、選んだ声のエンジンだけにするため（エンジンが増えたときに、使っていないエンジンが
@@ -372,17 +372,34 @@ async function waitUntilReady(engine, launched, paths, platform) {
   throw new SetupError(`${engine.displayName} が${reason}。${logsToCheck(engine, paths, platform)}を確かめてから、もう一度入れる。`);
 }
 
-/** 動いているのが表のエンジンで、声が入っているかを確かめる（流れの 5）。声の数を返す */
-async function verifyEngine(engine) {
+/** 確かめるために、エンジンの endpoint の JSON を取る。取れなければ SetupError を投げる（what は、取るものの名前） */
+async function getForCheck(engine, endpoint, what) {
+  try {
+    return await getJson(`${engineUrl(engine)}${endpoint}`);
+  } catch (err) {
+    throw new SetupError(`${what}（${endpoint}）を取れなかった（${err.message}）。`);
+  }
+}
+
+/**
+ * 動いているのが表のエンジンで、声が入っているかを確かめる（流れの 5）。声の数を返す。
+ * この実行で起動したエンジン（launched が true）は、/version の版が表の版かも確かめる。
+ * 起動する前からポートで動いていたエンジン（アプリなど）は、版が違っても失敗にしない（入れたファイルは、sha256 で照らしてあるため）
+ */
+async function verifyEngine(engine, launched) {
   if ((await probeEngine(engine, REQUEST_TIMEOUT_MS)) !== PortState.RUNNING) {
     throw new SetupError(`ポート ${engine.port} で応答したのは ${engine.displayName} ではなかった（/engine_manifest の uuid が違う）。`);
   }
-  let speakers;
-  try {
-    speakers = await getJson(`${engineUrl(engine)}/speakers`);
-  } catch (err) {
-    throw new SetupError(`声の一覧（/speakers）を取れなかった（${err.message}）。`);
+  if (launched) {
+    const version = await getForCheck(engine, '/version', '版');
+    if (version !== engine.version) {
+      throw new SetupError(
+        `ポート ${engine.port} で応答した ${engine.displayName} の版が ${JSON.stringify(version)} で、入れた ${engine.version} と違った。` +
+          `ほかで動いている ${engine.displayName}（アプリなど）があれば止めてから、もう一度入れる。`,
+      );
+    }
   }
+  const speakers = await getForCheck(engine, '/speakers', '声の一覧');
   const count = Array.isArray(speakers) ? speakers.length : 0;
   if (count === 0) throw new SetupError('声が 1 つも入っていなかった（/speakers が空）。');
   return count;
@@ -451,7 +468,7 @@ async function install(engine, paths, { platform, arch }) {
       launched = new LaunchedEngine(engine, paths);
       await waitUntilReady(engine, launched, paths, platform);
     }
-    const voices = await verifyEngine(engine);
+    const voices = await verifyEngine(engine, launched !== null);
     await launched?.stop();
     writer.write({
       status: 'done',

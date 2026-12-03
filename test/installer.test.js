@@ -88,7 +88,7 @@ const unexpected = (child) => assert.fail(`思いがけない spawn: ${child.com
  *   parts        配布物
  *   engine       表のエンジンを変える関数（大きさや sha256 を変えるとき）
  *   plan         偽の GitHub の応え方（fake-github.js）
- *   server       起動したことにしたときに応える偽のエンジン（startFakeEngine の options）
+ *   server       起動したことにしたときに応える偽のエンジン（startFakeEngine の options。/version の版は、初期値を表の版にする）
  *   running      install の前から、エンジンのポートで応える偽のエンジン（startFakeEngine の options）。null なら何も応えない
  *   spawns       コマンドの名前ごとの、偽の子プロセスの動き（tar と、エンジンの実行ファイル）。表にない名前は、ふつうの動き
  */
@@ -99,7 +99,7 @@ async function setUp(t, { platform = 'darwin', parts = PARTS, engine: change = (
   const ctx = { engine, paths, platform, archives: [], routes: {} };
   ctx.github = await github.startFakeGitHub(t, { files, plan });
   ctx.routes[GITHUB_URL] = ctx.github.url;
-  ctx.server = await startFakeEngine(t, server);
+  ctx.server = await startFakeEngine(t, { version: engine.version, ...server });
   const runningServers = { true: async () => null, false: async () => startFakeEngine(t, running) };
   ctx.running = await runningServers[String(running === null)]();
   const startRunning = { true: () => {}, false: () => (ctx.routes[ENGINE_ORIGIN] = ctx.running.url) };
@@ -240,7 +240,7 @@ test('install は、分かれた配布物を順に落としてつなぎ、照ら
   assert.deepEqual([engine.command, engine.args, engine.options.cwd, engine.options.stdio.slice(0, 2), engine.options.windowsHide], [paths.executable, AIVISSPEECH.args, paths.install, ['ignore', 'ignore'], true]);
   assert.equal(typeof engine.options.stdio[2], 'number', '標準エラー出力は engine.log に書く');
   assert.deepEqual(engine.kills, ['SIGTERM'], '確かめたら止める');
-  assert.deepEqual(ctx.server.requests.map((request) => request.path), ['/version', '/engine_manifest', '/speakers']);
+  assert.deepEqual(ctx.server.requests.map((request) => request.path), ['/version', '/engine_manifest', '/version', '/speakers']);
   assert.deepEqual(leftovers(ctx), ['1.3.0', 'engine.log', 'state.json'], '途中のファイルは消す');
   assert.deepEqual(fs.readdirSync(paths.install).sort(), ['lib', 'run', 'run.exe'], '前のエンジンのフォルダの中身は残さない');
   assert.equal(isInstalled(paths, ctx.engine), true);
@@ -271,11 +271,12 @@ test('install は、Windows では System32 の tar で展開し、run.exe を�
   assert.equal(path.basename(ctx.paths.executable), 'run.exe');
 });
 
-test('install は、起動する前にエンジンがほかで動き始めていたら、起動せずにそのエンジンを確かめ、止めない', async (t) => {
-  const ctx = await setUp(t, { running: {} });
+test('install は、起動する前にエンジンがほかで動き始めていたら、起動せずにそのエンジンを確かめ、止めない。版が違っても失敗にしない', async (t) => {
+  const ctx = await setUp(t, { running: { version: '1.2.0' } });
   await ctx.run();
   const state = readState(ctx.paths);
   assert.deepEqual([state.status, state.launched, state.voices], ['done', false, 1]);
+  assert.equal(ctx.running.count('/version'), 0, '版は確かめない（入れたファイルは、sha256 で照らしてある）');
   assert.equal(ctx.engineChild(), undefined, '起動しない');
   assert.equal(ctx.routes[ENGINE_ORIGIN], ctx.running.url, '止めない');
 });
@@ -293,6 +294,13 @@ test('install は、起動したエンジンの確かめで失敗したら、エ
   // [説明, 起動したことにした偽のエンジン, 失敗の文]
   const cases = [
     ['uuid が違う', { uuid: VOICEVOX_UUID }, 'ポート 10101 で応答したのは AivisSpeech Engine ではなかった（/engine_manifest の uuid が違う）。'],
+    [
+      '版が違う',
+      { version: '1.2.0' },
+      'ポート 10101 で応答した AivisSpeech Engine の版が "1.2.0" で、入れた 1.3.0 と違った。ほかで動いている AivisSpeech Engine（アプリなど）があれば止めてから、もう一度入れる。',
+    ],
+    // 1 回目は、応答するまで待つときの問い合わせ
+    ['版を取れない', { plan: { '/version': { 2: fail(500) } } }, '版（/version）を取れなかった（HTTP 500）。'],
     ['声の一覧を取れない', { plan: { '/speakers': { other: fail(500) } } }, '声の一覧（/speakers）を取れなかった（HTTP 500）。'],
     ['声が 1 つもない', { speakers: [] }, '声が 1 つも入っていなかった（/speakers が空）。'],
     ['声の一覧が並びでない', { speakers: {} }, '声が 1 つも入っていなかった（/speakers が空）。'],
@@ -311,7 +319,7 @@ test('install は、確かめで失敗したあと、もう一度 install すれ
   const ctx = await setUp(t, { server: { uuid: VOICEVOX_UUID } });
   await ctx.run();
   assert.equal(readState(ctx.paths).status, 'failed');
-  const good = await startFakeEngine(t);
+  const good = await startFakeEngine(t, { version: ctx.engine.version });
   fake.onSpawn = (child) => h.lookup({ tar: extract(ctx.archives), run: launch(ctx, good) }, path.basename(child.command), unexpected)(child);
   await ctx.run();
   assert.equal(readState(ctx.paths).status, 'done');

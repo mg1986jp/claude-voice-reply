@@ -1,7 +1,7 @@
 /**
  * テストの中で動く偽の AivisSpeech Engine（node:http）
  *
- *   const engine = await startFakeEngine(t, { speakers, plan, uuid })
+ *   const engine = await startFakeEngine(t, { speakers, plan, uuid, version })
  *     engine.url          つなぐ URL（http://127.0.0.1:<空いているポート>）。テストが終わると閉じる
  *     engine.requests     届いた要求（届いた順）: { path, n（その path への何回目か）, speaker, text, query（本文の JSON） }
  *     engine.aborted      応えずにいる間に、つないだ側が取りやめた要求（requests と同じもの）
@@ -9,12 +9,13 @@
  *
  *   speakers  GET /speakers が返す一覧（初期値は まお／ノーマル だけ）
  *   uuid      GET /engine_manifest が返す uuid（初期値は AivisSpeech Engine の uuid）
+ *   version   GET /version が返す版（初期値は '1.2.0'）
  *   plan      path ごとに「何回目の要求に、どう応えるか」の表。表にない回は、ふつうに応える
  *               { '/synthesis': { 2: fail(500) } }   2 回目だけ失敗を返す
  *               { '/version': { other: hold } }       いつも応えずに止めておく
  *
  * ふつうの応え:
- *   GET  /version      "1.2.0"
+ *   GET  /version      version
  *   GET  /speakers     speakers
  *   GET  /engine_manifest  { uuid, name: 'Fake Engine' }
  *   POST /audio_query  { accent_phrases: [], speedScale: 1, text }（本物にはない text を入れて、synthesis に読む文章を伝える）
@@ -39,7 +40,7 @@ function sendJson(res, value) {
 
 /** path ごとの、ふつうの応え */
 const ANSWERS = {
-  '/version': ({ res }) => sendJson(res, '1.2.0'),
+  '/version': ({ res, version }) => sendJson(res, version),
   '/speakers': ({ res, speakers }) => sendJson(res, speakers),
   '/engine_manifest': ({ res, uuid }) => sendJson(res, { uuid, name: 'Fake Engine' }),
   '/audio_query': ({ res, record }) => sendJson(res, { accent_phrases: [], speedScale: 1, text: record.text }),
@@ -70,7 +71,7 @@ async function readBody(req) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function startFakeEngine(t, { speakers = DEFAULT_SPEAKERS, plan = {}, uuid = AIVISSPEECH_UUID } = {}) {
+async function startFakeEngine(t, { speakers = DEFAULT_SPEAKERS, plan = {}, uuid = AIVISSPEECH_UUID, version = '1.2.0' } = {}) {
   const counts = {};
   const engine = {
     url: '',
@@ -92,7 +93,7 @@ async function startFakeEngine(t, { speakers = DEFAULT_SPEAKERS, plan = {}, uuid
     engine.requests.push(record);
     const calls = lookup(plan, url.pathname, {});
     const answer = lookup(calls, record.n, lookup(calls, 'other', lookup(ANSWERS, url.pathname, notFound)));
-    answer({ res, record, engine, speakers, uuid });
+    answer({ res, record, engine, speakers, uuid, version });
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
