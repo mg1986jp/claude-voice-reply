@@ -430,21 +430,36 @@ test('install は、落とすところで失敗したら、その理由を書き
   }
 });
 
-test('install は、落とす途中でつながりが切れたとき、ファイルに書けないときは、その理由を書く', async (t) => {
+test('install は、落とす途中でつながりが切れたとき、ディスクの空きがなくなったときは、その理由と直し方を書く', async (t) => {
   const cut = await setUp(t, { plan: { [releasePath(AIVISSPEECH, PARTS[0][0])]: github.cut } });
   await cut.run();
   assert.match(readState(cut.paths).error, /^fake-engine\.7z\.001 を落とせなかった（.+）。ネットワークを確かめてから、もう一度入れる。$/);
   assert.deepEqual(leftovers(cut), ['state.json']);
 
-  const full = await setUp(t);
-  t.mock.method(fs.promises, 'open', async () => ({
-    write: async () => {
-      throw h.fsError('ENOSPC');
-    },
-    close: async () => {},
-  }));
-  await full.run();
-  assert.equal(readState(full.paths).error, 'fake-engine.7z.001 を落とせなかった（ENOSPC: injected by test）。ネットワークを確かめてから、もう一度入れる。');
+  // [説明, 書くときの失敗の code, 失敗の文]
+  const cases = [
+    [
+      'ディスクの空きがなくなった',
+      'ENOSPC',
+      (ctx) => `fake-engine.7z.001 を落とす途中で、ディスクの空きがなくなった。${ctx.paths.base} のあるディスクに空きを作ってから、もう一度入れる。`,
+    ],
+    ['ほかの理由で書けない', 'EIO', () => 'fake-engine.7z.001 を落とせなかった（EIO: injected by test）。ネットワークを確かめてから、もう一度入れる。'],
+  ];
+  for (const [label, code, error] of cases) {
+    const ctx = await setUp(t);
+    const open = t.mock.method(fs.promises, 'open', async () => ({
+      write: async () => {
+        throw h.fsError(code);
+      },
+      close: async () => {},
+    }));
+    try {
+      await ctx.run();
+    } finally {
+      open.mock.restore();
+    }
+    assert.equal(readState(ctx.paths).error, error(ctx), label);
+  }
 });
 
 test('install は、落とす途中で 60 秒のあいだ何も届かなければやめる', async (t) => {

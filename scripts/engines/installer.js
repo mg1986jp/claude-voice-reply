@@ -165,8 +165,9 @@ class StateWriter {
 /**
  * 1 つのファイルを落として handle に書き足し、sha256 を返す。表の大きさと違えば失敗にする
  * @param {(bytes: number) => void} onBytes  届いたバイト数を知らせる
+ * @param {string} folder  落としたものを書くフォルダ（ディスクの空きがなくなったときに、どのディスクに空きを作るかを伝える）
  */
-async function downloadFile(url, file, handle, onBytes) {
+async function downloadFile(url, file, handle, onBytes, folder) {
   const abort = new AbortController();
   let timer;
   const restartTimer = () => {
@@ -193,6 +194,10 @@ async function downloadFile(url, file, handle, onBytes) {
     }
   } catch (err) {
     if (err instanceof SetupError) throw err;
+    // 前提の確かめのあとに、ほかのものがディスクを使ったときなど（ネットワークではなく、ディスクの空きを作れば直る）
+    if (err.code === 'ENOSPC') {
+      throw new SetupError(`${file.name} を落とす途中で、ディスクの空きがなくなった。${folder} のあるディスクに空きを作ってから、もう一度入れる。`);
+    }
     if (abort.signal.aborted) {
       throw new SetupError(
         `${file.name} を落とす途中で、${STALL_TIMEOUT_MS / 1000} 秒のあいだ何も届かなかった。ネットワークを確かめてから、もう一度入れる。`,
@@ -214,10 +219,11 @@ async function downloadAsset(engine, asset, paths, writer) {
   try {
     for (const file of asset.files) {
       const url = `${GITHUB_URL}/${engine.repository}/releases/download/${engine.version}/${file.name}`;
-      const sha256 = await downloadFile(url, file, handle, (bytes) => {
+      const onBytes = (bytes) => {
         downloaded += bytes;
         writer.progress(downloaded, total);
-      });
+      };
+      const sha256 = await downloadFile(url, file, handle, onBytes, paths.base);
       if (sha256 !== file.sha256) {
         throw new SetupError(
           `${file.name} の sha256 が、このプラグインに書いてある値と合わない（落としたものは ${sha256}）。落とす途中で壊れたか、配布物が差し替えられた。` +
