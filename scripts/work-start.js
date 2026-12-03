@@ -4,6 +4,9 @@
  *
  * hooks/hooks.json で UserPromptSubmit に async: true で登録する（入力を Claude に送るのを待たせない）。
  * 利用者が入力して送ったときに動き、次のことをする（engines/keeper-client.js）:
+ *   - 取り残されたエンジン（見張り役が強制終了されて、動き続けているもの。Mac）があれば止め、終わるのを待つ（sweepOrphans()）。
+ *     取り残しがポートで応答している間は、利用者が起動したエンジンと見分けられず、起動を頼めないため。ここで片付けておけば、
+ *     読み上げのときに片付けてから起動し直すのを待たずに済む
  *   - 使う声のエンジンでない見張り役に、このセッションはもう使わないと知らせる（使う声が、ほかのエンジンの声や OS の声に変わったとき）
  *   - 使う声のエンジンの見張り役に、作業が始まったと知らせる（作業が終わるまで、止めるまでの時間を数えない）。
  *     見張り役がいなければ、setup で入れたエンジンのときだけ、見張り役ごと裏で起動する（起動し終わるのは待たない。
@@ -20,7 +23,7 @@ const { getDataDir } = require('./lib/paths');
 const { isEnabled } = require('./lib/state');
 const { readVoice } = require('./lib/voice-settings');
 const { getOsVoice, chosenEngine } = require('./voices');
-const { beginWork, releaseOthers } = require('./engines/keeper-client');
+const { ORPHAN_WAIT_MS, beginWork, releaseOthers, sweepOrphans } = require('./engines/keeper-client');
 
 function readHookInput() {
   try {
@@ -37,6 +40,7 @@ async function main() {
   const input = readHookInput();
   const session = typeof input.session_id === 'string' ? input.session_id : '';
   const choice = chosenEngine(process.env, readVoice(dataDir));
+  await sweepOrphans(dataDir, ORPHAN_WAIT_MS);
   await releaseOthers(dataDir, choice?.engine.name ?? null, session);
   if (choice !== null) await beginWork(choice.engine, dataDir, process.env, session);
 }

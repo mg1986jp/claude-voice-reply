@@ -7,7 +7,7 @@
 | フック | スクリプト | 役割 |
 | :- | :- | :- |
 | SessionStart | `scripts/session-start.js` | 要約の指示（`prompts/speak.md`）を Claude に渡す。新しいセッション、再開、`/clear`、圧縮のたびに動く。取り残されたエンジン（Mac）も片付ける |
-| UserPromptSubmit | `scripts/work-start.js` | 使う声のエンジンの見張り役に、作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する（バックグラウンドで動く。何も出力しない） |
+| UserPromptSubmit | `scripts/work-start.js` | 使う声のエンジンの見張り役に、作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する。取り残されたエンジン（Mac）があれば、先に片付ける（バックグラウンドで動く。何も出力しない） |
 | UserPromptExpansion（matcher `^voice-reply:toggle$`） | `scripts/toggle.js` | `/voice-reply:toggle` を受けて、オン・オフを切り替える。オフでは、見張り役が動かしているエンジンを全部止める |
 | UserPromptExpansion（matcher `^voice-reply:setup$`） | `scripts/setup.js` | `/voice-reply:setup` を受けて、読み上げエンジンの一覧・説明・進み具合を出す。`install` では、入れる処理（`scripts/setup-worker.js`）をフックから切り離して起動する |
 | PostToolUse | `scripts/record-touched-file.js` | Read・Edit・Write・NotebookEdit で扱ったファイルのパスを書き留める（バックグラウンドで動く。matcher でこの4つに絞る） |
@@ -41,7 +41,7 @@
 - **命令**：Mac は Unix ドメインソケット（データフォルダの `engines/（名前）/keeper.sock`）、Windows は名前付きパイプ（`\\.\pipe\voice-reply-（データフォルダのパスの sha256 の頭12桁）-（名前）`。データフォルダごとに分けるため）で受ける。1つのつながりで1行の JSON を送り、1行の JSON で答える。`begin`（作業が始まった）、`end`（作業が終わった）、`hold`（読み上げの間つながったまま。切れたら `end` と同じ）、`wait`（起動し終わるまで待つ）、`release`（このセッションはもう使わない。ほかのタブが作業中でなく、止めるまでの時間のうちに使ってもいなければ止める。そのエンジンを使ったことのないセッションからも受ける）、`stop`（止める）、`status`（状態を返す）。呼ぶ側の部品は `keeper-client.js` に置く（#29 用の、全部起動する `startEngines()` と、指定を残して止める `keepOnly()` も）
 - **時間の数え方**：作業が終わってから（どのセッションも作業中でなく、読み上げの途中でもなくなってから）、止めるまでの時間（表の `idleMinutes`、`VOICE_REPLY_ENGINE_IDLE_MINUTES` でまとめて変えられる）を壁時計で数える。作業中の知らせは、`VOICE_REPLY_ENGINE_MAX_WORK_MINUTES`（初期値60分）を過ぎたら外す（Esc で止めたときなど、`end` が届かないときのため）。Claude Code を閉じたときは、読み上げ（async の Stop フック）が `end` を送る前に止められることがある（`claude -p` で確かめた）ので、SessionEnd フックがそのセッションの `end` をもう一度送る。SessionEnd フックは、全部で1.5秒までしか待たれない（プラグインのフックの `timeout` では延ばせない）ので、重い処理を足さない
 - **自分のエンジンか**：見張り役につながれば、見張り役が起動したもの。つながらずにポートで応答すれば、利用者が起動したもの（触らない）。setup で入れていて入れている途中でなく、`VOICE_REPLY_（接頭辞）_URL` を変えていないときだけ、自動で起動する。起動する前にポートを確かめ、何かが動いていれば起動しない（エンジンは、ポートを取るのが起動の準備のあとなので、先に起動すると、しばらくしてから失敗する）
-- **取り残しの片付け（Mac）**：見張り役が強制終了されたときのため、起動したエンジンの pid、起動時刻（`ps -o lstart=`）、実行ファイルのパスを `engines/（名前）/keeper.json` に書く。SessionStart、読み上げ、見張り役の起動の前に、見張り役につながらず、記録と `ps` が同じエンジンだけを止める。Windows は、見張り役が落ちるとエンジンも終わる（ジョブ）ので、片付けは要らない
+- **取り残しの片付け（Mac）**：見張り役が強制終了されたときのため、起動したエンジンの pid、起動時刻（`ps -o lstart=`）、実行ファイルのパスを `engines/（名前）/keeper.json` に書く。SessionStart、入力を送ったとき（UserPromptSubmit）、読み上げ、見張り役の起動の前に、見張り役につながらず、記録と `ps` が同じエンジンだけを止める。入力を送ったときは、止まるのを待ってから起動を頼む（取り残しがポートで応答している間は、利用者のエンジンと見分けられず、起動を頼めないため。ここで片付ければ、その返事の読み上げは、片付けと起動し直しを待たずに済む）。Windows は、見張り役が落ちるとエンジンも終わる（ジョブ）ので、片付けは要らない
 - **前もって読み込む**：起動し終えたら、使う声を `/initialize_speaker` で読み込む（どのエンジンも同じ処理。`engine-voice.js` の `preload()`）
 - **Windows の終わり方**：Windows では、`child.kill()` で止めても、終わりのシグナルは `SIGTERM` と出る。止めたのか、自分で終わったのかは、`launched-engine.js` の `stopRequested` で見分ける
 

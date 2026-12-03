@@ -38,12 +38,9 @@ const windowsSapi = require('./windows-sapi');
 const engineVoice = require('./engine-voice');
 const { ENGINES, DEFAULT_VOICE_ENGINE, findEngine } = require('../engines/catalog');
 const { KeeperState } = require('../engines/keeper');
-const { holdEngine, releaseOthers, sweepOrphans } = require('../engines/keeper-client');
+const { ORPHAN_WAIT_MS, holdEngine, releaseOthers, sweepOrphans } = require('../engines/keeper-client');
 const { getDataDir } = require('../lib/paths');
 const { readVoice } = require('../lib/voice-settings');
-
-/** 読み上げの前に、取り残されたエンジンを止めてから、終わるのを待つ上限（そのあとで、同じエンジンを起動し直すため） */
-const ORPHAN_WAIT_MS = 5 * 1000;
 
 /** VOICE_REPLY_ENGINE に書ける値 */
 const CHOICES = ['auto', 'os', ...ENGINES.map((engine) => engine.name)];
@@ -124,7 +121,8 @@ function chosenEngine(env, saved) {
 
 /**
  * 読み上げの前に、使う声のエンジンを用意する（speak.js が、読み上げの順番待ちに並ぶ前に呼ぶ。起動を待つ間、ほかのタブを待たせないため）。
- *   1. 取り残されたエンジン（Mac）を片付ける（engines/keeper-client.js の sweepOrphans()）
+ *   1. 取り残されたエンジン（Mac）を片付ける（engines/keeper-client.js の sweepOrphans()。入力を送ったときにも片付けるが、
+ *      入力のない返事（裏の作業が終わった知らせなど）もあるため）
  *   2. 使う声のエンジンでない見張り役に、このセッションはもう使わないと知らせる（使う声が、ほかのエンジンの声や OS の声に変わったとき。
  *      見張り役は、ほかのタブが使っていなければ、すぐエンジンを止める）
  *   3. 使う声のエンジンの見張り役に、読み上げの間つながったままにする。止まっていれば起動し、起動の途中なら、表の startWaitSeconds まで待つ

@@ -4,6 +4,7 @@
  * 呼ぶところ:
  *   UserPromptSubmit フック（work-start.js）   beginWork()     作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する（待たない）
  *                                              releaseOthers() 使う声のエンジンでない見張り役に、このセッションはもう使わないと知らせる
+ *                                              sweepOrphans()（取り残されたエンジンを片付ける。Mac。起動を頼む前に、止まるまで待つ）
  *   読み上げ（speak.js）                       holdEngine()    読み上げの間、使う声のエンジンの見張り役につながったままにする。
  *                                                              止まっていれば起動し、起動の途中なら、表の startWaitSeconds まで待つ
  *                                              releaseOthers()、endWork()（作業が終わったと、すべての見張り役に知らせる）、
@@ -47,6 +48,11 @@ const LISTEN_POLL_MS = 50;
 const START_ALL_WAIT_MS = 6 * 60 * 1000;
 /** 見張り役が止めている途中のとき、止め終わるのを待つ上限（見張り役は、エンジンが終わるのを最長 15 秒待つ） */
 const STOPPING_WAIT_MS = 20 * 1000;
+/**
+ * 入力を送ったときと読み上げの前に、取り残されたエンジンを止めてから、終わるのを待つ上限（そのあとで、同じエンジンを起動し直すため。
+ * 取り残しがポートで応答している間は、利用者のエンジンと見分けられず、起動を頼めない）
+ */
+const ORPHAN_WAIT_MS = 5 * 1000;
 
 /**
  * hold のつながりで、見張り役がもういない（つながりが切れた）ときの状態。見張り役の状態（KeeperState）に足して使う
@@ -430,6 +436,7 @@ async function sweepOrphans(dataDir, waitMs = 0) {
 }
 
 module.exports = {
+  ORPHAN_WAIT_MS,
   StartResult,
   canAutoStart,
   beginWork,
