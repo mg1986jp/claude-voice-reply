@@ -25,9 +25,17 @@
  *   どの終わり方でも止める（見張りの子プロセスを残さないため。lib/terminal-copy-watcher.js を参照）
  *
  * 声の選択:
- *   ロックを取ってから選ぶ（選んだ声のエンジン、声を選んでいなければ AivisSpeech Engine が応答すればその声、しなければ OS の声。
+ *   順番待ちに並ぶ前に、使う声のエンジンを用意する（voices/index.js の prepareVoice()）。setup で入れたエンジンが止まっていれば、
+ *   見張り役（engines/keeper.js）ごと起動し、起動の途中なら、表の startWaitSeconds まで待つ。並ぶ前に待つのは、ほかのタブの読み上げを
+ *   待たせないため。読み上げの間は、見張り役につながったままにする（見張り役は、読み上げの途中でエンジンを止めない）。
+ *   声はロックを取ってから選ぶ（選んだ声のエンジンが動いていればその声、起動を待つ上限を超えたとき、動いていないときは OS の声。
  *   voices/index.js を参照）。
- *   ほかのタブがエンジンで音声を作っている最中に問い合わせると、応答が遅れて OS の声に切り替わるおそれがあるため
+ *   見張り役のいないエンジン（利用者が起動したもの）に問い合わせるとき、ほかのタブがエンジンで音声を作っている最中だと、
+ *   応答が遅れて OS の声に切り替わるおそれがあるため
+ *
+ * 作業が終わった知らせ:
+ *   返事が終わったので、読み終わったら（読まなかったときも）、このセッションの作業が終わったと、見張り役に知らせる
+ *   （engines/keeper-client.js の endWork()）。見張り役は、ほかのタブも作業していなければ、ここから止めるまでの時間を数える
  *
  * 構成:
  *   lib/text.js          読む文章を作る（OS 非依存）
@@ -60,7 +68,8 @@ const { getDataDir, getWorkDir } = require('./lib/paths');
 const { voiceTimeLimitMs, SpeechLimitTimer, STOP_GRACE_MS } = require('./lib/speech-limit');
 const { isEnabled } = require('./lib/state');
 const { startTerminalCopyWatcher } = require('./lib/terminal-copy-watcher');
-const { getOsVoice, chooseVoice } = require('./voices');
+const { getOsVoice, prepareVoice, chooseVoice } = require('./voices');
+const { endWork } = require('./engines/keeper-client');
 
 function readHookInput() {
   try {
@@ -73,7 +82,7 @@ function readHookInput() {
 
 async function main() {
   const dataDir = getDataDir();
-  // オフのときは、返事を読む前にすぐ終わる
+  // オフのときは、返事を読む前にすぐ終わる（見張り役は、オフになったことに自分で気づいて、エンジンを止める）
   if (!dataDir || !isEnabled(dataDir)) return;
 
   const input = readHookInput();
@@ -83,6 +92,16 @@ async function main() {
 
   // 読み上げが動かない OS では、何もせずに終わる（使う声を選ぶのは、ロックを取ってから）
   if (!getOsVoice()) return;
+  try {
+    await readReply(dataDir, input, sessionId);
+  } finally {
+    // 返事が終わった。読まなかったときも、このセッションの作業が終わったと、見張り役に知らせる
+    await endWork(dataDir, sessionId);
+  }
+}
+
+/** 返事を読み上げる */
+async function readReply(dataDir, input, sessionId) {
   const workDir = getWorkDir(dataDir);
 
   // その返事の作業の場所。返事の文章がなくて読まないときも、書き留めは先に取り出す（次の返事の分に混ざらないため）。
@@ -103,6 +122,8 @@ async function main() {
   if (greeting) speechText = `${greeting}\n\n${speechText}`;
 
   const queue = new SpeechQueue(sessionId, workDir);
+  // 使う声のエンジンの用意（prepareVoice() の結果）。読み上げの間、見張り役につながったままにする
+  let prepared = null;
   let voice = null;
   // ターミナルでのコピーの見張り。読み上げの間だけ動かす
   let copyWatcher = null;
@@ -136,6 +157,8 @@ async function main() {
   const limitTimer = new SpeechLimitTimer(stopVoice);
 
   try {
+    // 止まっているエンジンを起動し、起動の途中なら待つ。順番待ちに並ぶ前に行う（ほかのタブの読み上げを待たせない）
+    prepared = await prepareVoice(process.env, sessionId);
     if (!(await queue.acquire())) return;
     // 順番待ちのあいだにオフにされていたら、読まずに終わる（ロックは finally で返す）。
     // 読み始めたあとにオフにされた場合は、確かめ直さずに最後まで読む
@@ -145,7 +168,7 @@ async function main() {
     // ターミナルでコピーされたら、自分の声を止める（その返事の残りは読まない）。見張りが動かなくても、読み上げは続ける
     copyWatcher = startTerminalCopyWatcher(stopVoice);
     // 読み上げが動く OS であることは確かめてあるので、ここで声が見つからないことはない
-    voice = await chooseVoice();
+    voice = await chooseVoice(process.env, prepared);
     // 見張りの準備ができてから読み始める（読み始めた直後のコピーを見逃さないため）。見張りの起動は、声を選ぶ間に進めておく。
     // 見張りが起動できない、落ちたときや、上限（READY_TIMEOUT_MS）を過ぎたときは、それ以上待たずに読む。
     // 読み上げが動く OS は、見張りも動く OS なので、copyWatcher は null にならない
@@ -158,6 +181,8 @@ async function main() {
       onSegment: (segment, segmentVoice) => limitTimer.restart(voiceTimeLimitMs(segmentVoice, segment)),
     });
   } finally {
+    // 読み終わった（読まなかったときも）。見張り役は、このつながりが切れたら、作業が終わったものとする
+    prepared?.hold?.close();
     copyWatcher?.stop();
     limitTimer.clear();
     clearTimeout(graceTimer);
