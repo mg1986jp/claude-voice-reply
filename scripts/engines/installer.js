@@ -7,7 +7,7 @@
  *      ほかのものが応答したら、ポートがほかに使われていると知らせて止める。                               … setup.js（フック）が行う
  *   2. 前提を確かめる（findProblems()）。足りなければ、何が足りないかと、どうすればよいかを出して止める。   … setup.js（フック）が行う
  *   3. 表の版の配布物を GitHub のリリースから落とし、表の sha256 と比べる。                                 … install()（setup-worker.js が、フックから切り離したプロセスで動かす）
- *   4. tar -xf で（版）.partial に展開し、終わったら（版）に名前を変える。配布物は消す。
+ *   4. tar -xf で（版）.partial に展開し、終わったら（版）に名前を変える（install()）。配布物は消す。
  *   5. 表の引数で起動し、/version が応答するまで待つ（上限 5 分）。/engine_manifest の uuid と、/speakers に声が出るかを確かめ、
  *      確かめたらエンジンを止める。
  *   6. 結果を state.json に書く。
@@ -15,7 +15,9 @@
  * エンジンを止めるのは、動かすのを、選んだ声のエンジンだけにするため（エンジンが増えたときに、使っていないエンジンが
  * 動きっぱなしになってメモリを食わないようにする。選んだ声のエンジンを動かす処理は、ロードマップの 4 回目の PR と #29 で作る）。
  * 5 の直前に、表のエンジンがほかで動き始めていたとき（アプリを開いたなど）は、起動せずにそのエンジンを確かめ、止めない。
- * どの段で失敗しても、途中のファイル（.download と .partial）を消し、起動したエンジンは止める。読み上げは今までどおり続く。
+ * どの段で失敗しても、起動したエンジンは止め、途中のファイル（.download と .partial）と、この実行で作ったエンジンのフォルダ（（版））を消す。
+ * エンジンのフォルダを残すと、次に install を打ったときに「入っている」と扱われ（engine-files.js の isInstalled()）、入れ直せなくなるため。
+ * 消せなかったときは、そのことと、何を消せばよいかを state.json に書く（cleanupError）。読み上げは今までどおり続く。
  *
  * エンジンごとの違いは、すべて表（engines/catalog.js）から引く。OS ごとの違いは engines/platforms.js から引く。
  */
@@ -254,7 +256,7 @@ function runTar(tar, args) {
   });
 }
 
-/** 配布物を展開して、エンジンのフォルダにする（流れの 4） */
+/** 配布物を（版）.partial に展開し、展開したエンジンのフォルダ（.partial の中）のパスを返す（流れの 4） */
 async function extractAsset(engine, asset, paths, platform, writer) {
   writer.write({ step: 'extract' });
   fs.rmSync(paths.partial, { recursive: true, force: true });
@@ -265,10 +267,7 @@ async function extractAsset(engine, asset, paths, platform, writer) {
   if (!fs.existsSync(path.join(root, executable))) {
     throw new SetupError(`展開したものの中に ${asset.root}/${executable} がなかった。配布物の形が変わった。このプラグインの更新を待つ。`);
   }
-  fs.rmSync(paths.install, { recursive: true, force: true });
-  fs.renameSync(root, paths.install);
-  fs.rmSync(paths.partial, { recursive: true, force: true });
-  fs.rmSync(paths.archive, { force: true });
+  return root;
 }
 
 /**
@@ -379,6 +378,21 @@ function removePartialFiles(paths) {
 }
 
 /**
+ * 失敗したときに、途中のファイルと、この実行で作ったエンジンのフォルダ（created のとき）を消す。
+ * 消せなかったときは、その理由を返す。消せたら null。
+ * エンジンのフォルダは、止めたばかりのエンジンのファイルを、OS がまだ放していないことがあるので、何回か試す（maxRetries）
+ */
+function removeFailedFiles(paths, created) {
+  try {
+    removePartialFiles(paths);
+    if (created) fs.rmSync(paths.install, { recursive: true, force: true, maxRetries: 5 });
+    return null;
+  } catch (err) {
+    return err.message;
+  }
+}
+
+/**
  * エンジンを入れる（流れの 3〜6）。結果は state.json に書く。どんなときも reject しない
  * @param {object} engine  表のエンジン
  * @param {object} paths   engine-files.js の enginePaths() が返すもの
@@ -393,11 +407,17 @@ async function install(engine, paths, { platform, arch }) {
     startedAt: new Date().toISOString(),
   });
   let launched = null;
+  /** この実行でエンジンのフォルダ（（版））を作ったか。作ったものだけを、失敗したときに消す */
+  let created = false;
   try {
     removePartialFiles(paths);
     const asset = assetFor(engine, platform, arch);
     await downloadAsset(engine, asset, paths, writer);
-    await extractAsset(engine, asset, paths, platform, writer);
+    const root = await extractAsset(engine, asset, paths, platform, writer);
+    fs.rmSync(paths.install, { recursive: true, force: true });
+    fs.renameSync(root, paths.install);
+    created = true;
+    removePartialFiles(paths);
     writer.write({ step: 'start' });
     const portState = await probeEngine(engine);
     if (portState === PortState.OTHER) {
@@ -419,11 +439,12 @@ async function install(engine, paths, { platform, arch }) {
       finishedAt: new Date().toISOString(),
     });
   } catch (err) {
-    removePartialFiles(paths);
+    // エンジンのファイルを消す前に止める（Windows では、動いているプロセスのファイルを消せないため）
     await launched?.stop();
+    const cleanupError = removeFailedFiles(paths, created);
     const message = err instanceof SetupError ? err.message : `思いがけない失敗（${err.message}）。もう一度入れる。`;
     try {
-      writer.write({ status: 'failed', error: message, finishedAt: new Date().toISOString() });
+      writer.write({ status: 'failed', error: message, cleanupError, finishedAt: new Date().toISOString() });
     } catch {
       // 状態を書けないときは、知らせる手段がない
     }

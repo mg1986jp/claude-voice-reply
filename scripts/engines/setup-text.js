@@ -226,11 +226,15 @@ function statusLines(view, machine) {
     ];
   }
   if (state.status === 'failed') {
+    const cleanup =
+      typeof state.cleanupError === 'string'
+        ? `  途中のファイルを消せなかった（${state.cleanupError}）。${view.paths.base} の中の、${state.version} で始まるフォルダとファイルを消してから、もう一度入れる`
+        : '  途中のファイルは消した。読み上げは今までどおり続く';
     return [
       `${engine.displayName}：入れられなかった（${STEP_NAMES[state.step]}段で失敗した）`,
       `  ${when}`,
       `  理由：${state.error}`,
-      '  途中のファイルは消した。読み上げは今までどおり続く',
+      cleanup,
       ...commandLines([['もう一度入れる', installCommand(engine)]]),
     ];
   }
