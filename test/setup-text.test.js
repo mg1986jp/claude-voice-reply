@@ -571,6 +571,33 @@ test('一覧は、古い版を見張り役が動かしているときは、読�
   assert.deepEqual(notesOf(outdatedView({ port: PortState.RUNNING, keeper })), [REPLACE_LATER, REPLACE_NOW]);
 });
 
+test('一覧と status は、古い版が入っていても自動では入れ替えないとき（URL を変えている、ほかのものがポートを使っている、今の設定では自動で起動しない）は、自動で入れ替えるとは出さず、入れ替えない理由を出す（前提が足りない・失敗したの記録があっても、また確かめる・やり直すとは出さない）', () => {
+  const failed = { version: '1.3.0', status: 'failed', error: '落とせなかった。' };
+  const keeper = { state: 'ready', working: 0, idleMinutes: 30 };
+  const customUrl = ['  このプラグインの版では 1.3.0 を使うが、VOICE_REPLY_AIVIS_URL を初期値から変えているので、入れ替えない（1.2.0 のまま）'];
+  const other = ['  ポート 10101 をほかのものが使っている間は、自動では入れ替えない（このプラグインの版では 1.3.0 を使う）'];
+  const noAutoStart = ['  今の設定では自動で起動しないので、自動では入れ替えない（このプラグインの版では 1.3.0 を使う）', REPLACE_NOW];
+  // [説明, 様子に足すもの, 入れ替えの行]
+  const cases = [
+    ['URL を変えている', { customUrl: true, autoStart: false }, customUrl],
+    ['URL を変えている（失敗した記録がある）', { customUrl: true, autoStart: false, replace: failed }, customUrl],
+    ['URL を変えている（見張り役が動かしている）', { customUrl: true, autoStart: false, port: PortState.RUNNING, keeper }, customUrl],
+    ['URL を変えている（手で起動したものが動いている）', { customUrl: true, autoStart: false, port: PortState.RUNNING }, customUrl],
+    ['ほかのものがポートを使っている', { port: PortState.OTHER }, other],
+    ['ほかのものがポートを使っている（失敗した記録がある）', { port: PortState.OTHER, replace: failed }, other],
+    ['今の設定では自動で起動しない', { autoStart: false }, noAutoStart],
+    ['今の設定では自動で起動しない（失敗した記録がある）', { autoStart: false, replace: failed }, noAutoStart],
+  ];
+  for (const [label, fields, expected] of cases) {
+    const view = outdatedView(fields);
+    const list = listBlock(view);
+    const status = text.statusText([view], MAC).split('\n');
+    assert.deepEqual(list.filter((line) => expected.includes(line)), expected, `${label}: 一覧`);
+    assert.deepEqual(status.filter((line) => expected.includes(line)), expected, `${label}: status`);
+    assert.equal([...list, ...status].some((line) => /自動で入れ替える|やり直す|また確かめる/.test(line)), false, `${label}: 自動で入れ替える・やり直す・また確かめるとは出さない`);
+  }
+});
+
 test('一覧は、手で起動した古い版が動いているときは、自動では入れ替えないことと、止めてから入れ替えるコマンドを出す（前提が足りない・失敗したの記録があっても、また確かめる・やり直すとは出さない）', () => {
   const blocked = { version: '1.3.0', status: 'blocked', problems: ['ディスクの空きが足りない。'] };
   const failed = { version: '1.3.0', status: 'failed', error: '落とせなかった。' };

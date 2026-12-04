@@ -13,8 +13,9 @@
  * 入っているエンジンには、入れ終えたときに読み上げの声をどうしたか（state.json の voice。engines/initial-voice.js）も出す。
  * 声を書かなかったときは、そのエンジンの声で読みたいときの環境変数（VOICE_REPLY_ENGINE）を出す。
  * 入れ替え（プラグインの更新で表の版が上がったとき。engines/replacer.js）の様子も出す（replaceLines()）:
- *   古い版が入っている          読み上げで使うときに、裏で入れ替えること（今すぐ入れ替えるコマンドも）。ただし、手で起動したエンジンが
- *                               ポートで動いているときは、自動では入れ替えないことと、止めてから入れ替えるコマンド
+ *   古い版が入っている          読み上げで使うときに、裏で入れ替えること（今すぐ入れ替えるコマンドも）。ただし、自動では入れ替えない
+ *                               とき（URL を変えている、手で起動したエンジンかほかのものがポートで動いている、今の設定では自動で起動しない）は、
+ *                               入れ替えないことと、その理由（入れ替えられるときは、そのコマンドも）
  *   入れ替えている途中          入れ替えている間も古い版で読むことと、進み具合のコマンド
  *   前提が足りない（blocked）   理由と、古い版で読み続けること
  *   失敗した                    理由と、古い版で読み続けること、いつやり直すか
@@ -243,12 +244,24 @@ function replaceLines(view) {
   if (current === null) return [];
   if (current.engine.version === engine.version) return replacedLines(view);
   const old = current.engine.version;
+  // URL を変えているエンジンには触らない（install でも入れ替えない）
+  if (view.customUrl) {
+    return [`  このプラグインの版では ${engine.version} を使うが、${urlEnvName(engine)} を初期値から変えているので、入れ替えない（${old} のまま）`];
+  }
   // 利用者が起動したエンジンには触らない（見張り役を起動しないので、入れ替えも始まらない。install も、止めるまでは入れ替えない）
   if (view.keeper === null && view.port === PortState.RUNNING) {
     return [
       `  手で起動したエンジンが動いている間は、自動では入れ替えない（このプラグインの版では ${engine.version} を使う）。止めてから、次のコマンドで入れ替えられる`,
       ...commandLines([['止めてから入れ替える', installCommand(engine)]]),
     ];
+  }
+  // ほかのものがポートを使っている間と、今の設定で自動では起動しないとき（ソケットのパスが長すぎる）は、見張り役を起動しないので、入れ替えも始まらない
+  if (view.port === PortState.OTHER) {
+    return [`  ポート ${engine.port} をほかのものが使っている間は、自動では入れ替えない（このプラグインの版では ${engine.version} を使う）`];
+  }
+  const now = [['今すぐ入れ替える', installCommand(engine)]];
+  if (!view.autoStart) {
+    return [`  今の設定では自動で起動しないので、自動では入れ替えない（このプラグインの版では ${engine.version} を使う）`, ...commandLines(now)];
   }
   const replace = view.replace?.version === engine.version ? view.replace : null;
   if (replace?.status === 'blocked') {
@@ -257,7 +270,6 @@ function replaceLines(view) {
       ...bullets(Array.isArray(replace.problems) ? replace.problems : []),
     ];
   }
-  const now = [['今すぐ入れ替える', installCommand(engine)]];
   if (replace?.status === 'failed') {
     return [
       `  ${engine.version} に入れ替えられなかった。${old} で読み続け、${retryText(view, 'やり直す')}`,
