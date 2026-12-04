@@ -21,6 +21,10 @@
  * 消せなかったときは、そのことと、何を消せばよいかを state.json に書く（cleanupError）。読み上げは今までどおり続く。
  *
  * エンジンごとの違いは、すべて表（engines/catalog.js）から引く。OS ごとの違いは engines/platforms.js から引く。
+ *
+ * 入れ替え（engines/replacer.js。プラグインの更新で表の版が上がったとき）も、新しい版をこの install() で入れる。そのときは、
+ * 進み具合を state.json ではなく replace.json に書き（paths の state を差し替える）、4 と 5 の間で、古い版の見張り役がいなくなるのを待つ
+ * （options の beforeStart）。5 では、ほかで動いているエンジンを確かめに使わず、この実行で起動したものだけを確かめる（options の mustLaunch）。
  */
 'use strict';
 
@@ -398,13 +402,16 @@ function removeFailedFiles(paths, created) {
 }
 
 /**
- * エンジンを入れる（流れの 3〜6）。結果は state.json に書く。どんなときも reject しない
+ * エンジンを入れる（流れの 3〜6）。結果は state.json（paths.state）に書く。どんなときも reject しない
  * @param {object} engine  表のエンジン
- * @param {object} paths   engine-files.js の enginePaths() が返すもの
+ * @param {object} paths   engine-files.js の enginePaths() が返すもの（入れ替えでは、state を replace.json にしたもの）
  * @param {{ platform: string, arch: string }} machine  process.platform と process.arch
+ * @param {object} [options]  入れ替え（engines/replacer.js）が使う
+ *   beforeStart  展開し終えてから、起動して確かめる前に待つ処理（async。状態に項目を書き足す関数を受け取る）。例外を投げたら失敗にする
+ *   mustLaunch   true なら、起動する直前にポートでエンジンが動いていたときに、それを確かめに使わず、失敗にする
  * @returns {Promise<object[]|null>}  入れられたら、確かめたときの声の一覧（/speakers の中身）。失敗したら null
  */
-async function install(engine, paths, { platform, arch }) {
+async function install(engine, paths, { platform, arch }, { beforeStart, mustLaunch = false } = {}) {
   const writer = new StateWriter(paths, {
     engine: engine.name,
     version: engine.version,
@@ -424,10 +431,14 @@ async function install(engine, paths, { platform, arch }) {
     fs.renameSync(root, paths.install);
     created = true;
     removePartialFiles(paths);
+    await beforeStart?.((fields) => writer.write(fields));
     writer.write({ step: 'start' });
     const portState = await probeEngine(engine);
     if (portState === PortState.OTHER) {
       throw new SetupError(`ポート ${engine.port} をほかのものが使っている。それを止めてから、もう一度入れる。`);
+    }
+    if (portState === PortState.RUNNING && mustLaunch) {
+      throw new SetupError(`起動する直前に、ポート ${engine.port} でほかの ${engine.displayName} が動き始めたので、新しい版を起動して確かめられなかった。`);
     }
     if (portState === PortState.NONE) {
       launched = new LaunchedEngine(engine, paths);
