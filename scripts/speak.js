@@ -35,7 +35,8 @@
  *
  * 作業が終わった知らせ:
  *   返事が終わったので、読み終わったら（読まなかったときも）、このセッションの作業が終わったと、見張り役に知らせる
- *   （engines/keeper-client.js の endWork()）。見張り役は、ほかのタブも作業していなければ、ここから止めるまでの時間を数える
+ *   （engines/keeper-client.js の endWork()）。見張り役は、ほかのタブも作業していなければ、ここから止めるまでの時間を数える。
+ *   知らせには返事が終わった時刻を付ける（読み上げの途中に次の入力を送ったとき、その作業を、前の返事の知らせで終わらせないため）
  *
  * 構成:
  *   lib/text.js          読む文章を作る（OS 非依存）
@@ -81,6 +82,8 @@ function readHookInput() {
 }
 
 async function main() {
+  // 返事が終わった時刻（見張り役は、この時刻より後に始まった作業（読み上げの途中に送った次の入力）を、この知らせでは終わらせない）
+  const repliedAt = Date.now();
   const dataDir = getDataDir();
   // オフのときは、返事を読む前にすぐ終わる（見張り役は、オフになったことに自分で気づいて、エンジンを止める）
   if (!dataDir || !isEnabled(dataDir)) return;
@@ -96,7 +99,7 @@ async function main() {
     await readReply(dataDir, input, sessionId);
   } finally {
     // 返事が終わった。読まなかったときも、このセッションの作業が終わったと、見張り役に知らせる
-    await endWork(dataDir, sessionId);
+    await endWork(dataDir, sessionId, repliedAt);
   }
 }
 

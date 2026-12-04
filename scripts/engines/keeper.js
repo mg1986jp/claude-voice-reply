@@ -25,10 +25,14 @@
  *
  * 命令（1 つのつながりで、1 行の JSON を 1 つ受ける。答えも 1 行の JSON）:
  *   { type: 'status' }                    状態を返す（#status()）
- *   { type: 'begin', session }            作業が始まった（UserPromptSubmit フック）。作業が終わるまで、時間を数えない
- *   { type: 'end', session }              作業が終わった（読み上げが終わった）。ほかのタブも作業していなければ、ここから時間を数える。
- *                                         このエンジンを使っていないセッションからは受けない（どのタブの返事でも、全部の見張り役に送られるため）
- *   { type: 'hold', session }             読み上げの間、つながったままにする。begin と同じく作業中とし、つながりが切れたら end と同じにする。
+ *   { type: 'begin', session, at }        作業が始まった（UserPromptSubmit フック）。作業が終わるまで、時間を数えない。
+ *                                         at は入力を送った時刻（ミリ秒。ないときは、受けた時刻）
+ *   { type: 'end', session, at }          作業が終わった（読み上げが終わった）。ほかのタブも作業していなければ、ここから時間を数える。
+ *                                         このエンジンを使っていないセッションからは受けない（どのタブの返事でも、全部の見張り役に送られるため）。
+ *                                         at は返事が終わった時刻で、それより後に始まった作業（読み上げの途中に送った次の入力）は終わらせない。
+ *                                         at のない end（セッションが終わった）は、そのセッションの作業を終わらせる
+ *   { type: 'hold', session }             読み上げの間、つながったままにする。begin と同じく作業中とし、つながりが切れたら end と同じにする
+ *                                         （ただし、そのあとに begin が来ていれば、その作業は終わらせない）。
  *                                         状態が変わるたびに、{ state } の行を送る。読み上げのプロセスが落ちても、OS がつながりを切るので残らない
  *   { type: 'wait' }                      起動している途中なら、起動し終わる（か、止まる）まで待ってから答える
  *   { type: 'release', session }          そのセッションは、もうこのエンジンを使わない（使う声が、ほかのエンジンの声に変わった）。
@@ -120,6 +124,11 @@ function keeperMinutes(engine, env) {
   };
 }
 
+/** 命令の時刻（at。送った側が、入力を送った時刻や、返事が終わった時刻）。数でないとき、ないときは null */
+function requestTime(request) {
+  return Number.isFinite(request.at) ? request.at : null;
+}
+
 /** ms ミリ秒待つ */
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -187,8 +196,10 @@ class EngineKeeper {
   #server = null;
   #launched = null;
   #state = KeeperState.STARTING;
-  /** 作業中のセッションと、作業が始まった時刻 */
+  /** 作業中のセッションと、その作業（始まった時刻 since と、作業ごとの番号 id） */
   #work = new Map();
+  /** 作業に付けた番号の最後（hold が、自分の始めた作業だけを終わらせるため） */
+  #lastWorkId = 0;
   /** このエンジンを使ったセッションと、最後に使った時刻（end を受けるか、release のときに、ほかのタブが使っているかを見る） */
   #lastUse = new Map();
   /** 読み上げの間つながっている hold のつながり */
@@ -412,13 +423,15 @@ class EngineKeeper {
         reply(socket, this.#status());
         return;
       case 'begin':
-        this.#beginWork(session);
+        this.#beginWork(session, requestTime(request) ?? Date.now());
         reply(socket, { state: this.#state });
         return;
-      case 'end':
-        this.#endWork(session);
+      case 'end': {
+        const before = requestTime(request) ?? Infinity;
+        this.#endWork(session, (work) => work.since <= before);
         reply(socket, { state: this.#state });
         return;
+      }
       case 'hold':
         this.#hold(session, socket);
         return;
@@ -454,20 +467,26 @@ class EngineKeeper {
     };
   }
 
-  /** 作業が始まった */
-  #beginWork(session) {
-    if (this.#state === KeeperState.STOPPING) return;
+  /** 作業が始まった（since は始まった時刻）。作業の番号を返す（止めている途中は受けず、null を返す） */
+  #beginWork(session, since = Date.now()) {
+    if (this.#state === KeeperState.STOPPING) return null;
+    const id = ++this.#lastWorkId;
     const now = Date.now();
-    this.#work.set(session, now);
+    this.#work.set(session, { since, id });
     this.#lastUse.set(session, now);
     this.#lastActivity = now;
+    return id;
   }
 
-  /** 作業が終わった。このエンジンを使っていないセッションからは受けない（時間を数え直さない） */
-  #endWork(session) {
+  /**
+   * 作業が終わった。このエンジンを使っていないセッションからは受けない（時間を数え直さない）。
+   * そのセッションの作業は、ended(作業) が true のときだけ終わらせる（終わったのが、そのあとに始まった作業でないとき）
+   */
+  #endWork(session, ended) {
     if (!this.#lastUse.has(session)) return;
     const now = Date.now();
-    this.#work.delete(session);
+    const work = this.#work.get(session);
+    if (work !== undefined && ended(work)) this.#work.delete(session);
     this.#lastUse.set(session, now);
     this.#lastActivity = now;
   }
@@ -478,12 +497,13 @@ class EngineKeeper {
       reply(socket, { state: this.#state });
       return;
     }
-    this.#beginWork(session);
+    const id = this.#beginWork(session);
     this.#holds.add(socket);
     send(socket, { state: this.#state });
     socket.once('close', () => {
       this.#holds.delete(socket);
-      this.#endWork(session);
+      // 読み上げの途中に、同じセッションの次の作業（begin）が始まっていれば、その作業は終わらせない
+      this.#endWork(session, (work) => work.id === id);
       this.#stopIfPending();
     });
   }
@@ -531,7 +551,7 @@ class EngineKeeper {
     const now = Date.now();
     const maxWorkMs = this.#minutes.maxWork * 60 * 1000;
     const idleMs = this.#minutes.idle * 60 * 1000;
-    for (const [session, since] of this.#work) {
+    for (const [session, { since }] of this.#work) {
       if (now - since < maxWorkMs) continue;
       // 作業が終わった知らせが来ないまま、上限が過ぎた。ここから時間を数える
       this.#work.delete(session);

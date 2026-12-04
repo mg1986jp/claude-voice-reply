@@ -37,6 +37,16 @@ const runWorkStart = (dataDir, input, env = {}, requires = []) =>
 
 const promptInput = (session) => JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: session, prompt: 'こんにちは' });
 
+/** 届いた命令から、begin に付けた入力の時刻（at）を除く */
+const withoutTime = (messages) => messages.map(({ at, ...message }) => message);
+
+/** begin に、入力を送った時刻（フックを起動してから、終わるまでの間の時刻）が付いているか確かめる */
+function assertPromptTime(messages, started, label) {
+  for (const { at } of messages.filter((message) => message.type === 'begin')) {
+    assert.ok(started <= at && at <= Date.now(), `${label}: 入力を送った時刻（${at}）`);
+  }
+}
+
 test('使う声のエンジンの見張り役に begin を、ほかの見張り役に release を送る。何も出力せず、終了コード 0 で終わる', async (t) => {
   // [VOICE_REPLY_ENGINE, AivisSpeech Engine の見張り役に届く命令, VOICEVOX ENGINE の見張り役に届く命令]
   const cases = [
@@ -46,10 +56,12 @@ test('使う声のエンジンの見張り役に begin を、ほかの見張り�
   ];
   for (const [engine, toAivis, toVoicevox] of cases) {
     const ctx = await setUp(t);
+    const started = Date.now();
     const result = await runWorkStart(ctx.dataDir, promptInput('S1'), { VOICE_REPLY_ENGINE: engine });
     assert.deepEqual(result, { status: 0, stdout: '', stderr: '' }, engine);
-    assert.deepEqual(ctx.aivis.messages, toAivis, `${engine}: AivisSpeech Engine`);
-    assert.deepEqual(ctx.voicevox.messages, toVoicevox, `${engine}: VOICEVOX ENGINE`);
+    assert.deepEqual(withoutTime(ctx.aivis.messages), toAivis, `${engine}: AivisSpeech Engine`);
+    assert.deepEqual(withoutTime(ctx.voicevox.messages), toVoicevox, `${engine}: VOICEVOX ENGINE`);
+    assertPromptTime([...ctx.aivis.messages, ...ctx.voicevox.messages], started, engine);
   }
 });
 
@@ -58,7 +70,7 @@ test('フックの入力が読めないとき、セッションが文字でな�
     const ctx = await setUp(t);
     const result = await runWorkStart(ctx.dataDir, input, { VOICE_REPLY_ENGINE: 'voicevox' });
     assert.equal(result.status, 0, input);
-    assert.deepEqual(ctx.voicevox.messages, [{ type: 'begin', session: '' }], input);
+    assert.deepEqual(withoutTime(ctx.voicevox.messages), [{ type: 'begin', session: '' }], input);
   }
 });
 

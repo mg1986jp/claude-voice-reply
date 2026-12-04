@@ -672,6 +672,62 @@ test('hold は、つながっている間は作業中とし、状態が変わる
   assert.equal(ctx.record().endReason, '1 分のあいだ使われなかった');
 });
 
+test('読み上げの途中に同じセッションの次の作業が始まったら、前の読み上げの hold が切れても、前の返事の end（at が次の入力より前）でも終わらせない。at のない end で終わらせる', async (t) => {
+  const ctx = await setUp(t, { env: { VOICE_REPLY_ENGINE_IDLE_MINUTES: '1' } });
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  ctx.start('S1');
+  await untilReady(ctx);
+  // 前の返事が終わって、読み上げている
+  const repliedAt = Date.now();
+  const hold = await connectTo(ctx.paths);
+  hold.socket.write(line({ type: 'hold', session: 'S1' }));
+  await until(() => hold.lines.length === 1, 'hold');
+  advance(t, CHECK_MS);
+  // 読み上げの途中に、次の入力を送った
+  await ask(ctx.paths, { type: 'begin', session: 'S1', at: Date.now() });
+  hold.socket.destroy();
+  await untilAnswer(async () => (await statusOf(ctx)).holds === 0, 'hold が切れる');
+  assert.equal((await statusOf(ctx)).working, 1, '前の読み上げの hold が切れても、次の作業は続く');
+  await ask(ctx.paths, { type: 'end', session: 'S1', at: repliedAt });
+  advance(t, 2 * MINUTE);
+  assert.equal((await statusOf(ctx)).working, 1, '前の返事の end でも、次の作業は続く');
+  assert.equal(ctx.running.settled, false);
+  // セッションが終わった（at のない end）
+  await ask(ctx.paths, { type: 'end', session: 'S1' });
+  assert.equal((await statusOf(ctx)).working, 0);
+  advance(t, MINUTE);
+  await ctx.running.promise;
+  assert.equal(ctx.record().endReason, '1 分のあいだ使われなかった');
+});
+
+test('begin の at（入力を送った時刻）が届いた時刻より前でも、そのあとに終わった返事の end で終わらせる。at が数でなければ、ないものとする', async (t) => {
+  const ctx = await setUp(t);
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  ctx.start('');
+  await untilReady(ctx);
+  const promptedAt = Date.now();
+  advance(t, CHECK_MS);
+  // 入力の begin が、読み上げの hold より遅れて届いた
+  const hold = await connectTo(ctx.paths);
+  hold.socket.write(line({ type: 'hold', session: 'S1' }));
+  await until(() => hold.lines.length === 1, 'hold');
+  await ask(ctx.paths, { type: 'begin', session: 'S1', at: promptedAt });
+  hold.socket.destroy();
+  await untilAnswer(async () => (await statusOf(ctx)).holds === 0, 'hold が切れる');
+  assert.equal((await statusOf(ctx)).working, 1, 'hold が始めた作業ではないので、hold が切れても終わらせない');
+  await ask(ctx.paths, { type: 'end', session: 'S1', at: Date.now() });
+  assert.equal((await statusOf(ctx)).working, 0, '入力より後に終わった返事の end で終わらせる');
+  await ask(ctx.paths, { type: 'end', session: 'S1', at: Date.now() });
+  assert.equal((await statusOf(ctx)).working, 0, '作業のないセッションの end は、何も変えない');
+
+  // at が数でない begin は、届いた時刻に始まったものとする。at が数でない end は、at のない end と同じにする
+  await ask(ctx.paths, { type: 'begin', session: 'S2', at: 'x' });
+  await ask(ctx.paths, { type: 'end', session: 'S2', at: promptedAt });
+  assert.equal((await statusOf(ctx)).working, 1, '届いた時刻より前に終わった返事の end では終わらせない');
+  await ask(ctx.paths, { type: 'end', session: 'S2', at: 'x' });
+  assert.equal((await statusOf(ctx)).working, 0);
+});
+
 test('読み上げがオフになったら、5 秒ごとの確かめのついでに止める（読み上げの途中なら、読み終わってから）', async (t) => {
   const ctx = await setUp(t);
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });

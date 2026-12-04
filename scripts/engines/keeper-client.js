@@ -301,11 +301,12 @@ function allPaths(dataDir) {
 /**
  * 作業が始まったと、使う声のエンジンの見張り役に知らせる（UserPromptSubmit フック）。見張り役がいなければ、自動で起動できるときだけ、
  * 見張り役ごと裏で起動する（起動し終わるのは待たない。Claude が返事を書いている間に起動が進む）。
+ * at は入力を送った時刻（ミリ秒）。見張り役は、それより後に終わった返事の end でだけ、この作業を終わらせる。
  * 見張り役の状態（starting、ready）を返す。起動しなかったとき（利用者のエンジンが動いている、自動では起動できないなど）は null
  */
-async function beginWork(engine, dataDir, env, session) {
+async function beginWork(engine, dataDir, env, session, at) {
   const paths = enginePaths(dataDir, engine);
-  const answer = await request(paths, { type: 'begin', session });
+  const answer = await request(paths, { type: 'begin', session, at });
   if (answer !== null) return answer.state;
   if (!canAutoStart(engine, paths, env) || (await probeEngine(engine)) !== PortState.NONE) return null;
   return (await startKeeper(engine, dataDir, env, session)) ? KeeperState.STARTING : null;
@@ -338,9 +339,13 @@ async function holdEngine(engine, dataDir, env, session) {
   return hold;
 }
 
-/** 作業が終わったと、すべての見張り役に知らせる（そのセッションが使っていない見張り役は、受けても何もしない） */
-async function endWork(dataDir, session) {
-  await Promise.all(allPaths(dataDir).map(({ paths }) => request(paths, { type: 'end', session })));
+/**
+ * 作業が終わったと、すべての見張り役に知らせる（そのセッションが使っていない見張り役は、受けても何もしない）。
+ * at は返事が終わった時刻（読み上げが渡す）。それより後に始まった作業（読み上げの途中に送った次の入力）は終わらせない。
+ * セッションが終わったとき（SessionEnd）は渡さず、そのセッションの作業を終わらせる
+ */
+async function endWork(dataDir, session, at) {
+  await Promise.all(allPaths(dataDir).map(({ paths }) => request(paths, { type: 'end', session, at })));
 }
 
 /**

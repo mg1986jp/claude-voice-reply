@@ -35,6 +35,8 @@ function readHookInput() {
 }
 
 async function main() {
+  // 入力を送った時刻（見張り役は、この時刻より前に終わった返事の知らせでは、この作業を終わらせない）
+  const promptedAt = Date.now();
   const dataDir = getDataDir();
   if (!dataDir || !isEnabled(dataDir) || !getOsVoice()) return;
   const input = readHookInput();
@@ -42,7 +44,7 @@ async function main() {
   const choice = chosenEngine(process.env, readVoice(dataDir));
   await sweepOrphans(dataDir, ORPHAN_WAIT_MS);
   await releaseOthers(dataDir, choice?.engine.name ?? null, session);
-  if (choice !== null) await beginWork(choice.engine, dataDir, process.env, session);
+  if (choice !== null) await beginWork(choice.engine, dataDir, process.env, session, promptedAt);
 }
 
 main().catch(() => {
