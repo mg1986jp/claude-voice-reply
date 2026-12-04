@@ -33,7 +33,7 @@ Mac と Windows 以外の OS では、読み上げは動きません。要約の
 Claude Code のセッションで、次の2つを順に実行します。
 
 ```text
-/plugin marketplace add mg1986jp/voice-reply
+/plugin marketplace add mg1986jp/claude-voice-reply
 /plugin install voice-reply@mg1986jp
 ```
 
