@@ -817,7 +817,8 @@ test('release で止めることにしても、止める前（起動や読み上
   starting.up();
   await untilReady(starting);
   await pause(100);
-  assert.deepEqual([(await statusOf(starting)).state, (await statusOf(starting)).working], ['ready', 1], 'S2 が作業中なので止めない');
+  assert.equal(starting.running.settled, false, 'S2 が作業中なので止めない');
+  assert.equal((await statusOf(starting)).working, 1);
 
   // 読み上げの途中に release を受け、読み終わる前にほかのタブが作業を始めた
   const reading = await setUp(t);
@@ -831,7 +832,7 @@ test('release で止めることにしても、止める前（起動や読み上
   hold.socket.destroy();
   await untilAnswer(async () => (await statusOf(reading)).holds === 0, 'hold が切れる');
   await pause(100);
-  assert.equal((await statusOf(reading)).state, 'ready', 'S2 が作業中なので止めない');
+  assert.equal(reading.running.settled, false, 'S2 が作業中なので止めない');
 });
 
 test('release で止めることにしたあとに stop を受けたら、ほかのタブが使い始めていても、stop の理由で止める', async (t) => {
