@@ -5,6 +5,8 @@
  *   node engine-keeper.js （エンジン名） [（セッション）]
  *
  * データフォルダは、起動したフックから受け継いだ環境変数 CLAUDE_PLUGIN_DATA。見張り方は engines/keeper.js。
+ * 起動するエンジンの版は、表の版が入っていればそれ、プラグインの更新で表の版が上がり、新しい版に入れ替え終わるまでは、入っている古い版
+ * （engines/engine-files.js の runnableEngine()。入れ替えは engines/replacer.js）。
  * セッションは、起動を頼んだタブのセッション（そのタブを、作業中として数える）。読み上げから起動したときは付けない（作業は hold が始める）。
  * 動かせないとき（入っていない、入れている途中、読み上げがオフ、ほかの見張り役が待ち受けているなど）は、何もせずに終わる。
  * 思いがけない失敗で落ちるときは、エンジンに止める知らせ（Mac は SIGTERM。Windows はそのまま強制終了）を送り、終わるのを待たずに終わる
@@ -16,14 +18,16 @@
 const { getDataDir } = require('./lib/paths');
 const { findEngine } = require('./engines/catalog');
 const { platformOf } = require('./engines/platforms');
-const { enginePaths } = require('./engines/engine-files');
+const { enginePaths, runnableEngine } = require('./engines/engine-files');
 const { EngineKeeper } = require('./engines/keeper');
 
 async function main() {
   const dataDir = getDataDir();
   const engine = findEngine(process.argv[2]);
   if (!dataDir || engine === null || platformOf() === null) return;
-  const keeper = new EngineKeeper(engine, enginePaths(dataDir, engine), dataDir, process.env);
+  const paths = enginePaths(dataDir, engine);
+  const runnable = runnableEngine(engine, paths) ?? { engine, paths };
+  const keeper = new EngineKeeper(runnable.engine, runnable.paths, dataDir, process.env);
   const abort = () => {
     keeper.abort();
     process.exit(1);
