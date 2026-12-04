@@ -554,6 +554,30 @@ test('このエンジンの声を選んでいるときは、保存したスタ�
   }
 });
 
+test('resolveSavedStyle() は、選んだ声を、声の一覧の中で読み上げと同じ順（#39）に探して返す。使えるスタイルがなければ null', () => {
+  const voicevox = findEngine('voicevox');
+  const zundamon = {
+    name: 'ずんだもん',
+    speaker_uuid: 'zundamon-uuid',
+    styles: [
+      { name: 'ノーマル', id: 3, type: 'streaming_talk' },
+      { name: 'ささやき', id: 22, type: 'streaming_talk' },
+    ],
+  };
+  const saved = { engine: 'voicevox', speakerUuid: 'zundamon-uuid', styleId: 22, speakerName: 'ずんだもん', styleName: 'ささやき', osVoice: null };
+  const style = (id, name) => ({ id, name, speakerUuid: 'zundamon-uuid', speakerName: 'ずんだもん' });
+  // [説明, 選んだ声, 声の一覧, 返すスタイル]
+  const cases = [
+    ['保存したスタイルがあれば、それ', saved, [zundamon], style(22, 'ささやき')],
+    ['なければ、同じ話者で同じ名前のスタイル', { ...saved, styleId: 76 }, [zundamon], style(22, 'ささやき')],
+    ['名前もなければ、同じ話者の最初のスタイル', { ...saved, styleId: 1, styleName: 'あまあま' }, [zundamon], style(3, 'ノーマル')],
+    ['使えるスタイルがない', saved, [], null],
+  ];
+  for (const [label, savedVoice, speakers, expected] of cases) {
+    assert.deepEqual(engineVoice.resolveSavedStyle(voicevox, savedVoice, speakers), expected, label);
+  }
+});
+
 test('VOICE_REPLY_PAUSE（文と文の間）は 0〜1.5 の数だけを使い、それ以外は初期値の 0.4 にする。synthesis に postPhonemeLength として送る', async (t) => {
   const env = await setup(t);
   // [VOICE_REPLY_PAUSE, synthesis に送る postPhonemeLength]

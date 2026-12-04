@@ -281,6 +281,33 @@ test('install は、起動する前にエンジンがほかで動き始めてい
   assert.equal(ctx.routes[ENGINE_ORIGIN], ctx.running.url, '止めない');
 });
 
+test('install は、展開し終えてから起動する前に beforeStart を呼び、渡した関数で状態に書き足せる（入れ替えで、古い版が止まるのを待つところ）', async (t) => {
+  const ctx = await setUp(t);
+  const seen = [];
+  const speakers = await install(ctx.engine, ctx.paths, { platform: 'darwin', arch: 'x64' }, {
+    beforeStart: async (write) => {
+      seen.push([readState(ctx.paths).step, fs.existsSync(ctx.paths.executable), fs.existsSync(ctx.paths.partial), ctx.engineChild()]);
+      write({ step: 'waiting' });
+      seen.push(readState(ctx.paths).step);
+    },
+  });
+  assert.deepEqual(speakers, DEFAULT_SPEAKERS);
+  assert.deepEqual(seen, [['extract', true, false, undefined], 'waiting'], '展開したフォルダの名前を変えたあと、起動する前に呼ぶ');
+  assert.deepEqual([readState(ctx.paths).status, readState(ctx.paths).step, readState(ctx.paths).launched], ['done', 'start', true]);
+});
+
+test('install は、mustLaunch のとき、起動する直前にエンジンがほかで動き始めていたら、そのエンジンを確かめずに失敗にし、展開したエンジンのフォルダを消す', async (t) => {
+  const ctx = await setUp(t, { running: { version: '1.3.0' } });
+  assert.equal(await install(ctx.engine, ctx.paths, { platform: 'darwin', arch: 'x64' }, { mustLaunch: true }), null);
+  assert.deepEqual(
+    stateWithoutTimes(ctx.paths),
+    failedState(ctx, 'start', '起動する直前に、ポート 10101 でほかの AivisSpeech Engine が動き始めたので、新しい版を起動して確かめられなかった。'),
+  );
+  assert.equal(ctx.engineChild(), undefined, '起動しない');
+  assert.equal(ctx.running.count('/speakers'), 0, '動いていたエンジンは確かめない');
+  assert.deepEqual(leftovers(ctx), ['state.json']);
+});
+
 test('install は、ポートをほかのものが使っていたら止まり、展開したエンジンのフォルダを消す（次の install で入れ直せる）', async (t) => {
   const ctx = await setUp(t, { running: { uuid: VOICEVOX_UUID } });
   await ctx.run();
