@@ -337,7 +337,9 @@ async function holdEngine(engine, dataDir, env, session, at) {
   }
   if (hold === null) {
     if (!canAutoStart(engine, paths, env) || (await probeEngine(engine)) !== PortState.NONE) return null;
-    if (!(await startKeeper(engine, dataDir, env, session))) return null;
+    // 見張り役は、セッションを付けずに起動する（付けると、見張り役が起動した時刻でそのセッションの作業を始め、返事が終わった時刻より
+    // 後なので、hold が切れても、読み上げの end でも終わらない）。作業は、hold が始め、hold が切れたら終わる
+    if (!(await startKeeper(engine, dataDir, env, ''))) return null;
     hold = await openHoldWhenListening(paths, session, at);
     if (hold === null) return null;
   }

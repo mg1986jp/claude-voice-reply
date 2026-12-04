@@ -237,7 +237,7 @@ class EngineKeeper {
   /**
    * 見張る。動かせないとき、ほかの見張り役がいるときはすぐに、動かしたときはエンジンを止めてから resolve する（reject しない）。
    * 見張っている間だけ、シグナル（STOP_SIGNALS）を受ける
-   * @param {string} session  起動を頼んだセッション（作業中として数える）。ないときは ''（声を選ぶ画面から全部起動したときなど）
+   * @param {string} session  起動を頼んだセッション（作業中として数える）。ないときは ''（読み上げから起動したとき、声を選ぶ画面から全部起動したときなど）
    */
   async run(session = '') {
     if (!this.#canKeep() || !(await this.#listen())) return;

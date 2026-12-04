@@ -312,7 +312,7 @@ test('holdEngine() は、見張り役が止めている途中なら、止め終�
   await stopping.close();
   const hold = await holding.promise;
   assert.equal(hold.state, 'ready');
-  assert.deepEqual(fake.spawned[0].args, [KEEPER, 'voicevox', 'S1']);
+  assert.deepEqual(fake.spawned[0].args, [KEEPER, 'voicevox'], '読み上げからは、セッションを付けずに起動する（作業は hold が始める）');
   assert.deepEqual(ctx.keepers.voicevox.messages, [{ type: 'hold', session: 'S1', at: 1234 }], '起動し直した見張り役にも、返事が終わった時刻を付ける');
   hold.close();
 });

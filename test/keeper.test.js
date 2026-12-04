@@ -36,6 +36,7 @@ const { enginePaths } = require('../scripts/engines/engine-files');
 const { logsToCheck } = require('../scripts/engines/installer');
 const { readRecord, writeRecord } = require('../scripts/engines/keeper-record');
 const { EngineKeeper, KeeperState, keeperMinutes } = require('../scripts/engines/keeper');
+const client = require('../scripts/engines/keeper-client');
 
 const [AIVISSPEECH, VOICEVOX] = ENGINES;
 const ORIGIN = `http://127.0.0.1:${VOICEVOX.port}`;
@@ -54,6 +55,8 @@ const PLATFORM = process.platform;
 /** Mac だけの動きを確かめるテストの options（Mac でないときは飛ばす） */
 const ONLY_MAC = { skip: PLATFORM !== 'darwin' && 'Mac だけの動き' };
 const MINUTE = 60 * 1000;
+/** 見張り役の入り口（keeper-client.js が起動するスクリプト） */
+const KEEPER_SCRIPT = path.join(__dirname, '..', 'scripts', 'engine-keeper.js');
 /** 見張り役が受けるシグナル */
 const SIGNALS = ['SIGTERM', 'SIGHUP', 'SIGINT'];
 const CHECK_MS = 5 * 1000;
@@ -626,6 +629,33 @@ test('作業が終わった知らせ（end）が来なくても、作業中の�
   const status = await statusOf(ctx);
   assert.deepEqual([status.working, status.idleSeconds, status.maxWorkMinutes], [0, 0, 2]);
   advance(t, MINUTE);
+  await ctx.running.promise;
+  assert.equal(ctx.record().endReason, '1 分のあいだ使われなかった');
+});
+
+test('読み上げから見張り役を起動したとき（keeper-client.js の holdEngine()）、読み終わって hold が切れたら作業を残さず、止めるまでの時間で止める', async (t) => {
+  const ctx = await setUp(t, { env: { VOICE_REPLY_ENGINE_IDLE_MINUTES: '1' } });
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  // 見張り役の起動（engine-keeper.js）は、このプロセスの中で、起動に渡された引数のまま run() を呼んで代わりにする。
+  // エンジンの起動は、今までどおり偽の子プロセスにする
+  const startEngine = fake.onSpawn;
+  const startKeeper = (child) => {
+    realImmediate(() => child.emit('spawn'));
+    ctx.start(...child.args.slice(2));
+  };
+  fake.onSpawn = (child) => h.lookup({ true: startKeeper }, String(child.args[0] === KEEPER_SCRIPT), startEngine)(child);
+  // 返事が終わってから、見張り役を起動するまでに時間がたつ
+  const repliedAt = Date.now();
+  t.mock.timers.tick(1000);
+  const hold = await client.holdEngine(VOICEVOX, ctx.dataDir, {}, 'S1', repliedAt);
+  assert.equal(hold.state, 'ready');
+  assert.deepEqual([(await statusOf(ctx)).working, (await statusOf(ctx)).holds], [1, 1], '読み上げの間は作業中');
+  hold.close();
+  await untilAnswer(async () => (await statusOf(ctx)).holds === 0, 'hold が切れる');
+  assert.equal((await statusOf(ctx)).working, 0, '読み終わったら、作業を残さない');
+  advance(t, MINUTE - CHECK_MS);
+  assert.equal((await statusOf(ctx)).state, 'ready', '止めるまでの時間がたつまでは止めない');
+  advance(t, CHECK_MS);
   await ctx.running.promise;
   assert.equal(ctx.record().endReason, '1 分のあいだ使われなかった');
 });
