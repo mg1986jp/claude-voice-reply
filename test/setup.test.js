@@ -29,6 +29,7 @@ const SETUP = path.join(__dirname, '..', 'scripts', 'setup.js');
 const WORKER = path.join(__dirname, '..', 'scripts', 'setup-worker.js');
 const FAKE_SETUP = path.join(__dirname, 'fixtures', 'fake-setup.js');
 const STDOUT_THROWS = path.join(__dirname, 'fixtures', 'stdout-throws.js');
+const KEEPER_READY = path.join(__dirname, 'fixtures', 'keeper-ready.js');
 
 const [AIVISSPEECH, VOICEVOX] = ENGINES;
 const VOICEVOX_UUID = VOICEVOX.uuid;
@@ -283,14 +284,38 @@ test('一覧は、古い版が入っているときの入れ替えの様子（�
   assert.equal(messageOf(result), text.listText(views, MACHINE));
 });
 
-test('install は、古い版が入っていれば、前提を確かめてから、入れ替えの処理をフックから切り離して起動する（古い版がポートで動いていても）', async (t) => {
+test('install は、古い版が入っていれば、前提を確かめてから、入れ替えの処理をフックから切り離して起動する（古い版を見張り役が動かしていれば、ポートで動いていても）', async (t) => {
   const running = await startFakeEngine(t);
-  for (const routes of [{}, { 'http://127.0.0.1:10101': running.url }]) {
+  // [説明, ポートの行き先, 一緒に読み込む道具]
+  const cases = [
+    ['ポートで何も動いていない', {}, []],
+    ['古い版を見張り役が動かしている', { 'http://127.0.0.1:10101': running.url }, [KEEPER_READY]],
+  ];
+  for (const [label, routes, fixtures] of cases) {
     const dataDir = newDataDir(t);
     plantOld(dataDir);
-    const result = await runSetup(t, { input: inputWith({ command_args: 'aivisspeech install' }), dataDir, pc: { routes } });
-    assert.equal(messageOf(result), text.replaceStartedText(viewOf(AIVISSPEECH, dataDir)));
-    assert.deepEqual(spawnedOf(result), [[process.execPath, [WORKER, 'aivisspeech', 'replace'], dataDir, true]]);
+    const result = await runSetup(t, { input: inputWith({ command_args: 'aivisspeech install' }), dataDir, pc: { routes }, fixtures });
+    assert.equal(messageOf(result), text.replaceStartedText(viewOf(AIVISSPEECH, dataDir)), label);
+    assert.deepEqual(spawnedOf(result), [[process.execPath, [WORKER, 'aivisspeech', 'replace'], dataDir, true]], label);
+  }
+});
+
+test('install は、古い版が入っていても、利用者が起動したエンジンがポートで動いているとき、ほかのものがポートを使っているときは、入れ替えない（利用者のエンジンには触らない）', async (t) => {
+  const running = await startFakeEngine(t);
+  const other = await startFakeEngine(t, { uuid: VOICEVOX_UUID });
+  // [説明, ポートの行き先, 一緒に読み込む道具, 期待する文]
+  const cases = [
+    ['利用者が起動したエンジン（見張り役がいない）', { 'http://127.0.0.1:10101': running.url }, [], text.foundRunningText(AIVISSPEECH)],
+    ['ほかのものがポートを使っている', { 'http://127.0.0.1:10101': other.url }, [], text.portBusyText(AIVISSPEECH)],
+    ['見張り役がいても、ほかのものがポートを使っている', { 'http://127.0.0.1:10101': other.url }, [KEEPER_READY], text.portBusyText(AIVISSPEECH)],
+  ];
+  for (const [label, routes, fixtures, expected] of cases) {
+    const dataDir = newDataDir(t);
+    const paths = plantOld(dataDir);
+    const result = await runSetup(t, { input: inputWith({ command_args: 'aivisspeech install' }), dataDir, pc: { routes }, fixtures });
+    assert.equal(messageOf(result), expected, label);
+    assert.deepEqual(result.spawned, [], `${label}: 入れ替えの処理は起動しない`);
+    assert.equal(fs.existsSync(paths.replaceState), false, `${label}: 何も書かない`);
   }
 });
 

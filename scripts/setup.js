@@ -12,8 +12,10 @@
  *                               前提（流れの 2）をここで確かめてから、入れる処理（setup-worker.js）をフックから切り離して起動する。
  *                               install と書いたときだけ落とす。入っていれば、落とさず、起動もせず、入っていると知らせる。
  *                               古い版が入っていれば（プラグインの更新で表の版が上がったとき）、前提を確かめてから、入れ替えの処理
- *                               （setup-worker.js の replace。engines/replacer.js）を起動する（古い版が動いていてもよい。読み上げで使うときに
- *                               自動で始まる入れ替えを、今すぐ始める。続けて失敗して間をあけている間でも始める）
+ *                               （setup-worker.js の replace。engines/replacer.js）を起動する（読み上げで使うときに自動で始まる入れ替えを、
+ *                               今すぐ始める。続けて失敗して間をあけている間でも始める）。ポートで動いていても始めるのは、古い版を見張り役が
+ *                               動かしているときだけ。利用者が起動したエンジンがポートで動いているときと、ほかのものがポートを使っているときは、
+ *                               入れ替えない（利用者のエンジンには触らない）
  *   status                      進み具合と結果。落とさない
  *
  * エンジンは engines/catalog.js の表から引き、エンジンの名前で分ける書き方をしない。
@@ -111,10 +113,12 @@ async function install(engine, dataDir, machine) {
   if (view.replacing && !view.installed) return text.alreadyReplacingText(view);
   if (view.installing) return text.alreadyInstallingText(engine);
   if (view.installed) return text.installedText(view, machine);
-  // 古い版が入っていれば、そのエンジンがポートで動いていても（古い版の見張り役など）、入れ替えは、止まるのを待ってから確かめる
   const outdated = view.current !== null;
-  if (!outdated && view.port === PortState.RUNNING) return text.foundRunningText(engine);
-  if (!outdated && view.port === PortState.OTHER) return text.portBusyText(engine);
+  // ポートで動いていても入れ替えを始めるのは、古い版を見張り役が動かしているときだけ（入れ替えは、見張り役が止まるのを待ってから確かめる）。
+  // 利用者が起動したエンジン（見張り役がいない）と、ほかのもの（OTHER）には触らない
+  const managed = outdated && view.keeper !== null;
+  if (view.port === PortState.RUNNING && !managed) return text.foundRunningText(engine);
+  if (view.port === PortState.OTHER) return text.portBusyText(engine);
   const problems = findProblems(engine, view.paths, {
     platform: machine.platform,
     arch: machine.arch,
