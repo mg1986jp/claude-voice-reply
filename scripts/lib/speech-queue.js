@@ -72,6 +72,8 @@ class SpeechQueue {
   #stateTmp;
   #locked = false;
   #requestId = crypto.randomUUID();
+  /** この要求を、そのタブの最新の要求として登録したか */
+  #registered = false;
   #latestPath;
   #retries = 0;
   #watchTimer = null;
@@ -91,14 +93,25 @@ class SpeechQueue {
   }
 
   /**
+   * この要求を、そのタブの最新の要求として登録する（同じタブの前の要求は、順番待ちをやめる）。2 回目からは登録し直さない。
+   * acquire() も、まだなら登録する。acquire() の前に時間のかかる用意をするときは、その前に呼ぶ
+   * （用意が遅れて、あとから来た同じタブの新しい返事より後に登録すると、古い返事を読むため）
+   */
+  register() {
+    fs.mkdirSync(this.#workDir, { recursive: true });
+    if (this.#registered) return;
+    this.#registerRequest();
+    this.#registered = true;
+  }
+
+  /**
    * ロックを取得する。次のときは false を返す。
-   *   - 同じタブの新しい返事に追い越された
+   *   - 同じタブの新しい返事に追い越された（register() で登録してから、ここまでの間も含む）
    *   - 同じタブの持ち主が、合図を書いているのに SAME_TAB_GIVE_UP_MS たってもロックを返さなかった
    *   - ロックの片付けや state の書き込みの試し直しが MAX_RETRIES 回を超えた
    */
   async acquire() {
-    fs.mkdirSync(this.#workDir, { recursive: true });
-    this.#registerRequest();
+    this.register();
     let sameTabSince = null;
     while (this.#isLatestRequest()) {
       try {

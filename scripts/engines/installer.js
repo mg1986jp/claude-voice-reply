@@ -32,6 +32,7 @@ const { GITHUB_URL } = require('./catalog');
 const { platformOf } = require('./platforms');
 const { PortState, engineUrl, probeEngine } = require('./probe');
 const { writeState } = require('./engine-files');
+const { LaunchedEngine } = require('./launched-engine');
 
 /** 落とす途中で、これより長く何も届かなければやめる */
 const STALL_TIMEOUT_MS = 60 * 1000;
@@ -41,8 +42,6 @@ const EXTRACT_TIMEOUT_MS = 30 * 60 * 1000;
 const START_TIMEOUT_MS = 5 * 60 * 1000;
 /** /version を問い合わせる間隔 */
 const POLL_INTERVAL_MS = 1000;
-/** 止めてから、エンジンが終わるのを待つ上限。過ぎたら強制的に終わらせる */
-const STOP_TIMEOUT_MS = 15 * 1000;
 /** 起動の確かめの問い合わせ（/version、/engine_manifest、/speakers）を待つ上限 */
 const REQUEST_TIMEOUT_MS = 10 * 1000;
 /** 落としている間に、進み具合を state.json に書く間隔 */
@@ -300,69 +299,6 @@ async function extractAsset(engine, asset, paths, platform, writer) {
   return root;
 }
 
-/**
- * 確かめるために起動したエンジン（この処理の子プロセス。確かめたら止める）。
- * 標準出力は捨て、標準エラー出力だけを engine.log に書く（起動のたびに作り直す）。
- * 標準出力には、読んだ文章の入ったアクセスログが出るため（どちらのエンジンも、アクセスログは標準出力に出る。2026-12-03 に確かめた）
- */
-class LaunchedEngine {
-  #child;
-  /** エンジンが終わったら（起動できなかったときも）resolve する */
-  #exited;
-  /** エンジンが終わった理由。動いている間は null */
-  #ended = null;
-
-  constructor(engine, paths) {
-    const log = fs.openSync(paths.log, 'w');
-    try {
-      this.#child = childProcess.spawn(paths.executable, engine.args, {
-        cwd: paths.install,
-        stdio: ['ignore', 'ignore', log],
-        windowsHide: true,
-      });
-    } finally {
-      fs.closeSync(log);
-    }
-    this.#exited = new Promise((resolve) => {
-      this.#child.once('error', (error) => {
-        this.#ended = `起動できなかった（${error.message}）`;
-        resolve();
-      });
-      this.#child.once('exit', (code, signal) => {
-        this.#ended = `起動の途中で終わった（${signal === null ? `終了コード ${code}` : signal}）`;
-        resolve();
-      });
-    });
-  }
-
-  /** エンジンが終わった理由。動いている間は null */
-  get ended() {
-    return this.#ended;
-  }
-
-  /**
-   * 止めて、終わるのを待つ。STOP_TIMEOUT_MS のうちに終わらなければ、強制的に終わらせる。reject しない。
-   * Mac では kill() が SIGTERM を送り、エンジンが自分で終わる。Windows には POSIX のシグナルがないので、
-   * kill() はシグナルの名前によらず、そのまま強制終了になる（Node の決まり）。
-   * AivisSpeech Engine は、起動の途中の約 3 秒だけ子のプロセスを動かし、その子は自分で終わるので、止める時点ではいない。
-   * そのため、Windows で親のプロセスだけを強制終了しても、プロセスは残らない（2026-12-03 に Windows 11 で確かめた）。
-   * エンジンの版を上げたら、止めたあとにプロセスが残らないかを確かめ直す
-   */
-  async stop() {
-    if (this.#ended !== null) return;
-    this.#child.kill();
-    let timer;
-    const timedOut = new Promise((resolve) => {
-      timer = setTimeout(() => resolve(false), STOP_TIMEOUT_MS);
-    });
-    const exited = await Promise.race([this.#exited.then(() => true), timedOut]);
-    clearTimeout(timer);
-    if (exited) return;
-    this.#child.kill('SIGKILL');
-    await this.#exited;
-  }
-}
-
 /** url の JSON。2xx でなければ例外を投げる */
 async function getJson(url) {
   const response = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
@@ -523,4 +459,4 @@ async function install(engine, paths, { platform, arch }) {
   }
 }
 
-module.exports = { findProblems, install, assetFor, formatGb };
+module.exports = { findProblems, install, assetFor, formatGb, logsToCheck };

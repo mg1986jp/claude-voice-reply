@@ -19,11 +19,14 @@ const path = require('node:path');
 const h = require('./helpers');
 const { startFakeEngine, fail, hold } = require('./fixtures/fake-engine');
 const { recordTouchedFile, PLACE_MAX_AGE_MS } = require('../scripts/lib/touched-files');
+const { makeDataDir, startFakeKeeper, ANSWER, macRoutes } = require('./fixtures/keeper-env');
+const { findEngine } = require('../scripts/engines/catalog');
 
 const SPEAK = path.join(__dirname, '..', 'scripts', 'speak.js');
 const FAKE_SAY = path.join(__dirname, 'fixtures', 'fake-say.js');
 const PLATFORM = path.join(__dirname, 'fixtures', 'platform.js');
 const ACQUIRE_REJECTS = path.join(__dirname, 'fixtures', 'acquire-rejects.js');
+const SOCKET_ROUTES = path.join(__dirname, 'fixtures', 'socket-routes.js');
 
 /** データフォルダと、偽の声の印を書くフォルダを用意する */
 function setup(t) {
@@ -622,4 +625,28 @@ test('思いがけない例外が起きても、何も読まずに終了コー�
   assert.equal(await reading.exited, 0);
   assert.equal(has(env.voiceDir, reading.pid, 'started'), false, '読まない');
   assert.equal(fs.existsSync(h.lockDir(env.workDir)), false, 'ロックを残さない');
+});
+
+test('使う声のエンジンの見張り役がいれば、読み上げの間つながったままにし、読み終わったら切って、作業が終わったと知らせる', async (t) => {
+  // データフォルダは、ソケットのパスの上限（103 バイト）に収まる短い名前にする
+  const env = { ...setup(t), dataDir: makeDataDir(t) };
+  const engine = await startFakeEngine(t);
+  const keeper = await startFakeKeeper(t, env.dataDir, findEngine('aivisspeech'), { hold: ANSWER.send('ready') });
+  const input = JSON.stringify({ session_id: 'tab-A', last_assistant_message: '<speak>一文目です。</speak>', cwd: '' });
+  // speak.js は Mac として動く（test/fixtures/fake-say.js）ので、Mac のソケットのパスにつなぐ。そのつなぐ先を偽の見張り役に向ける
+  const extraEnv = {
+    VOICE_REPLY_ENGINE: 'aivisspeech',
+    VOICE_REPLY_AIVIS_URL: engine.url,
+    FAKE_SOCKET_ROUTES: JSON.stringify(macRoutes(env.dataDir)),
+  };
+  const started = Date.now();
+  const reading = startSpeak(env, input, extraEnv, [SOCKET_ROUTES]);
+  assert.equal(await reading.exited, 0);
+  assert.equal(has(env.voiceDir, reading.pid, 'osascript'), true, 'エンジンの声で読んだ');
+  // hold と end には、返事が終わった時刻（読み上げを始めた時刻）を付ける
+  const [{ at: holdAt, ...hold }, { at, ...end }] = keeper.messages;
+  assert.deepEqual([hold, end], [{ type: 'hold', session: 'tab-A' }, { type: 'end', session: 'tab-A' }]);
+  assert.ok(started <= at && at <= Date.now(), `返事が終わった時刻（${at}）`);
+  assert.equal(holdAt, at, 'hold と end に同じ時刻を付ける');
+  await h.waitFor(() => keeper.closed.some((message) => message.type === 'hold'), 5000, '読み終わったら hold を切る');
 });

@@ -6,9 +6,10 @@
  * ここに、エンジンの名前で分ける書き方を入れない。
  *
  * 設定（環境変数。（接頭辞）は表の voice.envPrefix。AivisSpeech は AIVIS、VOICEVOX は VOICEVOX）:
- *   VOICE_REPLY_（接頭辞）_STYLE  スタイル ID（整数）。選んだ声（データフォルダの voice.json。lib/voice-settings.js）より先に効く。
+ *   VOICE_REPLY_（接頭辞）_STYLE  スタイル ID（整数）。選んだ声（データフォルダの current-voice.json。lib/voice-settings.js）より先に効く。
  *                               どちらもなければ、表の voice.defaultStyleId（AivisSpeech はまお／ノーマル、VOICEVOX はずんだもん／ノーマル）
- *   VOICE_REPLY_（接頭辞）_URL    エンジンの URL（初期値: http://127.0.0.1:（表の port））
+ *   VOICE_REPLY_（接頭辞）_URL    エンジンの URL（初期値: http://127.0.0.1:（表の port））。初期値から変えているときは、
+ *                               ほかの PC などのエンジンを使っているものとして、見張り役はエンジンを自動では起動しない（usesCustomUrl()）
  *   VOICE_REPLY_ENGINE_SPEED    話す速さ（speedScale。0.5〜2.0、初期値 1.4）。どのエンジンの声にも効く
  *   VOICE_REPLY_PAUSE           文と文の間（秒。0〜1.5、初期値 0.4）。各文の音声の後ろに入れる無音の長さ（postPhonemeLength）。
  *                               速さ 1.0 のときの長さで、速くすると同じ割合で短くなる（エンジンが speedScale で割って入れるため。
@@ -96,6 +97,12 @@ const SPEECH_STYLE_TYPES = ['talk', 'streaming_talk'];
  * 応答が遅いのは、エンジンが起動の途中のときなど。待たずに OS の声で読む。
  */
 const PROBE_TIMEOUT_MS = 1500;
+
+/**
+ * 前もって読み込む問い合わせ（/initialize_speaker）を待つ上限。2026-12-03 に、Windows 11 で AivisSpeech Engine が約 4.3 秒、
+ * VOICEVOX ENGINE が約 2.1 秒かかった（Mac の VOICEVOX ENGINE は約 1.2 秒）
+ */
+const PRELOAD_TIMEOUT_MS = 60 * 1000;
 
 /** 一時ファイルの WAV の名前 */
 const AUDIO_FILE_PATTERN = /^[0-9a-f-]{36}\.wav$/;
@@ -211,8 +218,8 @@ function textOrNull(value) {
 }
 
 /**
- * エンジンの初期の声を、voice.json に書く形（lib/voice-settings.js）で返す。setup でエンジンを入れたときに、
- * まだ声を選んでいない人の voice.json に書く（setup-worker.js）。
+ * エンジンの初期の声を、current-voice.json に書く形（lib/voice-settings.js）で返す。setup でエンジンを入れたときに、
+ * まだ声を選んでいない人の current-voice.json に書く（setup-worker.js）。
  * 声を選んでいないときに読むスタイル（表の voice.defaultStyleId、なければ読み上げ用の最初のスタイル）を、
  * 入れたエンジンの声の一覧（/speakers）から引く。読み上げに使えるスタイルが 1 つもなければ null
  */
@@ -328,6 +335,26 @@ class EngineVoice {
     this.#player?.stop();
   }
 
+  /**
+   * 使うスタイルの声を、エンジンに前もって読み込ませる（/initialize_speaker）。読み込めたら true。reject しない。
+   * 見張り役（engines/keeper.js）が、エンジンを起動したあとに呼ぶ。エンジンは、声のモデルを初めて使うときに読み込むので、
+   * 読み込ませておかないと、1 文目に時間がかかる（Mac の VOICEVOX ENGINE で、1 文目が 1.85 秒から 0.47 秒になった。
+   * Windows 11 では、VOICEVOX ENGINE が 3.3〜3.6 秒から 1.3〜1.5 秒に、AivisSpeech Engine が 6.6 秒から 1.6 秒になった）。
+   * どのエンジンも、VOICEVOX ENGINE から派生した同じ API なので、エンジンの名前で分けずに呼ぶ。
+   * skip_reinit=true で、もう読み込んである声は読み込み直さない
+   */
+  async preload() {
+    const signal = AbortSignal.timeout(PRELOAD_TIMEOUT_MS);
+    try {
+      const styleId = await this.#resolveStyle(signal);
+      const url = `${this.#baseUrl}/initialize_speaker?speaker=${styleId}&skip_reinit=true`;
+      await (await this.#request(url, { method: 'POST', signal })).arrayBuffer();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** 1 秒に読む文字数（speedScale から見積もる）。エンジンの初期の声で測った値なので、ほかの声では実際の速さとずれることがある */
   charsPerSecond() {
     return estimateCharsPerSecond(this.#engine.voice.measuredSpeeds, this.#speed);
@@ -397,6 +424,16 @@ class EngineVoice {
   }
 }
 
+/** エンジンの URL の初期値（自分の PC の、表のポート） */
+function defaultUrl(engine) {
+  return `http://127.0.0.1:${engine.port}`;
+}
+
+/** 環境変数（VOICE_REPLY_（接頭辞）_URL）で、エンジンの URL を初期値から変えているか */
+function usesCustomUrl(engine, env) {
+  return parseUrl(env[`VOICE_REPLY_${engine.voice.envPrefix}_URL`], defaultUrl(engine)) !== defaultUrl(engine);
+}
+
 /**
  * エンジンの表の 1 つ（voice を持つもの）と、環境変数の設定、選んだ声から作る
  * @param {object} engine       エンジンの表（engines/catalog.js）の 1 つ
@@ -408,7 +445,7 @@ function create(engine, env, saved = null) {
   const dataDir = getDataDir(env);
   return new EngineVoice({
     engine,
-    baseUrl: parseUrl(setting('URL'), `http://127.0.0.1:${engine.port}`),
+    baseUrl: parseUrl(setting('URL'), defaultUrl(engine)),
     choices: styleChoices(voice, parseStyleId(setting('STYLE')), saved?.engine === engine.name ? saved : null),
     speed: parseSpeed(env.VOICE_REPLY_ENGINE_SPEED),
     pause: parsePause(env.VOICE_REPLY_PAUSE),
@@ -416,4 +453,4 @@ function create(engine, env, saved = null) {
   });
 }
 
-module.exports = { create, defaultVoice, SpeakOutcome };
+module.exports = { create, defaultVoice, usesCustomUrl, SpeakOutcome };

@@ -21,6 +21,7 @@ const { ENGINES } = require('../scripts/engines/catalog');
 const { enginePaths, readState } = require('../scripts/engines/engine-files');
 const { assetFor, findProblems } = require('../scripts/engines/installer');
 const { PortState } = require('../scripts/engines/probe');
+const { canAutoStart } = require('../scripts/engines/keeper-client');
 const text = require('../scripts/engines/setup-text');
 
 const SETUP = path.join(__dirname, '..', 'scripts', 'setup.js');
@@ -88,17 +89,28 @@ function messageOf(result) {
   return context.slice(prefix.length, -'\n```'.length);
 }
 
-/** テストの中で組み立てる、エンジンの様子（setup.js が集めるものと同じ形） */
-const viewOf = (engine, dataDir, fields = {}) => ({
-  engine,
-  paths: enginePaths(dataDir, engine, 'darwin'),
-  asset: assetFor(engine, 'darwin', 'x64'),
-  installing: false,
-  installed: false,
-  state: null,
-  port: PortState.NONE,
-  ...fields,
-});
+/**
+ * テストの中で組み立てる、エンジンの様子（setup.js が集めるものと同じ形）。
+ * 自動で起動できるか（autoStart）は、setup.js と同じく canAutoStart() で決める（Mac として動かすので、ソケットのパスの長さは、
+ * テストを流している PC の一時フォルダで変わる。setup.js は VOICE_REPLY_ の環境変数を受け継がずに動く）
+ */
+const viewOf = (engine, dataDir, fields = {}) => {
+  const paths = enginePaths(dataDir, engine, 'darwin');
+  return {
+    engine,
+    paths,
+    asset: assetFor(engine, 'darwin', 'x64'),
+    installing: false,
+    installed: false,
+    state: null,
+    port: PortState.NONE,
+    keeper: null,
+    autoStart: canAutoStart(engine, paths, {}),
+    record: null,
+    idleMinutes: engine.idleMinutes,
+    ...fields,
+  };
+};
 
 /** データフォルダ（まだないフォルダ） */
 const newDataDir = (t) => path.join(h.makeWorkDir(t), 'data');

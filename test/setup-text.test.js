@@ -18,7 +18,10 @@ const [AIVISSPEECH, VOICEVOX] = ENGINES;
 const MAC = { platform: 'darwin', platformName: 'Mac', arch: 'x64', freeBytes: 7688.4e9, totalMemory: 64 * 1024 ** 3 };
 const WINDOWS = { platform: 'win32', platformName: 'Windows', arch: 'x64', freeBytes: null, totalMemory: 15.6 * 1024 ** 3 };
 
-const MANUAL_START_NOTE = '  setup で入れたエンジンは、今の版では自動では動かない（このあとの版で、選んだ声のエンジンを自動で動かすようにする）';
+/** setup で入れたエンジンを、見張り役が自動で起動し、止めることの行（minutes は止めるまでの時間） */
+const autoStartNote = (minutes) => `  選んだ声のエンジンなら、読み上げに要るときに自動で起動し、使わなくなってから ${minutes} 分で止める`;
+/** 入っていて、見張り役のいないエンジンが動いているときの行 */
+const MANUAL_RUNNING = '  手で起動したもの（アプリなど）なので、自動では止めない';
 const AIVIS_AFTER = '  選んだ声が AivisSpeech の声のとき（声を選んでいないときも）、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）';
 const AIVIS_DESCRIBE = '  詳しく見る：/voice-reply:setup aivisspeech';
 const AIVIS_INSTALL = '  入れる：    /voice-reply:setup aivisspeech install';
@@ -33,13 +36,17 @@ function viewOf(engine, machine, fields = {}) {
     installed: false,
     state: null,
     port: PortState.NONE,
+    keeper: null,
+    autoStart: true,
+    record: null,
+    idleMinutes: engine.idleMinutes,
     ...fields,
   };
 }
 
 /** Mac で、setup で入れた AivisSpeech Engine を手で起動するコマンドの行 */
 const macStartLines = (view) => [
-  '  起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる）：',
+  '  手で起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：',
   `    '${view.paths.executable}' --port 10101 --disable_sentry`,
 ];
 
@@ -62,10 +69,10 @@ test('一覧は、この PC のことと、エンジンごとの状態、要る�
       AIVIS_INSTALL,
       'VOICEVOX ENGINE（0.26.2 を入れた・動いていない）',
       '  macOS 15 以降、ディスクの空き 5 GB 以上、メモリ 約 1 GB 弱。外には何も送らない',
-      MANUAL_START_NOTE,
+      autoStartNote(10),
       '  選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
       '  詳しく見る：/voice-reply:setup voicevox',
-      '  起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる）：',
+      '  手で起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：',
       `    '${voicevox.paths.executable}' --port 50021`,
     ].join('\n'),
   );
@@ -111,13 +118,26 @@ test('一覧は、エンジンの状態ごとに、状態のことばと、次�
       '入っていて、動いている',
       viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.RUNNING }),
       MAC,
-      ['AivisSpeech Engine（1.3.0 を入れた・動いている）', requirement, AIVIS_AFTER, AIVIS_DESCRIBE],
+      ['AivisSpeech Engine（1.3.0 を入れた・動いている）', requirement, MANUAL_RUNNING, AIVIS_AFTER, AIVIS_DESCRIBE],
     ],
     [
       '入っていて、止まっている（手で起動するコマンドを出す）',
       installedNone,
       MAC,
-      ['AivisSpeech Engine（1.3.0 を入れた・動いていない）', requirement, MANUAL_START_NOTE, AIVIS_AFTER, AIVIS_DESCRIBE, ...macStartLines(installedNone)],
+      ['AivisSpeech Engine（1.3.0 を入れた・動いていない）', requirement, autoStartNote(30), AIVIS_AFTER, AIVIS_DESCRIBE, ...macStartLines(installedNone)],
+    ],
+    [
+      '入っていて、止まっていて、今の設定では自動で起動しない（URL を変えているなど）',
+      viewOf(AIVISSPEECH, MAC, { installed: true, autoStart: false }),
+      MAC,
+      [
+        'AivisSpeech Engine（1.3.0 を入れた・動いていない）',
+        requirement,
+        '  今の設定では自動で起動しない（VOICE_REPLY_AIVIS_URL を初期値から変えているか、Mac で見張り役のソケットのパスが長すぎるため）。このエンジンを使うときは、手で起動する',
+        AIVIS_AFTER,
+        AIVIS_DESCRIBE,
+        ...macStartLines(installedNone),
+      ],
     ],
     [
       '入っていて、ポートをほかのものが使っている',
@@ -126,7 +146,7 @@ test('一覧は、エンジンの状態ごとに、状態のことばと、次�
       [
         'AivisSpeech Engine（1.3.0 を入れた・ポート 10101 をほかのものが使っている）',
         requirement,
-        MANUAL_START_NOTE,
+        autoStartNote(30),
         AIVIS_AFTER,
         '  ポート 10101 を使っているものを止めてから、起動する',
         AIVIS_DESCRIBE,
@@ -161,10 +181,54 @@ test('一覧は、エンジンの状態ごとに、状態のことばと、次�
   for (const [label, view, machine, expected] of cases) assert.deepEqual(listBlock(view, machine), expected, label);
 });
 
+test('一覧は、見張り役が動かしているエンジンでは、見張り役の状態と、見張り役が使っている止めるまでの時間を出す（手で起動するコマンドは出さない）', () => {
+  const requirement = '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る';
+  const keeperLine = (minutes) => `  見張り役が自動で起動したもの。使わなくなってから ${minutes} 分で止める`;
+  // [見張り役の状態, 状態のことば]
+  const cases = [
+    ['starting', '自動で起動している途中'],
+    ['ready', '自動で起動して動いている'],
+    ['stopping', '自動で起動したものを止めている途中'],
+  ];
+  for (const [state, note] of cases) {
+    // 見張り役は、起動したときの環境変数で決めた 5 分を使っている（setup を打ったタブの値は 30 分）
+    const view = viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.RUNNING, keeper: { state, idleMinutes: 5 } });
+    assert.deepEqual(listBlock(view), [`AivisSpeech Engine（1.3.0 を入れた・${note}）`, requirement, keeperLine(5), AIVIS_AFTER, AIVIS_DESCRIBE], state);
+  }
+});
+
+test('進み具合は、見張り役が動いていなくて、前回の自動の起動がうまくいかなかったときだけ、そのときの時刻と理由を出す', () => {
+  const state = {
+    status: 'done',
+    version: '1.3.0',
+    port: 10101,
+    startedAt: localIso(10, 4, 25),
+    finishedAt: localIso(10, 5, 3),
+    launched: true,
+    installDir: '/data/engines/aivisspeech/1.3.0',
+    diskUsage: 877105636,
+    voices: 2,
+    sends: AIVISSPEECH.sends.summary,
+  };
+  const failed = { state: 'failed', endedAt: localIso(11, 20, 0), endReason: 'ポート 10101 をほかのものが使っていたので、起動しなかった' };
+  const lastLine = '  前回の自動の起動（12月3日 11:20）：ポート 10101 をほかのものが使っていたので、起動しなかった';
+  // [説明, 見張り役の状態, 見張り役の記録, 前回の自動の起動の行を出すか]
+  const cases = [
+    ['失敗して、見張り役がいない', null, failed, true],
+    ['失敗したが、新しい見張り役が動いている', { state: 'starting', idleMinutes: 30 }, failed, false],
+    ['止めるまでの時間で止まった', null, { ...failed, state: 'stopped', endReason: '30 分のあいだ使われなかった' }, false],
+    ['記録がない', null, null, false],
+  ];
+  for (const [label, keeper, record, shown] of cases) {
+    const lines = text.statusText([viewOf(AIVISSPEECH, MAC, { installed: true, state, keeper, record })], MAC).split('\n');
+    assert.equal(lines.includes(lastLine), shown, label);
+  }
+});
+
 test('Windows では、手で起動するコマンドを、PowerShell で打つ形で出す', () => {
   const view = viewOf(AIVISSPEECH, WINDOWS, { installed: true });
   assert.deepEqual(listBlock(view, WINDOWS).slice(-2), [
-    '  起動する（PowerShell で打つ。閉じるか Ctrl+C で止まる）：',
+    '  手で起動する（PowerShell で打つ。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：',
     `    & '${view.paths.executable}' --port 10101 --disable_sentry`,
   ]);
 });
@@ -205,9 +269,9 @@ test('説明は、入っていて止まっているエンジンには、手で�
   const view = viewOf(AIVISSPEECH, MAC, { installed: true });
   assert.deepEqual(text.describeText(view, MAC).split('\n').slice(-5), [
     '',
-    MANUAL_START_NOTE.trimStart(),
+    autoStartNote(30).trimStart(),
     AIVIS_AFTER.trimStart(),
-    '起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる）：',
+    '手で起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：',
     `  '${view.paths.executable}' --port 10101 --disable_sentry`,
   ]);
 });
@@ -236,7 +300,7 @@ test('進み具合は、入れ終わったエンジンの結果（かかった�
       '  置き場所：/data/engines/aivisspeech/1.3.0（0.88 GB）。ほかに、エンジンのデータを ~/Library/Application Support/AivisSpeech-Engine に置く',
       '  ポート 10101 で起動して確かめ、確かめたら止めた。声は 2 人。いまは動いていない',
       '  外に送るもの：起動のたびに AivisHub へ起動の知らせを送る',
-      MANUAL_START_NOTE,
+      autoStartNote(30),
       AIVIS_AFTER,
       ...macStartLines(view),
     ].join('\n'),
@@ -280,7 +344,7 @@ test('入っているエンジンには、入れ終えたときに読み上げ�
     };
     const stopped = viewOf(VOICEVOX, MAC, { installed: true, state });
     const running = viewOf(VOICEVOX, MAC, { installed: true, state, port: PortState.RUNNING });
-    const start = ['  起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる）：', `    '${stopped.paths.executable}' --port 50021`];
+    const start = ['  手で起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：', `    '${stopped.paths.executable}' --port 50021`];
     /** 表の afterInstall の行より後ろ */
     const afterLines = (output) => output.slice(output.indexOf(after) + 1);
     assert.deepEqual(afterLines(listBlock(stopped)), [...lines, describe, ...start], `${label}: 一覧・止まっている`);
@@ -318,6 +382,7 @@ test('進み具合は、エンジンごとの様子を、空の行で分けて�
         '  置き場所：/data/engines/voicevox/0.26.2（2.27 GB）。ほかに、エンジンのデータを ~/Library/Application Support/voicevox-engine に置く',
         '  ポート 50021 ですでに動いていたものを確かめた（止めていない）。声は 44 人。いまは動いている',
         '  外に送るもの：外には何も送らない',
+        MANUAL_RUNNING,
         '  選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
       ],
     ],
@@ -369,7 +434,7 @@ test('入れ始め、入っている、入れている途中、動いている�
     [
       'もう入っている',
       text.installedText(installed, MAC),
-      ['AivisSpeech Engine 1.3.0 は、もう入っている。何も落とさず、起動もしなかった。', MANUAL_START_NOTE, AIVIS_AFTER, ...macStartLines(installed)],
+      ['AivisSpeech Engine 1.3.0 は、もう入っている。何も落とさず、起動もしなかった。', autoStartNote(30), AIVIS_AFTER, ...macStartLines(installed)],
     ],
     ['入れている途中', text.alreadyInstallingText(AIVISSPEECH), ['AivisSpeech Engine は、いま入れている途中。', '  進み具合：/voice-reply:setup status']],
     ['もう動いている', text.foundRunningText(AIVISSPEECH), ['AivisSpeech Engine は、もうポート 10101 で動いている。それを使うので、何も入れなかった。', AIVIS_AFTER]],

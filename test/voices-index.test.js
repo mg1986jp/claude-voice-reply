@@ -24,7 +24,9 @@ setPlatform('darwin');
 const fake = require('./fixtures/fake-spawn').install();
 const osascript = require('./fixtures/fake-osascript');
 // spawn を差し替えたあとに読み込む（声と再生のモジュールは、読み込んだ時点で spawn を受け取る）
-const { getOsVoice, chooseVoice } = require('../scripts/voices');
+const { getOsVoice, chooseVoice, prepareVoice } = require('../scripts/voices');
+const { makeDataDir, startFakeKeeper, ANSWER, macRoutes, routeSockets } = require('./fixtures/keeper-env');
+const { findEngine } = require('../scripts/engines/catalog');
 
 const finishSoon = (child) => setImmediate(() => child.finish(0));
 /** 偽の osascript の動き: WAV に onFile が返す応え方で応える（onFile を渡さなければ、すぐに鳴らし終える） */
@@ -118,10 +120,10 @@ const VOICEVOX_SPEAKERS = [
 /** 選んだ声: ずんだもん／あまあま（VOICEVOX の初期の声のノーマルと見分けられるように） */
 const ZUNDAMON = { engine: 'voicevox', speakerUuid: 'zundamon-uuid', styleId: 1, speakerName: 'ずんだもん', styleName: 'あまあま' };
 
-/** データフォルダに voice.json（中身はそのまま書く）を置き、そのデータフォルダを返す */
+/** データフォルダに current-voice.json（中身はそのまま書く）を置き、そのデータフォルダを返す */
 function dataDirWithVoice(t, content) {
   const dataDir = h.makeWorkDir(t);
-  fs.writeFileSync(path.join(dataDir, 'voice.json'), content);
+  fs.writeFileSync(path.join(dataDir, 'current-voice.json'), content);
   return dataDir;
 }
 
@@ -138,14 +140,14 @@ async function startBothEngines(t) {
   return { aivis, voicevox, envFor };
 }
 
-test('auto は、選んだ声（voice.json）のエンジンに問い合わせて決める。OS の声を選んでいれば問い合わせずに OS の声。表にないエンジンや読めない voice.json は、選んでいないときと同じ', async (t) => {
-  // [説明, voice.json の中身, AivisSpeech の様子, VOICEVOX の様子, 選ぶ声, [AivisSpeech への /version の数, VOICEVOX への /version の数]]
+test('auto は、選んだ声（current-voice.json）のエンジンに問い合わせて決める。OS の声を選んでいれば問い合わせずに OS の声。表にないエンジンや読めない current-voice.json は、選んでいないときと同じ', async (t) => {
+  // [説明, current-voice.json の中身, AivisSpeech の様子, VOICEVOX の様子, 選ぶ声, [AivisSpeech への /version の数, VOICEVOX への /version の数]]
   const cases = [
     ['VOICEVOX の声を選んでいて、VOICEVOX が応える → VOICEVOX（失敗したら OS の声に切り替える）', JSON.stringify(ZUNDAMON), 'up', 'up', 'EngineVoiceWithFallback', [0, 1]],
     ['VOICEVOX の声を選んでいて、VOICEVOX が応えない → AivisSpeech が動いていても OS の声', JSON.stringify(ZUNDAMON), 'up', 'down', 'MacSay', [0, 0]],
     ['OS の声を選んでいる → どちらにも問い合わせずに OS の声', JSON.stringify({ engine: 'os' }), 'up', 'up', 'MacSay', [0, 0]],
     ['表にないエンジンの声を選んでいる → AivisSpeech で決める', JSON.stringify({ ...ZUNDAMON, engine: 'unknown' }), 'up', 'up', 'EngineVoiceWithFallback', [1, 0]],
-    ['voice.json が読めない → AivisSpeech で決める', '{', 'up', 'up', 'EngineVoiceWithFallback', [1, 0]],
+    ['current-voice.json が読めない → AivisSpeech で決める', '{', 'up', 'up', 'EngineVoiceWithFallback', [1, 0]],
   ];
   for (const [label, content, aivisState, voicevoxState, expected, probes] of cases) {
     const engines = await startBothEngines(t);
@@ -176,8 +178,8 @@ test('VOICE_REPLY_ENGINE がエンジンの名前か os のときは、選んだ
   }
 });
 
-test('OS の声で読むときは、選んだ OS の声の名前（voice.json の osVoice）を使う。VOICE_REPLY_MAC_VOICE のほうが先に効く', async (t) => {
-  // [説明, voice.json の中身, 環境変数, say に渡す声]
+test('OS の声で読むときは、選んだ OS の声の名前（current-voice.json の osVoice）を使う。VOICE_REPLY_MAC_VOICE のほうが先に効く', async (t) => {
+  // [説明, current-voice.json の中身, 環境変数, say に渡す声]
   const cases = [
     ['OS の声を選んでいる', { engine: 'os', osVoice: 'Otoya' }, {}, 'Otoya'],
     ['エンジンの声を選んでいて、エンジンが応えないので OS の声で読む', { ...ZUNDAMON, osVoice: 'Otoya' }, {}, 'Otoya'],
@@ -275,4 +277,48 @@ test('OS の声に切り替えたあとに kill() すると、OS の声を止め
   await speaking;
   assert.deepEqual(spawnedBy('say')[0].kills, ['SIGKILL']);
   assert.equal(spawnedBy('say')[0].input, '一文目です。二文目です。');
+});
+
+test('chooseVoice() に prepareVoice() の結果を渡すと、見張り役の状態で決める。ready ならエンジンの声、起動を待つ上限を超えた（starting）なら OS の声（エンジンに問い合わせない）', async (t) => {
+  const engine = await startFakeEngine(t);
+  const env = { VOICE_REPLY_AIVIS_URL: engine.url };
+  const prepared = (state) => ({ saved: null, choice: { engine: findEngine('aivisspeech'), named: false }, hold: { state } });
+  assert.equal(nameOf(await chooseVoice(env, prepared('ready'))), 'EngineVoiceWithFallback');
+  assert.equal(nameOf(await chooseVoice(env, prepared('starting'))), 'MacSay');
+  assert.deepEqual(engine.requests, [], '見張り役の状態で決めるときは、エンジンに問い合わせない');
+  // 見張り役につながっていないとき（利用者のエンジンなど）は、エンジンに問い合わせる
+  assert.equal(nameOf(await chooseVoice(env, { ...prepared('ready'), hold: null })), 'EngineVoiceWithFallback');
+  assert.equal(engine.count('/version'), 1);
+  // OS の声を選んでいれば、OS の声
+  assert.equal(nameOf(await chooseVoice(env, { saved: null, choice: null, hold: null })), 'MacSay');
+});
+
+test('prepareVoice() は、データフォルダがないとき、読み上げが動かない OS では、見張り役を使わない（hold は null）', async (t) => {
+  t.after(() => setPlatform('darwin'));
+  const noData = await prepareVoice({ VOICE_REPLY_ENGINE: 'voicevox' }, 'S1');
+  assert.deepEqual([noData.saved, noData.choice.engine.name, noData.choice.named, noData.hold], [null, 'voicevox', true, null], 'データフォルダがない');
+  setPlatform('linux');
+  const dataDir = makeDataDir(t);
+  const linux = await prepareVoice({ CLAUDE_PLUGIN_DATA: dataDir, VOICE_REPLY_ENGINE: 'voicevox' }, 'S1');
+  assert.equal(linux.hold, null, '読み上げが動かない OS');
+});
+
+test('prepareVoice() は、使う声のエンジンでない見張り役に release を送り、使う声のエンジンの見張り役につながったままにする', async (t) => {
+  // [VOICE_REPLY_ENGINE, AivisSpeech Engine の見張り役に届く命令, VOICEVOX ENGINE の見張り役に届く命令, hold の状態]
+  const cases = [
+    ['voicevox', [{ type: 'release', session: 'S1' }], [{ type: 'hold', session: 'S1', at: 1234 }], 'ready'],
+    ['os', [{ type: 'release', session: 'S1' }], [{ type: 'release', session: 'S1' }], null],
+  ];
+  for (const [choice, toAivis, toVoicevox, holdState] of cases) {
+    const dataDir = makeDataDir(t);
+    // Mac として動かしているので、Mac のソケットのパスにつなぐ。そのつなぐ先を偽の見張り役に向ける
+    routeSockets(t, macRoutes(dataDir));
+    const aivis = await startFakeKeeper(t, dataDir, findEngine('aivisspeech'));
+    const voicevox = await startFakeKeeper(t, dataDir, findEngine('voicevox'), { hold: ANSWER.send('ready') });
+    const prepared = await prepareVoice({ CLAUDE_PLUGIN_DATA: dataDir, VOICE_REPLY_ENGINE: choice }, 'S1', 1234);
+    assert.deepEqual(aivis.messages, toAivis, `${choice}: AivisSpeech Engine`);
+    assert.deepEqual(voicevox.messages, toVoicevox, `${choice}: VOICEVOX ENGINE`);
+    assert.equal(prepared.hold?.state ?? null, holdState, choice);
+    prepared.hold?.close();
+  }
 });

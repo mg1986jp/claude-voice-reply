@@ -25,7 +25,7 @@ function getAudioDir(dataDir) {
 
 /** 選んだ声（lib/voice-settings.js） */
 function getVoiceFile(dataDir) {
-  return path.join(dataDir, 'voice.json');
+  return path.join(dataDir, 'current-voice.json');
 }
 
 module.exports = { getDataDir, getWorkDir, getAudioDir, getVoiceFile };

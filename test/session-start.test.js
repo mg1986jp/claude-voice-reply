@@ -10,6 +10,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
 const { readSpeakPrompt } = require('../scripts/lib/prompts');
@@ -56,4 +57,16 @@ test('要約の指示を読めないときと、思いがけない例外が起�
     assert.equal(result.stdout, '', label);
     assert.equal(result.stderr, '', `${label}: 例外を外に出さない`);
   }
+});
+
+test('読み上げがオフのときは、要約の指示を渡さない', (t) => {
+  const dataDir = h.makeWorkDir(t);
+  fs.writeFileSync(path.join(dataDir, 'disabled'), '');
+  const result = spawnSync(process.execPath, ['--require', PLATFORM, SESSION_START], {
+    env: { ...h.envWithoutVoiceReply(), CLAUDE_PLUGIN_DATA: dataDir, FAKE_PLATFORM: 'darwin' },
+    input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }),
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, '');
 });

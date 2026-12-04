@@ -2,15 +2,17 @@
 
 ## 仕組み
 
-フックを4種類・5つ使います（`hooks/hooks.json`）。
+フックを6種類・7つ使います（`hooks/hooks.json`）。
 
 | フック | スクリプト | 役割 |
 | :- | :- | :- |
-| SessionStart | `scripts/session-start.js` | 要約の指示（`prompts/speak.md`）を Claude に渡す。新しいセッション、再開、`/clear`、圧縮のたびに動く |
-| UserPromptExpansion（matcher `^voice-reply:toggle$`） | `scripts/toggle.js` | `/voice-reply:toggle` を受けて、オン・オフを切り替える |
+| SessionStart | `scripts/session-start.js` | 要約の指示（`prompts/speak.md`）を Claude に渡す。新しいセッション、再開、`/clear`、圧縮のたびに動く。取り残されたエンジン（Mac）も片付ける |
+| UserPromptSubmit | `scripts/work-start.js` | 使う声のエンジンの見張り役に、作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する。取り残されたエンジン（Mac）があれば、先に片付ける（バックグラウンドで動く。何も出力しない） |
+| UserPromptExpansion（matcher `^voice-reply:toggle$`） | `scripts/toggle.js` | `/voice-reply:toggle` を受けて、オン・オフを切り替える。オフでは、見張り役が動かしているエンジンを全部止める |
 | UserPromptExpansion（matcher `^voice-reply:setup$`） | `scripts/setup.js` | `/voice-reply:setup` を受けて、読み上げエンジンの一覧・説明・進み具合を出す。`install` では、入れる処理（`scripts/setup-worker.js`）をフックから切り離して起動する |
 | PostToolUse | `scripts/record-touched-file.js` | Read・Edit・Write・NotebookEdit で扱ったファイルのパスを書き留める（バックグラウンドで動く。matcher でこの4つに絞る） |
-| Stop | `scripts/speak.js` | 返事を読み上げる（バックグラウンドで動く）。読む前に、書き留めたファイルから作業の場所を決める |
+| Stop | `scripts/speak.js` | 返事を読み上げる（バックグラウンドで動く）。読む前に、書き留めたファイルから作業の場所を決め、使う声のエンジンを用意する（起動の途中なら待つ）。読み終わったら、見張り役に作業が終わったと知らせる |
+| SessionEnd | `scripts/session-end.js` | セッションが終わったとき（Claude Code を閉じた、`/clear`、`/resume` で移ったなど）に、すべての見張り役に作業が終わったと知らせる（Stop の読み上げが、Claude Code が終わるときに止められて、知らせが届かなかったときのため。async にしない。何も出力しない） |
 
 | ファイル・フォルダ | 内容 |
 | :- | :- |
@@ -19,24 +21,35 @@
 | `scripts/lib/work-place.js`、`place-reading.js`、`touched-files.js` | 作業の場所を読む処理。`work-place.js` は触ったファイルから場所を決め、`place-reading.js` は場所を読む文字に直す（どちらも OS に依存せず、パスの扱いとファイルを調べる処理を引数で受け取るので、テストでは偽のパスで確かめる）。`touched-files.js` は書き留めの書き足しと取り出し、最後に分かった場所の保存をする |
 | `scripts/lib/terminal-copy-watcher.js` | 読み上げの間だけ、ターミナルでのコピーを見張る処理（Mac は `osascript`、Windows は Windows PowerShell の子プロセスで見張る）。ターミナルとして扱うアプリの一覧（`TERMINAL_APPS`）もここに置きます。アプリを足すときは、この一覧だけを直します |
 | `scripts/voices/` | 声ごとの読み上げ処理（OS の声は `mac-say.js`、`windows-sapi.js`、エンジンの声は `engine-voice.js`）と、倍率から OS の声の速さ（`say -r` の値、Rate）を引く表、速さの設定から1秒に読む文字数を見積もる処理。どの声で読むかは `index.js` で決めます。エンジンの声は、どのエンジンも `engine-voice.js` で読み、エンジンごとの違い（環境変数の名前、初期の声、速さの見積もり）は `scripts/engines/catalog.js` の `voice` から引きます（エンジンの名前で分ける書き方を入れない）。読み上げに使うスタイルの種類（`talk` と `streaming_talk`）は、どのエンジンも同じなので、表には持たず `engine-voice.js` の決まりにしています（根拠はコードの説明）。速さ（`VOICE_REPLY_ENGINE_SPEED`）と文と文の間（`VOICE_REPLY_PAUSE`）も、どのエンジンにも効く1つの設定です（エンジンごとの環境変数は、`VOICE_REPLY_（接頭辞）_URL` と `_STYLE` だけ）。OS の声を足すときは、ここにファイルを足して `index.js` で選べるようにします。1秒に読む文字数（`charsPerSecond()`）を持たない声では、時間の上限を設けません |
-| `scripts/engines/` | 読み上げエンジンを入れる処理（`/voice-reply:setup`）。`catalog.js` はエンジンごとの違いの表（版、配布物と sha256、ポート、uuid、要るもの、外に送るもの、ライセンス、読み上げの違い（`voice`）など）、`platforms.js` は OS ごとの違い（tar、パスの長さの上限、手で起動するコマンドの形）。エンジンを足すときや版を上げるときは `catalog.js` だけを直し、共通の処理に、エンジンの名前で分ける書き方を入れない。文はすべて `setup-text.js` に置く |
+| `scripts/engines/` | 読み上げエンジンを入れる処理（`/voice-reply:setup`）と、自動で起動して止める処理（見張り役。`keeper.js`、入り口は `scripts/engine-keeper.js`、呼ぶ側は `keeper-client.js`、取り残しの記録は `keeper-record.js`。起動したエンジンの扱いは、入れる処理と同じ `launched-engine.js`）。`catalog.js` はエンジンごとの違いの表（版、配布物と sha256、ポート、uuid、要るもの、外に送るもの、ライセンス、読み上げの違い（`voice`）など）、`platforms.js` は OS ごとの違い（tar、パスの長さの上限、手で起動するコマンドの形）。止めるまでの時間（`idleMinutes`）と起動を待つ上限（`startWaitSeconds`）も `catalog.js` に持つ。エンジンを足すときや版を上げるときは `catalog.js` だけを直し、共通の処理に、エンジンの名前で分ける書き方を入れない。文はすべて `setup-text.js` に置く |
 | `skills/toggle/`、`skills/setup/` | `/voice-reply:toggle` と `/voice-reply:setup` コマンド。どちらも、フックの結果を Claude がそのまま見せるだけで、Claude はシェルを使わない |
 
 ### 読み上げエンジンの入れ方（`/voice-reply:setup`）
 
 - **入れる処理**：フック（`setup.js`）は、入っているか、ポートで何が動いているか、前提が足りるかを確かめてから、`setup-worker.js` をフックから切り離して起動し、すぐに答える。落とす、照らす、展開する、起動して確かめる、止める、は `setup-worker.js` が行う（`engines/installer.js`）。Claude Code を閉じても、入れる処理は続く
 - **状態**：進み具合と結果は、データフォルダの `engines/（名前）/state.json` に書く。書くのは入れる処理（`setup-worker.js` のプロセス。`engines/installer.js` と `engines/initial-voice.js` を含む）だけで、別の名前で書いてから置き換える。同じエンジンを2つの処理で同時に入れないよう、入れている間は `install.lock`（処理の pid）を置く。入っているかは、実行ファイルがあることに加えて、`state.json` が表の版をその場所に入れて確かめ終えたこと（`done`）を示すかで見る（確かめ終える前に止まったエンジンは、次の `install` で入れ直す）
-- **エンジンは止める**：入れる処理は、エンジンを起動して `/version`・`/engine_manifest`・`/speakers` を確かめたら止める（この実行で起動したエンジンは、`/version` の版が表の版かも確かめる）。動かすのは、選んだ声のエンジンだけにするため（使っていないエンジンが動きっぱなしで、メモリを使い続けないように）。選んだ声のエンジンを動かす処理は、まだない（ロードマップの4回目の PR と #29）
-- **初期の声**：入れ終えたら、`setup-worker.js` が `scripts/engines/initial-voice.js` で、まだ声を選んでいない人（データフォルダに `voice.json` がない人）に、そのエンジンの初期の声（表の `voice.defaultStyleId`）を書く。ただし、表の `DEFAULT_VOICE_ENGINE` 以外のエンジンを入れたときに、`DEFAULT_VOICE_ENGINE` がそのとき応答していれば書かない（声を選んでいない人は、その声を聞いているため）。すでに選んでいる人の声は変えない（「選んだ声（`voice.json`）」を参照）。どうしたか（書いた、書かなかった、書けなかったときはその理由）は `state.json` の `voice` に書き足し、`setup-text.js` が status と一覧に出す（書かなかったときは、`VOICE_REPLY_ENGINE` で選べることも出す）。書けなくても、入れる処理は失敗にしない
+- **エンジンは止める**：入れる処理は、エンジンを起動して `/version`・`/engine_manifest`・`/speakers` を確かめたら止める（この実行で起動したエンジンは、`/version` の版が表の版かも確かめる）。動かすのは、選んだ声のエンジンだけにするため（使っていないエンジンが動きっぱなしで、メモリを使い続けないように）。選んだ声のエンジンは、見張り役が動かす（「エンジンの自動の起動と停止」を参照）
+- **初期の声**：入れ終えたら、`setup-worker.js` が `scripts/engines/initial-voice.js` で、まだ声を選んでいない人（データフォルダに `current-voice.json` がない人）に、そのエンジンの初期の声（表の `voice.defaultStyleId`）を書く。ただし、表の `DEFAULT_VOICE_ENGINE` 以外のエンジンを入れたときに、`DEFAULT_VOICE_ENGINE` がそのとき応答していれば書かない（声を選んでいない人は、その声を聞いているため）。すでに選んでいる人の声は変えない（「選んだ声（`current-voice.json`）」を参照）。どうしたか（書いた、書かなかった、書けなかったときはその理由）は `state.json` の `voice` に書き足し、`setup-text.js` が status と一覧に出す（書かなかったときは、`VOICE_REPLY_ENGINE` で選べることも出す）。書けなくても、入れる処理は失敗にしない
 - **エンジンの見分け方**：ポートの `/engine_manifest` の uuid を、表の uuid と比べる（同じなら、アプリなどが動かしているものでも、そのエンジンとして使う）
 - **エンジンの出力**：起動したエンジンの標準出力は捨て、標準エラー出力だけを `engine.log` に書く。どちらのエンジンも、アクセスログ（読んだ文章が URL の中に入る）を標準出力に出すため。起動に失敗したときは、`engine.log` と、エンジンが自分で書くログ（表の `logFiles`。AivisSpeech Engine は標準エラー出力にほとんど何も出さず、自分のデータの `Logs` に書く）の両方を案内する
 - **配布物の sha256**：GitHub の API（リリースのアセットの `digest`）から取って表に書き、落とした配布物で計算した値とも照らしてから書く
 - **落とし方**：Node の `fetch` で落とすので、Mac で隔離の印（`com.apple.quarantine`）は付かず、Gatekeeper の確認は出ない（どちらのエンジンも Apple の公証を受けていない）。展開は OS に入っている tar（bsdtar）で行い、7z を読むツールは足さない
 
-### 選んだ声（`voice.json`）
+### エンジンの自動の起動と停止（見張り役）
 
-- **中身と読み方**：データフォルダの `voice.json` に、選んだ声（エンジン名、話者の UUID、スタイル ID、表示用の名前、OS の声の名前）を持つ。読むのは `scripts/lib/voice-settings.js` の `readVoice()` だけで、形が合わなければ、声を選んでいないものとして扱う。環境変数（`VOICE_REPLY_ENGINE`、`VOICE_REPLY_（接頭辞）_STYLE`、`VOICE_REPLY_MAC_VOICE`、`VOICE_REPLY_WIN_VOICE`）は、ファイルより先に効かせる
+- **見張り役**：エンジン1つにつき1つの Node のプロセス（`scripts/engine-keeper.js`、中身は `scripts/engines/keeper.js`）。エンジンを子として起動し、止めるのもいつも見張り役。フックや読み上げから切り離して起動する（`setup-worker.js` と同じ形）ので、Claude Code を閉じても残り、時間が来たらエンジンを止めて終わる。SIGTERM・SIGHUP・SIGINT を受けたときと、思いがけない失敗で落ちるときも、エンジンを止めてから終わる
+- **命令**：Mac は Unix ドメインソケット（データフォルダの `engines/（名前）/keeper.sock`）、Windows は名前付きパイプ（`\\.\pipe\voice-reply-（データフォルダのパスの sha256 の頭12桁）-（名前）`。データフォルダごとに分けるため）で受ける。1つのつながりで1行の JSON を送り、1行の JSON で答える。`begin`（作業が始まった。入力を送った時刻を付ける）、`end`（作業が終わった。読み上げは返事が終わった時刻を付け、それより後に始まった作業（読み上げの途中に送った次の入力）は終わらせない）、`hold`（読み上げの間つながったまま。切れたら `end` と同じ。そのあとに始まった作業は終わらせない。返事が終わった時刻を付け、それより後に始まった作業（次の入力の `begin` が先に届いたとき）は、上書きも終わらせもしない）、`wait`（起動し終わるまで待つ）、`release`（このセッションはもう使わない。ほかのタブが作業中でなく、止めるまでの時間のうちに使ってもいなければ止める。そのエンジンを使ったことのないセッションからも受ける）、`stop`（止める）、`status`（状態を返す）。呼ぶ側の部品は `keeper-client.js` に置く（#29 用の、全部起動する `startEngines()` と、指定を残して止める `keepOnly()` も）
+- **時間の数え方**：作業が終わってから（どのセッションも作業中でなく、読み上げの途中でもなくなってから）、止めるまでの時間（表の `idleMinutes`、`VOICE_REPLY_ENGINE_IDLE_MINUTES` でまとめて変えられる）を壁時計で数える。作業中の知らせは、`VOICE_REPLY_ENGINE_MAX_WORK_MINUTES`（初期値60分）を過ぎたら外す（Esc で止めたときなど、`end` が届かないときのため）。Claude Code を閉じたときは、読み上げ（async の Stop フック）が `end` を送る前に止められることがある（`claude -p` で確かめた）ので、SessionEnd フックがそのセッションの `end` をもう一度送る。SessionEnd フックは、全部で1.5秒までしか待たれない（プラグインのフックの `timeout` では延ばせない）ので、重い処理を足さない
+- **自分のエンジンか**：見張り役につながれば、見張り役が起動したもの。つながらずにポートで応答すれば、利用者が起動したもの（触らない）。setup で入れていて入れている途中でなく、`VOICE_REPLY_（接頭辞）_URL` を変えていないときだけ、自動で起動する。起動する前にポートを確かめ、何かが動いていれば起動しない（エンジンは、ポートを取るのが起動の準備のあとなので、先に起動すると、しばらくしてから失敗する）
+- **取り残しの片付け（Mac）**：見張り役が強制終了されたときのため、起動したエンジンの pid、起動時刻（`ps -o lstart=`）、実行ファイルのパスを `engines/（名前）/keeper.json` に書く。SessionStart、入力を送ったとき（UserPromptSubmit）、読み上げ、見張り役の起動の前に、見張り役につながらず、記録と `ps` が同じエンジンだけを止める。終わったのを確かめられたときだけ、記録を「止めた」に書き換える（確かめられなければ pid を残し、次の片付けで止め直す）。入力を送ったときは、止まるのを待ってから起動を頼む（取り残しがポートで応答している間は、利用者のエンジンと見分けられず、起動を頼めないため。ここで片付ければ、その返事の読み上げは、片付けと起動し直しを待たずに済む）。Windows は、見張り役が落ちるとエンジンも終わる（ジョブ）ので、片付けは要らない
+- **前もって読み込む**：起動し終えたら、使う声を `/initialize_speaker` で読み込む（どのエンジンも同じ処理。`engine-voice.js` の `preload()`）
+- **Windows の終わり方**：Windows では、`child.kill()` で止めても、終わりのシグナルは `SIGTERM` と出る。止めたのか、自分で終わったのかは、`launched-engine.js` の `stopRequested` で見分ける
+
+### 選んだ声（`current-voice.json`）
+
+- **中身と読み方**：データフォルダの `current-voice.json` に、選んだ声（エンジン名、話者の UUID、スタイル ID、表示用の名前、OS の声の名前）を持つ。読むのは `scripts/lib/voice-settings.js` の `readVoice()` だけで、形が合わなければ、声を選んでいないものとして扱う。環境変数（`VOICE_REPLY_ENGINE`、`VOICE_REPLY_（接頭辞）_STYLE`、`VOICE_REPLY_MAC_VOICE`、`VOICE_REPLY_WIN_VOICE`）は、ファイルより先に効かせる
 - **書き方**：書く人が同時に書いても、書きかけを読まれず、選んだ声が消えないようにする。setup の worker は、別の名前に書いてからハードリンクで作る（`writeVoiceIfAbsent()`。すでにあれば上書きしない）。声を選ぶ画面（#29）は、別の名前に書いてから rename で置き換える（いつも上書きする）
+- **ファイルの名前**：0.9.0 までは `voice.json` だった。中身が「今選んでいる声」の記録なので、0.10.0 で `current-voice.json` に変えた。使っている人はいない前提で、古い名前からは移さない
 - **保存したスタイルがないとき**：同じ話者で同じ名前のスタイル、同じ話者の最初のスタイル、エンジンの初期の声、読み上げ用の最初のスタイルの順に探す（`scripts/voices/engine-voice.js` の `styleChoices()`）
 
 ### エンジンの声の音の鳴らし方
@@ -66,7 +79,8 @@ claude plugin validate ./voice-reply
 1行目は、インストールせずにプラグインを読み込んで起動します。2行目は、プラグインとマーケットプレイスの設定を検証します。
 
 - **データフォルダ**：`--plugin-dir` で読み込んだときは `~/.claude/plugins/data/voice-reply-inline`、マーケットプレイスから入れたときは `~/.claude/plugins/data/voice-reply-mg1986jp` を使う。`/voice-reply:setup` で試しに入れたエンジンは、`--plugin-dir` のほうの `engines/` に入る
-- **`/voice-reply:setup` を試すとき**：`install` は本物の配布物を落とす（AivisSpeech Engine は約 0.22 GB、VOICEVOX ENGINE は約 1.9 GB）。入れ直すときは、データフォルダの `engines/（名前）/（版）` を消す
+- **`/voice-reply:setup` を試すとき**：`install` は本物の配布物を落とす（AivisSpeech Engine は約 0.22 GB、VOICEVOX ENGINE は約 1.9 GB）。入れ直すときは、`/voice-reply:toggle off` で見張り役のエンジンを止めてから、データフォルダの `engines/（名前）/（版）` を消す
+- **自動の起動と停止を試すとき**：`VOICE_REPLY_ENGINE_IDLE_MINUTES=1` で、止めるまでの時間を短くできる。AivisSpeech Engine は起動のたびに AivisHub へ起動の知らせを送るので、試すときは VOICEVOX ENGINE を使う
 
 ## テストの流し方
 

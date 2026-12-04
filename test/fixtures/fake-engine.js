@@ -20,6 +20,7 @@
  *   GET  /engine_manifest  { uuid, name: 'Fake Engine' }
  *   POST /audio_query  { accent_phrases: [], speedScale: 1, text }（本物にはない text を入れて、synthesis に読む文章を伝える）
  *   POST /synthesis    「WAV:<audio_query の text>」というバイト列（本物の WAV ではない。偽の再生で、どの文かを見分けるため）
+ *   POST /initialize_speaker  中身のない 204（声を前もって読み込んだことにする）
  *
  *   closedUrl()  何も待ち受けていない URL（エンジンが動いていないとき）
  */
@@ -48,6 +49,7 @@ const ANSWERS = {
     res.writeHead(200, { 'Content-Type': 'audio/wav' });
     res.end(Buffer.from(`WAV:${record.query.text}`, 'utf8'));
   },
+  '/initialize_speaker': ({ res }) => res.writeHead(204).end(),
 };
 const notFound = ({ res }) => res.writeHead(404).end();
 

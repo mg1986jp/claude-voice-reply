@@ -47,8 +47,8 @@ const INSTALLED = {
 /** 前から選んであった声 */
 const CHOSEN = { engine: 'os', osVoice: 'Kyoko' };
 
-const voiceFile = (dataDir) => path.join(dataDir, 'voice.json');
-/** voice.json の中身。ないときは null */
+const voiceFile = (dataDir) => path.join(dataDir, 'current-voice.json');
+/** current-voice.json の中身。ないときは null */
 function voiceJson(dataDir) {
   try {
     return JSON.parse(fs.readFileSync(voiceFile(dataDir), 'utf8'));
@@ -73,8 +73,8 @@ const AIVIS_STATES = {
   down: async () => ({ env: { VOICE_REPLY_AIVIS_URL: await closedUrl() }, probes: () => 0 }),
 };
 
-test('AivisSpeech Engine 以外を入れたとき、voice.json がなければ、AivisSpeech Engine が応答していれば書かず、応答しなければ初期の声を書く', async (t) => {
-  // [説明, AivisSpeech Engine の様子, 結果, voice.json に書く声の名前（書かないときは null）, /version への問い合わせの数]
+test('AivisSpeech Engine 以外を入れたとき、current-voice.json がなければ、AivisSpeech Engine が応答していれば書かず、応答しなければ初期の声を書く', async (t) => {
+  // [説明, AivisSpeech Engine の様子, 結果, current-voice.json に書く声の名前（書かないときは null）, /version への問い合わせの数]
   const cases = [
     ['応答している → 書かない（今までの AivisSpeech の声のまま）', 'up', 'default-engine-running', null, 1],
     ['失敗を返す（500） → 動いていないとして、書く', 'error', 'written', 'voicevox', 1],
@@ -97,9 +97,9 @@ test('AivisSpeech Engine 自身を入れたときは、AivisSpeech Engine に問
   assert.equal(aivis.probes(), 0);
 });
 
-test('voice.json があれば（読めなくても）、どのエンジンを入れても、問い合わせずに書かない', async (t) => {
+test('current-voice.json があれば（読めなくても）、どのエンジンを入れても、問い合わせずに書かない', async (t) => {
   const aivis = await AIVIS_STATES.up(t);
-  // [入れたエンジン, 前からある voice.json の中身]
+  // [入れたエンジン, 前からある current-voice.json の中身]
   const cases = [
     ['voicevox', JSON.stringify(CHOSEN)],
     ['aivisspeech', JSON.stringify(CHOSEN)],
@@ -117,7 +117,7 @@ test('voice.json があれば（読めなくても）、どのエンジンを入
 
 test('AivisSpeech Engine に問い合わせている間に、ほかで声が選ばれたら、書かない（選ばれた声を残す）', async (t) => {
   const dataDir = h.makeWorkDir(t);
-  // 問い合わせを受けたときに voice.json を書いてから、失敗を返す（動いていないとして、書こうとする）
+  // 問い合わせを受けたときに current-voice.json を書いてから、失敗を返す（動いていないとして、書こうとする）
   const chooseThenFail = ({ res }) => {
     fs.writeFileSync(voiceFile(dataDir), JSON.stringify(CHOSEN));
     fail(500)({ res });
@@ -128,7 +128,7 @@ test('AivisSpeech Engine に問い合わせている間に、ほかで声が選�
   assert.deepEqual(voiceJson(dataDir), CHOSEN);
 });
 
-test('書けないときは、その理由を返す（読み上げに使える声がない、voice.json を作れない）', async (t) => {
+test('書けないときは、その理由を返す（読み上げに使える声がない、current-voice.json を作れない）', async (t) => {
   const aivis = await AIVIS_STATES.down(t);
   const blocker = path.join(h.makeWorkDir(t), 'file');
   fs.writeFileSync(blocker, '');

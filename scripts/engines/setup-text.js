@@ -4,10 +4,12 @@
  * どの文にも、次に打つコマンドを、そのまま写して打てる形で出す（issue #38 の「コマンドの形」）:
  *   入っていないエンジン        「詳しく見る：/voice-reply:setup （エンジン名）」と「入れる：/voice-reply:setup （エンジン名） install」
  *   入れている途中のエンジン    「進み具合：/voice-reply:setup status」
- *   入っていて動いているエンジン  伝えること（表の afterInstall。声を選ぶコマンドは #29 ができてから足す）
- *   入っていて止まっているエンジン ターミナル（Windows は PowerShell）で打つ、エンジンを起動するコマンド。
- *                                  setup は入れて確かめたらエンジンを止め、今の版では、setup で入れたエンジンは自動では動かないため
- *                                  （選んだ声のエンジンを自動で動かす処理は、ロードマップの 4 回目の PR と #29 で作る）
+ *   入っていて動いているエンジン  伝えること（表の afterInstall。声を選ぶコマンドは #29 ができてから足す）と、見張り役（engines/keeper.js）が
+ *                                  動かしているか（自動で起動したもので、使わなくなってから何分で止めるか）、手で起動したもの（アプリなど）か
+ *                                  （見張り役が動かしていれば、状態のことばも「自動で起動して動いている」にする）
+ *   入っていて止まっているエンジン 選んだ声のエンジンなら、読み上げに要るときに見張り役が自動で起動すること。
+ *                                  あわせて、ターミナル（Windows は PowerShell）で打つ、エンジンを手で起動するコマンド
+ *                                  （手で起動したエンジンは、見張り役は止めない）
  * 入っているエンジンには、入れ終えたときに読み上げの声をどうしたか（state.json の voice。engines/initial-voice.js）も出す。
  * 声を書かなかったときは、そのエンジンの声で読みたいときの環境変数（VOICE_REPLY_ENGINE）を出す
  *
@@ -19,6 +21,11 @@
  *   installed   表の版が入っているか
  *   state       setup の状態（state.json）。ないときは null
  *   port        エンジンのポートで動いているもの（probe.js の PortState）
+ *   keeper      見張り役の状態（keeper-client.js の keeperStatus()）。見張り役がいないときは null
+ *   autoStart   自動で起動できるか（keeper-client.js の canAutoStart()。setup を打ったタブの環境変数で決まる）
+ *   record      見張り役の記録（keeper-record.js の readRecord()）。ないときは null
+ *   idleMinutes 使われなくなってから止めるまでの時間（分。keeper.js の keeperMinutes()。setup を打ったタブの環境変数で決まる）。
+ *               見張り役が動いているときは、見張り役の状態の idleMinutes を先に使う
  *
  * エンジンごとの違いは表から引き、エンジンの名前で分ける書き方をしない。
  */
@@ -40,8 +47,32 @@ function installCommand(engine) {
   return `${COMMAND} ${engine.name} install`;
 }
 
-/** setup で入れたエンジンが、自動では動かないことの知らせ */
-const MANUAL_START_NOTE = 'setup で入れたエンジンは、今の版では自動では動かない（このあとの版で、選んだ声のエンジンを自動で動かすようにする）';
+/**
+ * 使われなくなってから止めるまでの時間（分）。見張り役が動いていれば、見張り役が使っている値（起動したときの環境変数で決まる）。
+ * 動いていなければ、setup を打ったタブの環境変数で決まる値（view.idleMinutes）
+ */
+function idleMinutes(view) {
+  return view.keeper?.idleMinutes ?? view.idleMinutes;
+}
+
+/** setup で入れたエンジンを、見張り役が自動で起動し、止めることの知らせ（入っていて、見張り役が動かしていないとき） */
+function autoStartNote(view) {
+  if (!view.autoStart) {
+    // 入っていて、入れている途中でないので、残る理由は URL かソケットのパス（README の「自動で起動しないとき」）
+    return (
+      `今の設定では自動で起動しない（VOICE_REPLY_${view.engine.voice.envPrefix}_URL を初期値から変えているか、` +
+      'Mac で見張り役のソケットのパスが長すぎるため）。このエンジンを使うときは、手で起動する'
+    );
+  }
+  return `選んだ声のエンジンなら、読み上げに要るときに自動で起動し、使わなくなってから ${idleMinutes(view)} 分で止める`;
+}
+
+/** 見張り役の状態（KeeperState）ごとの、エンジンの様子のことば */
+const KEEPER_NOTES = {
+  starting: '自動で起動している途中',
+  ready: '自動で起動して動いている',
+  stopping: '自動で起動したものを止めている途中',
+};
 
 /** 入れている途中の段の名前 */
 const STEP_NAMES = { download: '落とす', extract: '展開する', start: '起動する' };
@@ -90,11 +121,16 @@ function portNote(view) {
   }[view.port];
 }
 
+/** 入っているエンジンの様子のことば（見張り役が動かしていれば、そのことば。いなければ、ポートの様子） */
+function runningNote(view) {
+  return KEEPER_NOTES[view.keeper?.state] ?? portNote(view);
+}
+
 /** 一覧と説明の見出しの、状態のことば */
 function stateLabel(view, platformName, arch) {
   if (view.asset === null) return `この PC（${platformName}、${arch}）向けの配布物がない`;
   if (view.installing) return `入れている途中・${installingLabel(view.state)}`;
-  if (view.installed) return `${view.engine.version} を入れた・${portNote(view)}`;
+  if (view.installed) return `${view.engine.version} を入れた・${runningNote(view)}`;
   if (view.port === PortState.RUNNING) return 'このプラグインでは入れていない・動いている（アプリなど）';
   if (view.port === PortState.OTHER) return `入っていない・${portNote(view)}`;
   return '入っていない';
@@ -104,7 +140,7 @@ function stateLabel(view, platformName, arch) {
 function startCommandLines(view, machine) {
   const platform = platformOf(machine.platform);
   return [
-    `  起動する（${platform.startWhere}。閉じるか Ctrl+C で止まる）：`,
+    `  手で起動する（${platform.startWhere}。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：`,
     `    ${platform.startCommand(view.paths.executable, view.engine.args)}`,
   ];
 }
@@ -150,10 +186,21 @@ function nextLines(view, machine, { withDescribe }) {
   const busy = (action) => (view.port === PortState.OTHER ? [`  ポート ${engine.port} を使っているものを止めてから、${action}`] : []);
   if (view.asset === null) return commandLines(describe);
   if (view.installing) return commandLines([['進み具合', STATUS_COMMAND]]);
-  if (view.port === PortState.RUNNING) return [...indented(engine.afterInstall), ...voiceNoteLines(view), ...commandLines(describe)];
+  if (view.installed && view.keeper !== null) {
+    return [
+      `  見張り役が自動で起動したもの。使わなくなってから ${idleMinutes(view)} 分で止める`,
+      ...indented(engine.afterInstall),
+      ...voiceNoteLines(view),
+      ...commandLines(describe),
+    ];
+  }
+  if (view.port === PortState.RUNNING) {
+    const manual = view.installed ? ['  手で起動したもの（アプリなど）なので、自動では止めない'] : [];
+    return [...manual, ...indented(engine.afterInstall), ...voiceNoteLines(view), ...commandLines(describe)];
+  }
   if (view.installed) {
     return [
-      `  ${MANUAL_START_NOTE}`,
+      `  ${autoStartNote(view)}`,
       ...indented(engine.afterInstall),
       ...voiceNoteLines(view),
       ...busy('起動する'),
@@ -248,8 +295,9 @@ function statusLines(view, machine) {
       `${engine.displayName}：${state.version} を入れた`,
       `  ${when}`,
       `  置き場所：${state.installDir}（${formatGb(state.diskUsage)}）。ほかに、エンジンのデータを ${engine.dataDirs[machine.platform]} に置く`,
-      `  ポート ${state.port} で${how}。声は ${state.voices} 人。いまは${portNote(view)}`,
+      `  ポート ${state.port} で${how}。声は ${state.voices} 人。いまは${runningNote(view)}`,
       `  外に送るもの：${state.sends}`,
+      ...lastAutoStartLines(view),
       ...nextLines(view, machine, { withDescribe: false }),
     ];
   }
@@ -271,6 +319,16 @@ function statusLines(view, machine) {
     `${engine.displayName}：入れている途中で止まった（${STEP_NAMES[state.step]}段。PC の再起動などで、入れる処理が終わった）`,
     ...commandLines([['もう一度入れる', installCommand(engine)]]),
   ];
+}
+
+/**
+ * 見張り役が動いていないときの、前回の自動の起動がうまくいかなかったことの行（見張り役の記録の state が failed のとき）。
+ * 理由は、見張り役が記録に書いた文（ポートでほかのものが動いていた、起動の途中で終わった など）
+ */
+function lastAutoStartLines(view) {
+  const { record } = view;
+  if (view.keeper !== null || record?.state !== 'failed') return [];
+  return [`  前回の自動の起動（${formatTime(record.endedAt)}）：${record.endReason}`];
 }
 
 /** 進み具合と結果（/voice-reply:setup status） */

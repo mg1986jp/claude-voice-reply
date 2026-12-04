@@ -2,7 +2,7 @@
  * 声: macOS の say コマンド
  *
  * 設定（環境変数）:
- *   VOICE_REPLY_MAC_VOICE  声の名前（初期値: 選んだ声（データフォルダの voice.json の osVoice）、なければ Kyoko）
+ *   VOICE_REPLY_MAC_VOICE  声の名前（初期値: 選んだ声（データフォルダの current-voice.json の osVoice）、なければ Kyoko）
  *   VOICE_REPLY_OS_SPEED   速さの倍率（0.5〜2.0、初期値 1.4。Windows の声と共通）。lib/os-speed.js で 0.1 刻みに丸めて読み、
  *                          SAY_RATE_BY_SPEED で say -r の値と、速さの見積もりに使う段の速さを引く
  */
@@ -104,7 +104,7 @@ class MacSay {
 
 /**
  * 環境変数の設定から作る
- * @param {string|null} savedName  選んだ OS の声の名前（voice.json の osVoice）。環境変数のほうが先に効く
+ * @param {string|null} savedName  選んだ OS の声の名前（current-voice.json の osVoice）。環境変数のほうが先に効く
  */
 function create(env, savedName = null) {
   return new MacSay(env.VOICE_REPLY_MAC_VOICE || savedName || DEFAULT_VOICE, SAY_RATE_BY_SPEED.get(parseOsSpeed(env.VOICE_REPLY_OS_SPEED)));

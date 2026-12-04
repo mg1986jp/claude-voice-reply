@@ -1,0 +1,470 @@
+/**
+ * 見張り役（engines/keeper.js）を呼ぶ部品。命令を送る、見張り役を起動する、取り残されたエンジンを片付ける
+ *
+ * 呼ぶところ:
+ *   UserPromptSubmit フック（work-start.js）   beginWork()     作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する（起動し終わるのは待たない）
+ *                                              releaseOthers() 使う声のエンジンでない見張り役に、このセッションはもう使わないと知らせる
+ *                                              sweepOrphans()（取り残されたエンジンを片付ける。Mac。起動を頼む前に、止まるまで待つ）
+ *   読み上げ（speak.js）                       holdEngine()    読み上げの間、使う声のエンジンの見張り役につながったままにする。
+ *                                                              止まっていれば起動し、起動の途中なら、表の startWaitSeconds まで待つ
+ *                                              releaseOthers()、endWork()（作業が終わったと、すべての見張り役に知らせる）、
+ *                                              sweepOrphans()（取り残されたエンジンを片付ける。Mac）
+ *   /voice-reply:toggle off（toggle.js）       stopAll()       すべての見張り役に、止めるように頼む（読み上げの途中なら、読み終わってから止まる）
+ *   SessionStart（session-start.js）           sweepOrphans()
+ *   SessionEnd（session-end.js）               endWork()       読み上げの知らせが、Claude Code を閉じたときに止められて届かなかったときのため
+ *   setup の一覧と status（setup.js）          keeperStatus()
+ *   声を選ぶ画面（#29。まだない）              startEngines()  渡したエンジンを、渡した順に 1 つずつ起動する（両方を起動するときは、
+ *                                                              AivisSpeech Engine を先に渡す。startEngines() の説明）。
+ *                                                              エンジンごとに、起動し終わるのを待てる
+ *                                              keepOnly()      指定したエンジンを残し、ほかの見張り役に止めるように頼む（ほかのタブが使っていても止める）
+ *
+ * 自動で起動するのは、setup で入れたエンジン（データフォルダの engines/ の中）だけ（canAutoStart()）。
+ * ポートでエンジンが応答するのに見張り役につながらなければ、利用者が起動したエンジン（アプリ、手で起動するコマンド）か、
+ * ほかのデータフォルダ（--plugin-dir とインストールしたプラグイン）の見張り役のエンジンなので、起動も停止もしない。
+ * どの部品も reject しない（見張り役につながらない、起動できないときは、null や false で答える）。
+ */
+'use strict';
+
+const childProcess = require('node:child_process');
+const net = require('node:net');
+const path = require('node:path');
+const { ENGINES } = require('./catalog');
+const { platformOf } = require('./platforms');
+const { PortState, probeEngine } = require('./probe');
+const { enginePaths, keeperSocketUsable, isInstalled, isInstalling, isAlive } = require('./engine-files');
+const { readRecord, writeRecord, isOrphanedEngine, terminate } = require('./keeper-record');
+const { KeeperState } = require('./keeper');
+const engineVoice = require('../voices/engine-voice');
+
+const KEEPER = path.join(__dirname, '..', 'engine-keeper.js');
+
+/** 見張り役につながり、答えが届くまで待つ上限 */
+const REQUEST_TIMEOUT_MS = 3 * 1000;
+/** 起動した見張り役が、待ち受けを始めるまで待つ上限 */
+const LISTEN_WAIT_MS = 5 * 1000;
+/** 起動した見張り役に、つながるかを確かめ直す間隔 */
+const LISTEN_POLL_MS = 50;
+/** startEngines() で、エンジンごとに起動し終わるのを待つ上限（見張り役が /version を待つ 5 分と、前もって読み込む 1 分） */
+const START_ALL_WAIT_MS = 6 * 60 * 1000;
+/** 見張り役が止めている途中のとき、止め終わるのを待つ上限（見張り役は、エンジンが終わるのを最長 15 秒待つ） */
+const STOPPING_WAIT_MS = 20 * 1000;
+/**
+ * 入力を送ったときと読み上げの前に、取り残されたエンジンを止めてから、終わるのを待つ上限（そのあとで、同じエンジンを起動し直すため。
+ * 取り残しがポートで応答している間は、利用者のエンジンと見分けられず、起動を頼めない）
+ */
+const ORPHAN_WAIT_MS = 5 * 1000;
+
+/**
+ * hold のつながりで、見張り役がもういない（つながりが切れた）ときの状態。見張り役の状態（KeeperState）に足して使う
+ */
+const GONE = 'gone';
+
+/**
+ * startEngines() の結果
+ *   ready        見張り役が起動したエンジンが動いている
+ *   running      利用者が起動したエンジン（アプリなど）が、ポートで動いている（見張り役は起動しない）
+ *   failed       起動できなかった（理由は、見張り役の記録 keeper.json）
+ *   unavailable  入っていない、入れている途中、URL を変えている、ポートをほかのものが使っているなどで、自動では起動できない
+ */
+const StartResult = Object.freeze({
+  READY: 'ready',
+  RUNNING: 'running',
+  FAILED: 'failed',
+  UNAVAILABLE: 'unavailable',
+});
+
+/** ms ミリ秒待つ */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 1 行の JSON を読む。読めなければ null */
+function parseLine(line) {
+  try {
+    const message = JSON.parse(line);
+    return message !== null && typeof message === 'object' ? message : null;
+  } catch {
+    return null;
+  }
+}
+
+/** address につなぐ。timeoutMs のうちにつながらなければ null */
+function connect(address, timeoutMs) {
+  return new Promise((resolve) => {
+    const socket = net.createConnection(address);
+    const finish = (connected) => {
+      clearTimeout(timer);
+      socket.removeAllListeners('connect');
+      socket.removeAllListeners('error');
+      if (!connected) socket.destroy();
+      resolve(connected ? socket : null);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+}
+
+/**
+ * つながりに命令を送り、届いた行を 1 行ずつ onLine に渡す。onLine が true を返すか、つながりが切れたら（onClose）終える
+ * @param {net.Socket} socket
+ * @param {object} message
+ */
+function exchange(socket, message, onLine, onClose) {
+  socket.setEncoding('utf8');
+  let buffer = '';
+  socket.on('data', (chunk) => {
+    buffer += chunk;
+    let end = buffer.indexOf('\n');
+    while (end !== -1) {
+      const line = buffer.slice(0, end);
+      buffer = buffer.slice(end + 1);
+      onLine(parseLine(line));
+      end = buffer.indexOf('\n');
+    }
+  });
+  socket.on('error', () => {});
+  socket.on('close', onClose);
+  socket.write(`${JSON.stringify(message)}\n`);
+}
+
+/** 見張り役に 1 つの命令を送り、答え（1 行の JSON）を返す。見張り役がいない、時間内に答えがないときは null */
+async function request(paths, message, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const socket = await connect(paths.keeperSocket, Math.min(timeoutMs, REQUEST_TIMEOUT_MS));
+  if (socket === null) return null;
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (answer) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(answer);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    exchange(socket, message, finish, () => finish(null));
+  });
+}
+
+/**
+ * 読み上げの間、見張り役につながったままにするもの（holdEngine() が返す）。
+ * state は見張り役の状態（starting、ready、stopping）か、見張り役がいなくなったら gone
+ */
+class EngineHold {
+  #socket;
+  #state;
+  #listeners = new Set();
+
+  constructor(socket, state) {
+    this.#socket = socket;
+    this.#state = state;
+  }
+
+  /** 見張り役から届いた行と、つながりが切れたことを受ける（openHold() がつなぐ） */
+  update(state) {
+    this.#state = state;
+    for (const listener of this.#listeners) listener();
+  }
+
+  /** 今の状態 */
+  get state() {
+    return this.#state;
+  }
+
+  /** 起動し終わるか（ready）、止まるか（stopping、gone）、timeoutMs が過ぎるまで待ち、そのときの状態を返す */
+  waitReady(timeoutMs) {
+    return this.#waitFor((state) => state !== KeeperState.STARTING, timeoutMs);
+  }
+
+  /** 見張り役がいなくなる（つながりが切れる）か、timeoutMs が過ぎるまで待ち、そのときの状態を返す */
+  waitGone(timeoutMs) {
+    return this.#waitFor((state) => state === GONE, timeoutMs);
+  }
+
+  /** 読み上げが終わった。つながりを切る（見張り役は、作業が終わったものとする） */
+  close() {
+    this.#socket.destroy();
+  }
+
+  #waitFor(done, timeoutMs) {
+    if (done(this.#state) || timeoutMs <= 0) return Promise.resolve(this.#state);
+    return new Promise((resolve) => {
+      const listener = () => {
+        if (!done(this.#state)) return;
+        finish();
+      };
+      const finish = () => {
+        clearTimeout(timer);
+        this.#listeners.delete(listener);
+        resolve(this.#state);
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      this.#listeners.add(listener);
+    });
+  }
+}
+
+/** 見張り役に hold を送る。最初の答えが届いたら、EngineHold を返す。見張り役がいないとき、答えがないときは null */
+async function openHold(paths, session, at) {
+  const socket = await connect(paths.keeperSocket, REQUEST_TIMEOUT_MS);
+  if (socket === null) return null;
+  return new Promise((resolve) => {
+    let hold = null;
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolve(null);
+    }, REQUEST_TIMEOUT_MS);
+    exchange(
+      socket,
+      { type: 'hold', session, at },
+      (answer) => {
+        const state = typeof answer?.state === 'string' ? answer.state : GONE;
+        if (hold !== null) {
+          hold.update(state);
+          return;
+        }
+        clearTimeout(timer);
+        hold = new EngineHold(socket, state);
+        resolve(hold);
+      },
+      () => {
+        clearTimeout(timer);
+        if (hold === null) resolve(null);
+        else hold.update(GONE);
+      },
+    );
+  });
+}
+
+/**
+ * このエンジンを自動で起動できるか（setup で入れたエンジンで、見張り役を使える PC と設定か）。
+ * 入っていて（isInstalled()）、入れている途中でなく、Mac ならソケットのパスが長すぎず、エンジンの URL を環境変数で変えていないとき。
+ * 読み上げがオンかは、呼ぶ側が確かめる
+ */
+function canAutoStart(engine, paths, env) {
+  return keeperSocketUsable(paths) && !engineVoice.usesCustomUrl(engine, env) && isInstalled(paths, engine) && !isInstalling(paths);
+}
+
+/**
+ * 見張り役を、フックから切り離して起動する（フックや読み上げが終わっても、Claude Code を閉じても動き続ける。setup.js の startWorker() と同じ形）。
+ * 起動できたら true。作業中のフォルダは、データフォルダにする（Windows では、プロセスが作業中のフォルダにしているフォルダを消せないため）
+ */
+async function startKeeper(engine, dataDir, env, session) {
+  let child;
+  try {
+    child = childProcess.spawn(process.execPath, [KEEPER, engine.name, ...(session === '' ? [] : [session])], {
+      cwd: dataDir,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env,
+    });
+  } catch {
+    return false;
+  }
+  const started = await new Promise((resolve) => {
+    child.once('spawn', () => resolve(true));
+    child.once('error', () => resolve(false));
+  });
+  child.unref();
+  return started;
+}
+
+/** 起動した見張り役が待ち受けを始めるのを待って、hold を送る。LISTEN_WAIT_MS のうちにつながらなければ null */
+async function openHoldWhenListening(paths, session, at) {
+  const deadline = Date.now() + LISTEN_WAIT_MS;
+  while (Date.now() < deadline) {
+    const hold = await openHold(paths, session, at);
+    if (hold !== null) return hold;
+    await sleep(LISTEN_POLL_MS);
+  }
+  return null;
+}
+
+/** 起動した見張り役が待ち受けを始めるのを待って、命令を送る。LISTEN_WAIT_MS のうちにつながらなければ null */
+async function requestWhenListening(paths, message, timeoutMs) {
+  const deadline = Date.now() + LISTEN_WAIT_MS;
+  while (Date.now() < deadline) {
+    const answer = await request(paths, message, timeoutMs);
+    if (answer !== null) return answer;
+    await sleep(LISTEN_POLL_MS);
+  }
+  return null;
+}
+
+/** データフォルダの、表のすべてのエンジンの置き場所。エンジンを入れられない OS では空 */
+function allPaths(dataDir) {
+  if (platformOf() === null) return [];
+  return ENGINES.map((engine) => ({ engine, paths: enginePaths(dataDir, engine) }));
+}
+
+/**
+ * 作業が始まったと、使う声のエンジンの見張り役に知らせる（UserPromptSubmit フック）。見張り役がいなければ、自動で起動できるときだけ、
+ * 見張り役ごと裏で起動し、待ち受けを始めたら begin を送り直す（起動し終わるのは待たない。Claude が返事を書いている間に起動が進む）。
+ * 送り直すのは、ほかのタブも同時に起動を頼み、そちらの見張り役が待ち受けたとき（このタブの見張り役は抜ける）も、
+ * このタブを作業中として数えてもらうため。
+ * at は入力を送った時刻（ミリ秒）。見張り役は、それより後に終わった返事の end でだけ、この作業を終わらせる。
+ * 見張り役の状態（starting、ready）を返す。起動しなかったとき（利用者のエンジンが動いている、自動では起動できないなど）と、
+ * 起動しても LISTEN_WAIT_MS のうちに待ち受けなかったときは null
+ */
+async function beginWork(engine, dataDir, env, session, at) {
+  const paths = enginePaths(dataDir, engine);
+  const message = { type: 'begin', session, at };
+  const answer = await request(paths, message);
+  if (answer !== null) return answer.state;
+  if (!canAutoStart(engine, paths, env) || (await probeEngine(engine)) !== PortState.NONE) return null;
+  if (!(await startKeeper(engine, dataDir, env, session))) return null;
+  return (await requestWhenListening(paths, message, REQUEST_TIMEOUT_MS))?.state ?? null;
+}
+
+/**
+ * 読み上げの間、使う声のエンジンの見張り役につながったままにする（読み上げ）。見張り役がいなければ、自動で起動できるときだけ起動する。
+ * 起動の途中なら、表の startWaitSeconds まで、起動し終わるのを待つ（読み上げの順番待ちに並ぶ前に呼ぶので、ほかのタブを待たせない）。
+ * 見張り役が止めている途中なら、止め終わるのを待ってから起動し直す。
+ * EngineHold を返す（待ったあとの状態は state。上限を超えたら starting のまま。見張り役は起動を続ける）。
+ * 見張り役につながらないとき（利用者のエンジンが動いている、自動では起動できないなど）は null。
+ * at は返事が終わった時刻（見張り役は、それより後に始まった作業を、この hold で上書きも終わらせもしない）。
+ * 返した EngineHold は、読み上げが終わったら close() する
+ */
+async function holdEngine(engine, dataDir, env, session, at) {
+  const paths = enginePaths(dataDir, engine);
+  const deadline = Date.now() + engine.startWaitSeconds * 1000;
+  let hold = await openHold(paths, session, at);
+  if (hold?.state === KeeperState.STOPPING) {
+    await hold.waitGone(STOPPING_WAIT_MS);
+    hold.close();
+    hold = null;
+  }
+  if (hold === null) {
+    if (!canAutoStart(engine, paths, env) || (await probeEngine(engine)) !== PortState.NONE) return null;
+    // 見張り役は、セッションを付けずに起動する（付けると、見張り役が起動した時刻でそのセッションの作業を始め、返事が終わった時刻より
+    // 後なので、hold が切れても、読み上げの end でも終わらない）。作業は、hold が始め、hold が切れたら終わる
+    if (!(await startKeeper(engine, dataDir, env, ''))) return null;
+    hold = await openHoldWhenListening(paths, session, at);
+    if (hold === null) return null;
+  }
+  await hold.waitReady(deadline - Date.now());
+  return hold;
+}
+
+/**
+ * 作業が終わったと、すべての見張り役に知らせる（そのセッションが使っていない見張り役は、受けても何もしない）。
+ * at は返事が終わった時刻（読み上げが渡す）。それより後に始まった作業（読み上げの途中に送った次の入力）は終わらせない。
+ * セッションが終わったとき（SessionEnd）は渡さず、そのセッションの作業を終わらせる
+ */
+async function endWork(dataDir, session, at) {
+  await Promise.all(allPaths(dataDir).map(({ paths }) => request(paths, { type: 'end', session, at })));
+}
+
+/**
+ * keepName のエンジンでない見張り役に、このセッションはもう使わないと知らせる（使う声が、ほかのエンジンの声に変わったとき）。
+ * keepName が null なら、すべての見張り役に知らせる（OS の声で読むとき）
+ */
+async function releaseOthers(dataDir, keepName, session) {
+  const others = allPaths(dataDir).filter(({ engine }) => engine.name !== keepName);
+  await Promise.all(others.map(({ paths }) => request(paths, { type: 'release', session })));
+}
+
+/** すべての見張り役に、止めるように頼む（/voice-reply:toggle off。読み上げの途中なら、読み終わってから止まる） */
+async function stopAll(dataDir, reason) {
+  await Promise.all(allPaths(dataDir).map(({ paths }) => request(paths, { type: 'stop', reason })));
+}
+
+/** keepName のエンジンを残し、ほかの見張り役に止めるように頼む（声を選ぶ画面で、声を決めたとき、決めずに閉じたとき。#29） */
+async function keepOnly(dataDir, keepName, reason) {
+  const others = allPaths(dataDir).filter(({ engine }) => engine.name !== keepName);
+  await Promise.all(others.map(({ paths }) => request(paths, { type: 'stop', reason })));
+}
+
+/** 見張り役の状態（keeper.js の status の答え）。見張り役がいないときは null */
+async function keeperStatus(engine, dataDir) {
+  return request(enginePaths(dataDir, engine), { type: 'status' });
+}
+
+/** 1 つのエンジンを起動し、起動し終わるのを待つ（startEngines() の中身）。StartResult を返す */
+async function startAndWait(engine, dataDir, env) {
+  const paths = enginePaths(dataDir, engine);
+  let answer = await request(paths, { type: 'wait' }, START_ALL_WAIT_MS);
+  if (answer === null) {
+    const port = await probeEngine(engine);
+    if (port === PortState.RUNNING) return StartResult.RUNNING;
+    if (port === PortState.OTHER || !canAutoStart(engine, paths, env)) return StartResult.UNAVAILABLE;
+    if (!(await startKeeper(engine, dataDir, env, ''))) return StartResult.FAILED;
+    answer = await requestWhenListening(paths, { type: 'wait' }, START_ALL_WAIT_MS);
+  }
+  if (answer?.state === KeeperState.READY) return StartResult.READY;
+  // 見張り役が、ポートで利用者のエンジンを見つけて終わったときは、そのエンジンを使える
+  return (await probeEngine(engine)) === PortState.RUNNING ? StartResult.RUNNING : StartResult.FAILED;
+}
+
+/**
+ * 渡したエンジンを、渡した順に 1 つずつ起動する（声を選ぶ画面を開いたとき。#29）。読み上げがオンかは、呼ぶ側が確かめる。
+ * エンジンの名前ごとに、起動し終わったら StartResult で resolve する Promise を返す（前のエンジンが終わってから、次を起動する）。
+ * 起動した見張り役は、どのセッションの作業中でもないので、起動し終えたところから、止めるまでの時間を数える。
+ *
+ * 両方を起動するときは、AivisSpeech Engine を先に起動する。VOICEVOX ENGINE が動いている間に AivisSpeech Engine を起動すると、
+ * 起動が約 39 秒遅れた（2026-12-04 に Windows で 2 回中 2 回。原因は確かめていない）。この関数は渡された順を並べ替えないので、
+ * #29 の声を選ぶ画面は、AivisSpeech Engine を先にして渡すこと（1 つずつ起動するので、VOICEVOX ENGINE は、
+ * AivisSpeech Engine が起動し終わってから起動する）
+ * @returns {Map<string, Promise<string>>}
+ */
+function startEngines(engines, dataDir, env) {
+  const results = new Map();
+  let previous = Promise.resolve();
+  for (const engine of engines) {
+    const result = previous.then(() => startAndWait(engine, dataDir, env));
+    results.set(engine.name, result);
+    previous = result;
+  }
+  return results;
+}
+
+/** 取り残されたエンジンを止めたことを、記録に書く（ほかの見張り役が、もう新しい記録を書いていれば書かない） */
+function markOrphanStopped(paths, pid) {
+  const record = readRecord(paths);
+  if (record?.enginePid !== pid) return;
+  writeRecord(paths, {
+    ...record,
+    state: 'stopped',
+    enginePid: null,
+    endedAt: new Date().toISOString(),
+    endReason: '見張り役がいなくなっていたので、取り残されたエンジンを止めた',
+  });
+}
+
+/**
+ * 取り残されたエンジン（見張り役が強制終了されて、動き続けているもの。Mac だけ）を止める（engines/keeper-record.js の説明）。
+ * 見張り役につながるエンジンは止めない。waitMs まで、止めたエンジンが終わるのを待つ（SessionStart は待たない）。
+ * 終わったのを確かめたら、記録にそのことを書く（記録が動いているエンジンを指したまま残らないように）。終わったのを確かめた数を返す。
+ * 確かめられなかったときは、記録の pid を残す（まだ動いていれば、次の片付けで止め直す。もう終わっていれば、次の片付けは何もしない）
+ */
+async function sweepOrphans(dataDir, waitMs = 0) {
+  if (process.platform !== 'darwin') return 0;
+  const stopped = await Promise.all(
+    allPaths(dataDir).map(async ({ paths }) => {
+      const record = readRecord(paths);
+      const pid = record?.enginePid;
+      if (!Number.isSafeInteger(pid) || pid <= 0 || !isAlive(pid)) return false;
+      if ((await request(paths, { type: 'status' })) !== null || !isOrphanedEngine(record, paths)) return false;
+      if (!(await terminate(pid, waitMs))) return false;
+      markOrphanStopped(paths, pid);
+      return true;
+    }),
+  );
+  return stopped.filter(Boolean).length;
+}
+
+module.exports = {
+  ORPHAN_WAIT_MS,
+  StartResult,
+  canAutoStart,
+  beginWork,
+  holdEngine,
+  endWork,
+  releaseOthers,
+  stopAll,
+  keepOnly,
+  keeperStatus,
+  startEngines,
+  sweepOrphans,
+};

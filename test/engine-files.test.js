@@ -39,6 +39,9 @@ test('enginePaths は、データフォルダの engines/（名前）の下の�
     state: path.join(base, 'state.json'),
     lock: path.join(base, 'install.lock'),
     log: path.join(base, 'engine.log'),
+    keeperRecord: path.join(base, 'keeper.json'),
+    keeperLock: path.join(base, 'keeper.lock'),
+    keeperSocket: path.join(base, 'keeper.sock'),
   });
   assert.equal(files.enginePaths('/data', AIVISSPEECH, 'win32').executable, path.join(install, 'run.exe'));
   assert.deepEqual(files.enginePaths('/data', AIVISSPEECH), files.enginePaths('/data', AIVISSPEECH, process.platform));
