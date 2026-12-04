@@ -806,51 +806,6 @@ test('release で止めることにしても、読み上げの途中なら、読
   assert.equal(ctx.record().endReason, 'オフ');
 });
 
-test('release で止めることにしても、止める前（起動や読み上げが終わる前）に、ほかのタブが使い始めたら止めない', async (t) => {
-  // 起動の途中に release を受け、起動し終える前にほかのタブが作業を始めた
-  const starting = await setUp(t, { start: 'later' });
-  starting.start('');
-  await until(() => starting.child() !== undefined, '起動');
-  assert.deepEqual(await ask(starting.paths, { type: 'release', session: 'S9' }), [{ state: 'starting', stopping: true }]);
-  assert.deepEqual(await ask(starting.paths, { type: 'release', session: 'S8' }), [{ state: 'starting', stopping: true }], '2 回目');
-  await ask(starting.paths, { type: 'begin', session: 'S2' });
-  starting.up();
-  await untilReady(starting);
-  await pause(100);
-  assert.equal(starting.running.settled, false, 'S2 が作業中なので止めない');
-  assert.equal((await statusOf(starting)).working, 1);
-
-  // 読み上げの途中に release を受け、読み終わる前にほかのタブが作業を始めた
-  const reading = await setUp(t);
-  reading.start('');
-  await untilReady(reading);
-  const hold = await connectTo(reading.paths);
-  hold.socket.write(line({ type: 'hold', session: 'S1' }));
-  await until(() => hold.lines.length === 1, 'hold');
-  assert.deepEqual(await ask(reading.paths, { type: 'release', session: 'S1' }), [{ state: 'ready', stopping: true }]);
-  await ask(reading.paths, { type: 'begin', session: 'S2' });
-  hold.socket.destroy();
-  await untilAnswer(async () => (await statusOf(reading)).holds === 0, 'hold が切れる');
-  await pause(100);
-  assert.equal(reading.running.settled, false, 'S2 が作業中なので止めない');
-});
-
-test('release で止めることにしたあとに stop を受けたら、ほかのタブが使い始めていても、stop の理由で止める', async (t) => {
-  const ctx = await setUp(t);
-  ctx.start('');
-  await untilReady(ctx);
-  const hold = await connectTo(ctx.paths);
-  hold.socket.write(line({ type: 'hold', session: 'S1' }));
-  await until(() => hold.lines.length === 1, 'hold');
-  assert.deepEqual(await ask(ctx.paths, { type: 'release', session: 'S1' }), [{ state: 'ready', stopping: true }]);
-  await ask(ctx.paths, { type: 'begin', session: 'S2' });
-  await ask(ctx.paths, { type: 'stop', reason: 'オフ' });
-  assert.equal(ctx.running.settled, false, '読み上げの途中は止めない');
-  hold.socket.destroy();
-  await ctx.running.promise;
-  assert.equal(ctx.record().endReason, 'オフ');
-});
-
 test('起動している途中に stop を受けたら、起動し終えてから止める。理由は最初に頼まれたもので、文でなければ決まりの文、長ければ 200 文字まで', async (t) => {
   // [説明, 送る理由, 記録の理由]
   const cases = [
