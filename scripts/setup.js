@@ -28,7 +28,7 @@ const { platformOf, osRelease, freeSpace, canExtract7z } = require('./engines/pl
 const { PortState, probeEngine } = require('./engines/probe');
 const { enginePaths, isInstalled, isInstalling, readState } = require('./engines/engine-files');
 const { findProblems, assetFor } = require('./engines/installer');
-const { keeperStatus } = require('./engines/keeper-client');
+const { canAutoStart, keeperStatus } = require('./engines/keeper-client');
 const { readRecord } = require('./engines/keeper-record');
 const { keeperMinutes } = require('./engines/keeper');
 const text = require('./engines/setup-text');
@@ -71,6 +71,7 @@ async function engineView(engine, dataDir, machine) {
     state: readState(paths),
     port: await probeEngine(engine),
     keeper: await keeperStatus(engine, dataDir),
+    autoStart: canAutoStart(engine, paths, process.env),
     record: readRecord(paths),
     idleMinutes: keeperMinutes(engine, process.env).idle,
   };

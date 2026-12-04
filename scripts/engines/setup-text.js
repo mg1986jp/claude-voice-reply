@@ -22,6 +22,7 @@
  *   state       setup の状態（state.json）。ないときは null
  *   port        エンジンのポートで動いているもの（probe.js の PortState）
  *   keeper      見張り役の状態（keeper-client.js の keeperStatus()）。見張り役がいないときは null
+ *   autoStart   自動で起動できるか（keeper-client.js の canAutoStart()。setup を打ったタブの環境変数で決まる）
  *   record      見張り役の記録（keeper-record.js の readRecord()）。ないときは null
  *   idleMinutes 使われなくなってから止めるまでの時間（分。keeper.js の keeperMinutes()。setup を打ったタブの環境変数で決まる）。
  *               見張り役が動いているときは、見張り役の状態の idleMinutes を先に使う
@@ -56,6 +57,13 @@ function idleMinutes(view) {
 
 /** setup で入れたエンジンを、見張り役が自動で起動し、止めることの知らせ（入っていて、見張り役が動かしていないとき） */
 function autoStartNote(view) {
+  if (!view.autoStart) {
+    // 入っていて、入れている途中でないので、残る理由は URL かソケットのパス（README の「自動で起動しないとき」）
+    return (
+      `今の設定では自動で起動しない（VOICE_REPLY_${view.engine.voice.envPrefix}_URL を初期値から変えているか、` +
+      'Mac で見張り役のソケットのパスが長すぎるため）。このエンジンを使うときは、手で起動する'
+    );
+  }
   return `選んだ声のエンジンなら、読み上げに要るときに自動で起動し、使わなくなってから ${idleMinutes(view)} 分で止める`;
 }
 

@@ -37,6 +37,7 @@ function viewOf(engine, machine, fields = {}) {
     state: null,
     port: PortState.NONE,
     keeper: null,
+    autoStart: true,
     record: null,
     idleMinutes: engine.idleMinutes,
     ...fields,
@@ -124,6 +125,19 @@ test('一覧は、エンジンの状態ごとに、状態のことばと、次�
       installedNone,
       MAC,
       ['AivisSpeech Engine（1.3.0 を入れた・動いていない）', requirement, autoStartNote(30), AIVIS_AFTER, AIVIS_DESCRIBE, ...macStartLines(installedNone)],
+    ],
+    [
+      '入っていて、止まっていて、今の設定では自動で起動しない（URL を変えているなど）',
+      viewOf(AIVISSPEECH, MAC, { installed: true, autoStart: false }),
+      MAC,
+      [
+        'AivisSpeech Engine（1.3.0 を入れた・動いていない）',
+        requirement,
+        '  今の設定では自動で起動しない（VOICE_REPLY_AIVIS_URL を初期値から変えているか、Mac で見張り役のソケットのパスが長すぎるため）。このエンジンを使うときは、手で起動する',
+        AIVIS_AFTER,
+        AIVIS_DESCRIBE,
+        ...macStartLines(installedNone),
+      ],
     ],
     [
       '入っていて、ポートをほかのものが使っている',
