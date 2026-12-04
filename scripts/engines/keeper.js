@@ -32,7 +32,8 @@
  *                                         at は返事が終わった時刻で、それより後に始まった作業（読み上げの途中に送った次の入力）は終わらせない。
  *                                         at のない end（セッションが終わった）は、そのセッションの作業を終わらせる
  *   { type: 'hold', session }             読み上げの間、つながったままにする。begin と同じく作業中とし、つながりが切れたら end と同じにする
- *                                         （ただし、そのあとに begin が来ていれば、その作業は終わらせない）。
+ *                                         （ただし、そのあとに begin が来ていれば、その作業は終わらせない）。止めている途中なら、
+ *                                         止め終えるまでつないでおく（読み上げは、切れたのを見てから起動し直す）。
  *                                         状態が変わるたびに、{ state } の行を送る。読み上げのプロセスが落ちても、OS がつながりを切るので残らない
  *   { type: 'wait' }                      起動している途中なら、起動し終わる（か、止まる）まで待ってから答える
  *   { type: 'release', session }          そのセッションは、もうこのエンジンを使わない（使う声が、ほかのエンジンの声に変わった）。
@@ -49,6 +50,7 @@
  *   作業の上限の時間（VOICE_REPLY_ENGINE_MAX_WORK_MINUTES、初期値 60 分）が過ぎたら、作業が終わったものとする。
  *
  * 止めるとき:
+ *   止めている途中も待ち受けを続け、エンジンが終わって記録を書いてから閉じる（#stop()）。
  *   止めることが決まっても、読み上げの途中（hold がある）なら、読み終わってから止める。起動している途中なら、起動し終えてから止める
  *   （AivisSpeech Engine の初めての起動は、声やモデルを落としている途中なので、Windows の強制終了で壊さないため）。
  *   読み上げがオフになったとき（データフォルダの disabled）も、時間の確かめのついでに止める（toggle off の stop が、
@@ -494,10 +496,14 @@ class EngineKeeper {
     this.#lastActivity = now;
   }
 
-  /** 読み上げの間、つながったままにする。つながりが切れたら作業が終わったものとし、止めることが決まっていれば止める */
+  /**
+   * 読み上げの間、つながったままにする。つながりが切れたら作業が終わったものとし、止めることが決まっていれば止める。
+   * 止めている途中なら、stopping を知らせ、止め終えるまでつないでおく（読み上げは、切れたのを見てから起動し直す）
+   */
   #hold(session, socket) {
     if (this.#state === KeeperState.STOPPING) {
-      reply(socket, { state: this.#state });
+      this.#holds.add(socket);
+      send(socket, { state: this.#state });
       return;
     }
     const id = this.#beginWork(session);
@@ -599,13 +605,15 @@ class EngineKeeper {
     writeRecord(this.#paths, this.#record);
   }
 
-  /** エンジンを止めて（終わるのを待って）、待ち受けを閉じ、記録を書いて、見張り役を終える。2 回目からは何もしない */
+  /**
+   * エンジンを止めて（終わるのを待って）、記録を書いてから、待ち受けを閉じ、hold を切って、見張り役を終える。2 回目からは何もしない。
+   * 止めている途中も待ち受けを続ける（止めている途中のエンジンがポートで応答している間に、読み上げやフックが、見張り役のいない
+   * 利用者のエンジンと読み違えないため。ほかの見張り役が待ち受けて、同じ記録を書くこともない）
+   */
   async #stop(reason) {
     if (this.#state === KeeperState.STOPPING) return;
     this.#setState(KeeperState.STOPPING);
     clearInterval(this.#timer);
-    this.#server.close();
-    for (const socket of this.#holds) socket.destroy();
     let endReason = reason;
     if (this.#launched !== null) {
       await this.#launched.stop();
@@ -620,6 +628,8 @@ class EngineKeeper {
       endedAt: new Date().toISOString(),
       endReason,
     });
+    this.#server.close();
+    for (const socket of this.#holds) socket.destroy();
     this.#onFinished();
   }
 }

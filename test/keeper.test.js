@@ -867,39 +867,33 @@ test('wait は、起動している途中なら、起動し終わってから答
   assert.deepEqual(await ask(ctx.paths, { type: 'wait' }), [{ state: 'ready' }]);
 });
 
-test('止め始めたら、読み上げの途中の hold を閉じる。止めている途中に届いた命令: hold と wait は stopping を答えて閉じ、begin・release・stop は受けない', async (t) => {
+test('止めている途中も待ち受けを続け、止め終えて記録を書いてから閉じる。読み上げの途中の hold と、止めている途中に届いた hold は、止め終えるまでつないでおく', async (t) => {
   const ctx = await setUp(t, { child: ignoreTerm });
-  const accepted = acceptedSockets(t);
   ctx.start('S1');
   await untilReady(ctx);
   const reading = await connectTo(ctx.paths);
   reading.socket.write(line({ type: 'hold', session: 'S1' }));
   await until(() => reading.lines.length === 1, '読み上げの途中');
-  // 止める前につなぎ、見張り役が受け入れるまで待つ（止め始めると、受け入れていないつながりは閉じる）
-  const conns = await Promise.all(['hold', 'wait', 'begin', 'release', 'stop'].map(() => connectTo(ctx.paths)));
-  await until(() => accepted.length === 6, '受け入れ');
   ctx.signal('SIGHUP');
-  await until(() => reading.closed, '読み上げの途中の hold を閉じる');
-  assert.deepEqual(reading.lines, [{ state: 'ready' }, { state: 'stopping' }], '止め始めたことを知らせてから閉じる');
-  const messages = [
-    { type: 'hold', session: 'S2' },
-    { type: 'wait' },
-    { type: 'begin', session: 'S2' },
-    { type: 'release', session: 'S1' },
-    { type: 'stop', reason: '2 回目' },
-  ];
-  messages.forEach((message, i) => conns[i].socket.write(line(message)));
-  await until(() => conns.every((conn) => conn.closed), '答え');
-  assert.deepEqual(conns.map((conn) => conn.lines), [
-    [{ state: 'stopping' }],
-    [{ state: 'stopping' }],
-    [{ state: 'stopping' }],
-    [{ state: 'stopping', stopping: false }],
-    [{ state: 'stopping' }],
-  ]);
+  await until(() => reading.lines.length === 2, '止め始めたことを知らせる');
+  // 止めている途中（エンジンが終わるのを待っている間）に届いた命令
+  const late = await connectTo(ctx.paths);
+  late.socket.write(line({ type: 'hold', session: 'S2' }));
+  await until(() => late.lines.length === 1, '止めている途中の hold');
+  const answers = [];
+  for (const message of [{ type: 'wait' }, { type: 'begin', session: 'S2' }, { type: 'release', session: 'S1' }, { type: 'stop', reason: '2 回目' }]) {
+    answers.push(await ask(ctx.paths, message));
+  }
+  assert.deepEqual(answers, [[{ state: 'stopping' }], [{ state: 'stopping' }], [{ state: 'stopping', stopping: false }], [{ state: 'stopping' }]]);
+  assert.deepEqual(reading.lines, [{ state: 'ready' }, { state: 'stopping' }]);
+  assert.deepEqual(late.lines, [{ state: 'stopping' }]);
+  assert.equal(reading.closed || late.closed, false, '止め終えるまでつないでおく');
   ctx.child().finish(null, 'SIGTERM');
+  await until(() => reading.closed && late.closed, '止め終えたら切る');
+  assert.equal(ctx.state(), 'stopped', '記録を書いてから切る');
   await ctx.running.promise;
   assert.equal(ctx.record().endReason, '見張り役が SIGHUP を受けた');
+  await assert.rejects(connectTo(ctx.paths), '止め終えたら、待ち受けを閉じる');
 });
 
 test('命令でないものは受けない: JSON でない行、知らない type、オブジェクトでないもの、長すぎる行、5 秒たっても終わらない行は、答えずに閉じる', async (t) => {
