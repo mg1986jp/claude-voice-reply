@@ -157,6 +157,9 @@ async function readReply(dataDir, input, sessionId) {
   // 読み上げが時間の上限を超えたら、自分の声を止める（声だけが固まったときに、ほかのタブを待たせ続けないため）
   const limitTimer = new SpeechLimitTimer(stopVoice);
 
+  // 先に、この返事をタブの最新の返事として登録する（エンジンの用意を待つ間に、同じタブの次の返事が来て先に読み終わっても、
+  // そのあとでこの古い返事を読まないため。追い越されていれば、acquire() が false を返す）
+  queue.register();
   // 使う声のエンジンを用意する（止まっていれば起動し、起動の途中なら待つ。reject しない）。順番待ちに並ぶ前に行う（ほかのタブの読み上げを
   // 待たせない）。読み上げの間、見張り役につながったままにする
   const prepared = await prepareVoice(process.env, sessionId);

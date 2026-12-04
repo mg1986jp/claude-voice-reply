@@ -282,3 +282,20 @@ test('ロックを取るまでの間に同じタブの新しい要求に追い�
   fs.rmdirSync(h.lockDir(workDir));
   assert.equal(await newer.promise, true);
 });
+
+test('register() で登録してから acquire() までの間に、同じタブの新しい要求が読み終わったら、古い要求は読まずに終わる', async (t) => {
+  const workDir = h.makeWorkDir(t);
+  // 古い要求が先に登録し、時間のかかる用意をしている間に、新しい要求が登録して、読み終わった
+  const older = new SpeechQueue('tab-A', workDir);
+  older.register();
+  older.register();
+  const newer = new SpeechQueue('tab-A', workDir);
+  assert.equal(await newer.acquire(), true);
+  newer.release();
+  assert.equal(await older.acquire(), false, '用意が終わってから、古い返事を読まない');
+  // 別のタブは追い越さない
+  const other = new SpeechQueue('tab-B', workDir);
+  other.register();
+  assert.equal(await other.acquire(), true);
+  other.release();
+});
