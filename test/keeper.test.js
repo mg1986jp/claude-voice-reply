@@ -630,26 +630,6 @@ test('作業が終わった知らせ（end）が来なくても、作業中の�
   assert.equal(ctx.record().endReason, '1 分のあいだ使われなかった');
 });
 
-test('読み上げが作業中の知らせの上限を過ぎて続いても、hold が切れたときから数える', async (t) => {
-  const ctx = await setUp(t, { env: { VOICE_REPLY_ENGINE_IDLE_MINUTES: '1', VOICE_REPLY_ENGINE_MAX_WORK_MINUTES: '2' } });
-  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
-  ctx.start('');
-  await untilReady(ctx);
-  const hold = await connectTo(ctx.paths);
-  hold.socket.write(line({ type: 'hold', session: 'S1' }));
-  await until(() => hold.lines.length === 1, 'hold');
-  // 上限（2 分）を過ぎて作業の記録が消え、止めるまでの時間（1 分）も過ぎるまで読み続ける
-  advance(t, 4 * MINUTE);
-  assert.equal((await statusOf(ctx)).working, 0);
-  hold.socket.destroy();
-  await untilAnswer(async () => (await statusOf(ctx)).holds === 0, 'hold が切れる');
-  advance(t, MINUTE - CHECK_MS);
-  assert.equal((await statusOf(ctx)).state, 'ready', '読み終わってから 1 分たつまでは止めない');
-  advance(t, CHECK_MS);
-  await ctx.running.promise;
-  assert.equal(ctx.record().endReason, '1 分のあいだ使われなかった');
-});
-
 test('どれか 1 つのタブが作業中なら数えず、使ったことのないセッションの end では数え直さない', async (t) => {
   const ctx = await setUp(t, { env: { VOICE_REPLY_ENGINE_IDLE_MINUTES: '1' } });
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });

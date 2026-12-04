@@ -515,8 +515,6 @@ class EngineKeeper {
     send(socket, { state: this.#state });
     socket.once('close', () => {
       this.#holds.delete(socket);
-      // 今まで読み上げに使っていたので、ここから時間を数える（読み上げが長く、作業の記録が上限を過ぎて消されていても）
-      this.#lastUse.set(session, Date.now());
       // 読み上げの途中に、同じセッションの次の作業（begin）が始まっていれば、その作業は終わらせない
       this.#endWork(session, (work) => work.id === id);
       this.#stopIfPending();
