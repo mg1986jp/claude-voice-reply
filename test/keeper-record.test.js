@@ -185,13 +185,17 @@ test('terminate() は SIGTERM を送り、終わるのを待つ。終わった�
   assert.deepEqual(signalled, [[ENGINE_PID, 'SIGTERM'], [ENGINE_PID, 0], [ENGINE_PID, 0], [ENGINE_PID, 0]]);
 });
 
-test('terminate() は、待つ上限までに終わらなければ false。シグナルを送れないとき（もういない）は true', async (t) => {
+test('terminate() は、待つ上限までに終わらなければ false。シグナルを送れないときは、もういないときだけ true（権限がないときは false）', async (t) => {
   const signalled = fakeProcesses(t, { [ENGINE_PID]: Infinity });
   assert.equal(await terminate(ENGINE_PID, 250), false, '終わらない');
   assert.deepEqual(signalled[0], [ENGINE_PID, 'SIGTERM']);
   assert.ok(signalled.length >= 3, '待つ間、終わったかを確かめ続ける');
   assert.equal(await terminate(ENGINE_PID, 0), false, '待たないときも、最後に確かめる');
   assert.equal(await terminate(5555, 5000), true, 'もういない');
+  t.mock.method(process, 'kill', () => {
+    throw h.fsError('EPERM');
+  });
+  assert.equal(await terminate(ENGINE_PID, 5000), false, '権限がない（動いている）');
 });
 
 test('terminate() は、待つ上限が来たときに終わっていれば true', async (t) => {

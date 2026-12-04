@@ -99,12 +99,15 @@ function isOrphanedEngine(record, paths, platform = process.platform) {
   return info.command === record.executable || info.command.startsWith(`${record.executable} `);
 }
 
-/** pid のプロセスに SIGTERM を送り、waitMs のうちに終わるのを待つ。終わったら true（送れなかったときは、もういないので true） */
+/**
+ * pid のプロセスに SIGTERM を送り、waitMs のうちに終わるのを待つ。終わったら true。
+ * 送れなかったときは、もういない（ESRCH）ときだけ true。権限がない（EPERM）ときは、動いているので false
+ */
 async function terminate(pid, waitMs) {
   try {
     process.kill(pid, 'SIGTERM');
-  } catch {
-    return true;
+  } catch (err) {
+    return err.code === 'ESRCH';
   }
   const deadline = Date.now() + waitMs;
   while (Date.now() < deadline) {
