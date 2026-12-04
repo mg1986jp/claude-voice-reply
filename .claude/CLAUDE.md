@@ -21,7 +21,7 @@
 | `scripts/lib/work-place.js`、`place-reading.js`、`touched-files.js` | 作業の場所を読む処理。`work-place.js` は触ったファイルから場所を決め、`place-reading.js` は場所を読む文字に直す（どちらも OS に依存せず、パスの扱いとファイルを調べる処理を引数で受け取るので、テストでは偽のパスで確かめる）。`touched-files.js` は書き留めの書き足しと取り出し、最後に分かった場所の保存をする |
 | `scripts/lib/terminal-copy-watcher.js` | 読み上げの間だけ、ターミナルでのコピーを見張る処理（Mac は `osascript`、Windows は Windows PowerShell の子プロセスで見張る）。ターミナルとして扱うアプリの一覧（`TERMINAL_APPS`）もここに置きます。アプリを足すときは、この一覧だけを直します |
 | `scripts/voices/` | 声ごとの読み上げ処理（OS の声は `mac-say.js`、`windows-sapi.js`、エンジンの声は `engine-voice.js`）と、倍率から OS の声の速さ（`say -r` の値、Rate）を引く表、速さの設定から1秒に読む文字数を見積もる処理。どの声で読むかは `index.js` で決めます。エンジンの声は、どのエンジンも `engine-voice.js` で読み、エンジンごとの違い（環境変数の名前、初期の声、速さの見積もり）は `scripts/engines/catalog.js` の `voice` から引きます（エンジンの名前で分ける書き方を入れない）。読み上げに使うスタイルの種類（`talk` と `streaming_talk`）は、どのエンジンも同じなので、表には持たず `engine-voice.js` の決まりにしています（根拠はコードの説明）。速さ（`VOICE_REPLY_ENGINE_SPEED`）と文と文の間（`VOICE_REPLY_PAUSE`）も、どのエンジンにも効く1つの設定です（エンジンごとの環境変数は、`VOICE_REPLY_（接頭辞）_URL` と `_STYLE` だけ）。OS の声を足すときは、ここにファイルを足して `index.js` で選べるようにします。1秒に読む文字数（`charsPerSecond()`）を持たない声では、時間の上限を設けません |
-| `scripts/engines/` | 読み上げエンジンを入れる処理（`/voice-reply:setup`）と、自動で起動して止める処理（見張り役。`keeper.js`、入り口は `scripts/engine-keeper.js`、呼ぶ側は `keeper-client.js`、取り残しの記録は `keeper-record.js`。起動したエンジンの扱いは、入れる処理と同じ `launched-engine.js`）。`catalog.js` はエンジンごとの違いの表（版、配布物と sha256、ポート、uuid、要るもの、外に送るもの、ライセンス、読み上げの違い（`voice`）など）、`platforms.js` は OS ごとの違い（tar、パスの長さの上限、手で起動するコマンドの形）。止めるまでの時間（`idleMinutes`）と起動を待つ上限（`startWaitSeconds`）も `catalog.js` に持つ。エンジンを足すときや版を上げるときは `catalog.js` だけを直し、共通の処理に、エンジンの名前で分ける書き方を入れない。文はすべて `setup-text.js` に置く |
+| `scripts/engines/` | 読み上げエンジンを入れる処理（`/voice-reply:setup`）と、プラグインの更新で表の版が上がったときの入れ替え（`replacer.js`）と、自動で起動して止める処理（見張り役。`keeper.js`、入り口は `scripts/engine-keeper.js`、呼ぶ側は `keeper-client.js`、取り残しの記録は `keeper-record.js`。起動したエンジンの扱いは、入れる処理と同じ `launched-engine.js`）。`catalog.js` はエンジンごとの違いの表（版、配布物と sha256、ポート、uuid、要るもの、外に送るもの、ライセンス、読み上げの違い（`voice`）など）、`platforms.js` は OS ごとの違い（tar、パスの長さの上限、手で起動するコマンドの形）。止めるまでの時間（`idleMinutes`）と起動を待つ上限（`startWaitSeconds`）も `catalog.js` に持つ。エンジンを足すときや版を上げるときは `catalog.js` だけを直し、共通の処理に、エンジンの名前で分ける書き方を入れない。文はすべて `setup-text.js` に置く |
 | `skills/toggle/`、`skills/setup/` | `/voice-reply:toggle` と `/voice-reply:setup` コマンド。どちらも、フックの結果を Claude がそのまま見せるだけで、Claude はシェルを使わない |
 
 ### 読み上げエンジンの入れ方（`/voice-reply:setup`）
@@ -44,6 +44,18 @@
 - **取り残しの片付け（Mac）**：見張り役が強制終了されたときのため、起動したエンジンの pid、起動時刻（`ps -o lstart=`）、実行ファイルのパスを `engines/（名前）/keeper.json` に書く。SessionStart、入力を送ったとき（UserPromptSubmit）、読み上げ、見張り役の起動の前に、見張り役につながらず、記録と `ps` が同じエンジンだけを止める。終わったのを確かめられたときだけ、記録を「止めた」に書き換える（確かめられなければ pid を残し、次の片付けで止め直す）。入力を送ったときは、止まるのを待ってから起動を頼む（取り残しがポートで応答している間は、利用者のエンジンと見分けられず、起動を頼めないため。ここで片付ければ、その返事の読み上げは、片付けと起動し直しを待たずに済む）。Windows は、見張り役が落ちるとエンジンも終わる（ジョブ）ので、片付けは要らない
 - **前もって読み込む**：起動し終えたら、使う声を `/initialize_speaker` で読み込む（どのエンジンも同じ処理。`engine-voice.js` の `preload()`）
 - **Windows の終わり方**：Windows では、`child.kill()` で止めても、終わりのシグナルは `SIGTERM` と出る。止めたのか、自分で終わったのかは、`launched-engine.js` の `stopRequested` で見分ける
+
+### エンジンの入れ替え（`engines/replacer.js`）
+
+- **気づくとき**：見張り役がエンジンを起動する前（`keeper-client.js` の `beginWork()` と `holdEngine()`）に、入っている版と表の版を比べる（`replaceNeeded()`）。SessionStart では比べず、起動しようとしないエンジン（使っていないエンジン）は入れ替えない。利用者のエンジンがポートで動いているときと、`VOICE_REPLY_（接頭辞）_URL` を変えているときは、起動しようとしないので比べない（2026-12-04 に持ち主と決めた）
+- **入れ替える処理**：入れ替えが要れば、`setup-worker.js （名前） replace` をフックから切り離して起動し（`keeper-client.js` の `startReplace()`）、見張り役はそのまま起動する。古い版が入っているときの `/voice-reply:setup （名前） install` も、同じ処理を起動する（失敗して間をあけている間でも始める）
+- **起動する版**：`engine-files.js` の `runnableEngine()` が決める。表の版が入っていればそれ、入っていなければ、`state.json` が確かめ終えたことを示す古い版。見張り役（`scripts/engine-keeper.js`）と、自動で起動できるか（`canAutoStart()`）は、これを使う。古い版も、表の今の実行ファイルの名前と引数で起動する（版が変わっても、実行ファイルの名前と引数は変わらない前提）
+- **状態**：入れ替えの進み具合と結果は `replace.json` に書く（形は `state.json` と同じで、`from`、`oldInstallDir`、`failures`、`voice`、`oldRemoveError` を書き足す）。`state.json` は、新しい版を確かめ終わるまで、古い版の記録のまま残す。入れ替えを2つの処理で同時に進めないよう、`replace.lock`（`acquireLockFile()`）を置く
+- **流れ**：前提を確かめる（`findProblems()`。足りなければ `blocked` と書いて始めない）→ `install()` で新しい版を入れる（`state` を `replace.json` にした置き場所を渡す）。展開と起動の間で、古い版の見張り役がいなくなり、ポートが空くのを待ってから `install.lock` を取る（`install()` の `beforeStart`。新しい版は古い版と同じポートで起動するため。待つ時間の上限はない）。起動の確かめでは、この実行で起動したものだけを使う（`mustLaunch`）→ 確かめたら、`state.json` を新しい版の記録にし、古い版のフォルダを消してから、`install.lock` を放す
+- **読み上げ**：落として展開している間と、古い版が止まるのを待っている間は、見張り役が古い版を起動して読む。新しい版を起動して確かめている間は、`install.lock` があるので自動では起動せず、OS の声で読む
+- **失敗とやり直し**：失敗したら（`install()` が新しい版のファイルを消す）、古い版を残し、続けて失敗した回数を `failures` に書く。1回目のあとは次の起動の前にすぐやり直し、2回目のあとは1時間、3回目のあとは6時間、4回目からは24時間あける（`RETRY_DELAYS_MS`）。前提が足りないとき（`blocked`）は、起動の前のたびに確かめ直す（落とさないので、間をあけない）。入れ替えの途中で処理が止まったとき（PC の再起動など）は、次の起動の前に、落とすところからやり直す
+- **選んだ声**：`current-voice.json` は書き換えない。新しい版にそのスタイルがなければ、読み上げが #39 の探し方（`engine-voice.js` の `styleChoices()`）で選び直すので、どの声で読むかを `replace.json` の `voice` に書き、一覧と status に出す（`engine-voice.js` の `resolveSavedStyle()`）
+- **消すもの**：消すのは、`engines/（名前）/` の直下の古い版のフォルダだけ（`oldInstallDir`）。エンジンが自分のデータの場所に置くもの（AivisSpeech の声のモデルなど）には触らない。消せなかったときは `oldRemoveError` に書き、次の起動の前に、古い版を見張り役が動かしていないことを確かめてから消し直す
 
 ### 選んだ声（`current-voice.json`）
 
