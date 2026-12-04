@@ -447,7 +447,7 @@ test('入れ始め、入っている、入れている途中、動いている�
       ['AivisSpeech Engine 1.3.0 は、もう入っている。何も落とさず、起動もしなかった。', autoStartNote(30), AIVIS_AFTER, ...macStartLines(installed)],
     ],
     ['入れている途中', text.alreadyInstallingText(AIVISSPEECH), ['AivisSpeech Engine は、いま入れている途中。', '  進み具合：/voice-reply:setup status']],
-    ['もう動いている', text.foundRunningText(AIVISSPEECH), ['AivisSpeech Engine は、もうポート 10101 で動いている。それを使うので、何も入れなかった。', AIVIS_AFTER]],
+    ['もう動いている', text.foundRunningText(viewOf(AIVISSPEECH, MAC)), ['AivisSpeech Engine は、もうポート 10101 で動いている。それを使うので、何も入れなかった。', AIVIS_AFTER]],
     [
       'ポートがふさがっている',
       text.portBusyText(VOICEVOX),
@@ -564,6 +564,15 @@ test('一覧は、入れ替えで新しい版を起動して確かめている�
     PROGRESS,
     AIVIS_DESCRIBE,
   ]);
+});
+
+test('install の「もう動いている」の文は、古い版が入っているときだけ、止めてからもう一度 install を打てば表の版に入れ替えることを出す', () => {
+  const head = 'AivisSpeech Engine は、もうポート 10101 で動いている。それを使うので、何も入れなかった。';
+  const stopThenReplace = '  止めてから、もう一度 install を打てば 1.3.0 に入れ替える';
+  assert.equal(text.foundRunningText(outdatedView({ port: PortState.RUNNING })), [head, stopThenReplace, AIVIS_AFTER].join('\n'), '古い版が入っている');
+  const notOutdated = text.foundRunningText(viewOf(AIVISSPEECH, MAC, { port: PortState.RUNNING })).split('\n');
+  assert.deepEqual(notOutdated, [head, AIVIS_AFTER], '何も入っていない');
+  assert.equal(notOutdated.some((line) => line.includes('止めてから')), false, '何も入っていないときは、入れ替えの行を出さない');
 });
 
 test('一覧は、古い版を見張り役が動かしているときは、読み上げで使うときに入れ替えることを出す', () => {

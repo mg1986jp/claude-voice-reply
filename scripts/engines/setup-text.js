@@ -511,10 +511,15 @@ function alreadyInstallingText(engine) {
   return [`${engine.displayName} は、いま入れている途中。`, ...commandLines([['進み具合', STATUS_COMMAND]])].join('\n');
 }
 
-/** エンジンがすでに動いていたときの文（何も入れない） */
-function foundRunningText(engine) {
+/** エンジンがすでに動いていたときの文（何も入れない。古い版が入っていれば、止めてから入れ直せば入れ替わることも出す） */
+function foundRunningText(view) {
+  const { engine } = view;
+  // 古い版が入っているときは、止めてから入れ直せば入れ替わることも伝える（一覧の「止めてから入れ替える」とそろえる）。
+  // install は、表の版が入っていれば先に「もう入っている」を返すので、ここで起動する版（current）があれば、それは古い版
+  const replace = view.current === null ? [] : [`  止めてから、もう一度 install を打てば ${engine.version} に入れ替える`];
   return [
     `${engine.displayName} は、もうポート ${engine.port} で動いている。それを使うので、何も入れなかった。`,
+    ...replace,
     ...engine.afterInstall.map((line) => `  ${line}`),
   ].join('\n');
 }

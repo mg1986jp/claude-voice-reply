@@ -32,6 +32,10 @@ const STDOUT_THROWS = path.join(__dirname, 'fixtures', 'stdout-throws.js');
 const KEEPER_READY = path.join(__dirname, 'fixtures', 'keeper-ready.js');
 
 const [AIVISSPEECH, VOICEVOX] = ENGINES;
+/** 利用者が起動した AivisSpeech Engine がポートで動いているときの install の文（古い版が入っているときだけ、止めてから入れ替える行を足す） */
+const FOUND_RUNNING = 'AivisSpeech Engine は、もうポート 10101 で動いている。それを使うので、何も入れなかった。';
+const STOP_THEN_REPLACE = `  止めてから、もう一度 install を打てば ${AIVISSPEECH.version} に入れ替える`;
+const AIVIS_AFTER = `  ${AIVISSPEECH.afterInstall[0]}`;
 const VOICEVOX_UUID = VOICEVOX.uuid;
 const MAC_TAR = 'bsdtar 3.5.3 - libarchive 3.7.4 zlib/1.2.12 liblzma/5.4.3 bz2lib/1.0.8\n';
 
@@ -237,7 +241,7 @@ test('install は、入れている途中、もう入っている、もう動い
       { routes: { 'http://127.0.0.1:10101': other.url } },
       (dataDir) => text.installedText(viewOf(AIVISSPEECH, dataDir, { installed: true, port: PortState.OTHER }), MACHINE),
     ],
-    ['もう動いている（アプリなど）', () => {}, { routes: { 'http://127.0.0.1:10101': running.url } }, () => text.foundRunningText(AIVISSPEECH)],
+    ['もう動いている（アプリなど。古い版は入っていないので、入れ替えの行は出さない）', () => {}, { routes: { 'http://127.0.0.1:10101': running.url } }, () => [FOUND_RUNNING, AIVIS_AFTER].join('\n')],
     ['ポートをほかのものが使っている', () => {}, { routes: { 'http://127.0.0.1:10101': other.url } }, () => text.portBusyText(AIVISSPEECH)],
   ];
   for (const [label, prepare, pc, expected] of cases) {
@@ -307,7 +311,7 @@ test('install は、古い版が入っていても、利用者が起動したエ
   const other = await startFakeEngine(t, { uuid: VOICEVOX_UUID });
   // [説明, ポートの行き先, 一緒に読み込む道具, 期待する文]
   const cases = [
-    ['利用者が起動したエンジン（見張り役がいない）', { 'http://127.0.0.1:10101': running.url }, [], text.foundRunningText(AIVISSPEECH)],
+    ['利用者が起動したエンジン（見張り役がいない）', { 'http://127.0.0.1:10101': running.url }, [], [FOUND_RUNNING, STOP_THEN_REPLACE, AIVIS_AFTER].join('\n')],
     ['ほかのものがポートを使っている', { 'http://127.0.0.1:10101': other.url }, [], text.portBusyText(AIVISSPEECH)],
     ['見張り役がいても、ほかのものがポートを使っている', { 'http://127.0.0.1:10101': other.url }, [KEEPER_READY], text.portBusyText(AIVISSPEECH)],
   ];

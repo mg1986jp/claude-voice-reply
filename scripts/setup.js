@@ -121,7 +121,7 @@ async function install(engine, dataDir, machine) {
   // ポートで動いていても入れ替えを始めるのは、古い版を見張り役が動かしているときだけ（入れ替えは、見張り役が止まるのを待ってから確かめる）。
   // 利用者が起動したエンジン（見張り役がいない）と、ほかのもの（OTHER）には触らない
   const managed = outdated && view.keeper !== null;
-  if (view.port === PortState.RUNNING && !managed) return text.foundRunningText(engine);
+  if (view.port === PortState.RUNNING && !managed) return text.foundRunningText(view);
   if (view.port === PortState.OTHER) return text.portBusyText(engine);
   const problems = findProblems(engine, view.paths, {
     platform: machine.platform,
