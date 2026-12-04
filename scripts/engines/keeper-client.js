@@ -2,7 +2,7 @@
  * 見張り役（engines/keeper.js）を呼ぶ部品。命令を送る、見張り役を起動する、取り残されたエンジンを片付ける
  *
  * 呼ぶところ:
- *   UserPromptSubmit フック（work-start.js）   beginWork()     作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する（待たない）
+ *   UserPromptSubmit フック（work-start.js）   beginWork()     作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する（起動し終わるのは待たない）
  *                                              releaseOthers() 使う声のエンジンでない見張り役に、このセッションはもう使わないと知らせる
  *                                              sweepOrphans()（取り残されたエンジンを片付ける。Mac。起動を頼む前に、止まるまで待つ）
  *   読み上げ（speak.js）                       holdEngine()    読み上げの間、使う声のエンジンの見張り役につながったままにする。
@@ -300,16 +300,21 @@ function allPaths(dataDir) {
 
 /**
  * 作業が始まったと、使う声のエンジンの見張り役に知らせる（UserPromptSubmit フック）。見張り役がいなければ、自動で起動できるときだけ、
- * 見張り役ごと裏で起動する（起動し終わるのは待たない。Claude が返事を書いている間に起動が進む）。
+ * 見張り役ごと裏で起動し、待ち受けを始めたら begin を送り直す（起動し終わるのは待たない。Claude が返事を書いている間に起動が進む）。
+ * 送り直すのは、ほかのタブも同時に起動を頼み、そちらの見張り役が待ち受けたとき（このタブの見張り役は抜ける）も、
+ * このタブを作業中として数えてもらうため。
  * at は入力を送った時刻（ミリ秒）。見張り役は、それより後に終わった返事の end でだけ、この作業を終わらせる。
- * 見張り役の状態（starting、ready）を返す。起動しなかったとき（利用者のエンジンが動いている、自動では起動できないなど）は null
+ * 見張り役の状態（starting、ready）を返す。起動しなかったとき（利用者のエンジンが動いている、自動では起動できないなど）と、
+ * 起動しても LISTEN_WAIT_MS のうちに待ち受けなかったときは null
  */
 async function beginWork(engine, dataDir, env, session, at) {
   const paths = enginePaths(dataDir, engine);
-  const answer = await request(paths, { type: 'begin', session, at });
+  const message = { type: 'begin', session, at };
+  const answer = await request(paths, message);
   if (answer !== null) return answer.state;
   if (!canAutoStart(engine, paths, env) || (await probeEngine(engine)) !== PortState.NONE) return null;
-  return (await startKeeper(engine, dataDir, env, session)) ? KeeperState.STARTING : null;
+  if (!(await startKeeper(engine, dataDir, env, session))) return null;
+  return (await requestWhenListening(paths, message, REQUEST_TIMEOUT_MS))?.state ?? null;
 }
 
 /**

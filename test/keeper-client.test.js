@@ -208,18 +208,20 @@ test('beginWork() は、見張り役がいれば begin を送り、見張り役�
   assert.deepEqual(fake.spawned, []);
 });
 
-test('beginWork() は、見張り役がいなければ、自動で起動できて、ポートが空いているときだけ、見張り役を切り離して起動し、starting を返す', async (t) => {
+test('beginWork() は、見張り役がいなければ、自動で起動できて、ポートが空いているときだけ、見張り役を切り離して起動し、待ち受けたら begin を送り直して、その状態を返す', async (t) => {
   const ctx = await setUp(t);
-  ctx.onSpawn(spawned);
+  ctx.onSpawn(spawned, { begin: ANSWER.reply('starting') });
   const env = { PATH: process.env.PATH };
-  assert.equal(await client.beginWork(VOICEVOX, ctx.dataDir, env, 'S1'), 'starting');
+  assert.equal(await client.beginWork(VOICEVOX, ctx.dataDir, env, 'S1', 1234), 'starting');
   const [child] = fake.spawned;
   assert.equal(child.command, process.execPath);
   assert.deepEqual(child.args, [KEEPER, 'voicevox', 'S1'], '起動を頼んだセッションを渡す');
   assert.deepEqual(child.options, { cwd: ctx.dataDir, detached: true, stdio: 'ignore', windowsHide: true, env });
+  // 同時にほかのタブも起動を頼み、そちらの見張り役が待ち受けていても、このタブを作業中として数えてもらう
+  assert.deepEqual(ctx.keepers.voicevox.messages, [{ type: 'begin', session: 'S1', at: 1234 }]);
 });
 
-test('beginWork() は、見張り役がいなくて、起動しないとき（自動では起動できない、ポートで動いている、起動できない）は null', async (t) => {
+test('beginWork() は、見張り役がいなくて、起動しないとき（自動では起動できない、ポートで動いている、起動できない）と、起動しても 5 秒のうちに待ち受けないときは null', async (t) => {
   // [説明, 用意（ctx を受け取る）, 見張り役の起動を試すか]
   const cases = [
     ['入っていない', (ctx) => fs.rmSync(ctx.paths(VOICEVOX).executable), 0],
@@ -234,6 +236,12 @@ test('beginWork() は、見張り役がいなくて、起動しないとき（�
     assert.equal(await client.beginWork(VOICEVOX, ctx.dataDir, {}, 'S1'), null, label);
     assert.equal(fake.spawned.length, spawns, label);
   }
+  const ctx = await setUp(t);
+  // 起動できたことにするが、待ち受けない
+  ctx.onSpawn((child) => spawned(child));
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  assert.equal(await drive(t, h.track(client.beginWork(VOICEVOX, ctx.dataDir, {}, 'S1')), 50), null, '待ち受けない');
+  assert.equal(fake.spawned.length, 1);
 });
 
 test('holdEngine() は、見張り役に hold を送ってつながったままにし、動いていればすぐ返す。close() で切る', async (t) => {
