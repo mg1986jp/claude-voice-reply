@@ -59,7 +59,11 @@ function writeRecord(paths, record) {
     fs.writeFileSync(temp, `${JSON.stringify(record, null, 2)}\n`);
     fs.renameSync(temp, paths.keeperRecord);
   } catch {
-    fs.rmSync(temp, { force: true });
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      // 書きかけのファイルを消せなくても、例外を投げない（次に書くときに上書きする）
+    }
   }
 }
 

@@ -100,6 +100,14 @@ test('writeRecord() は、別の名前で書いてから置き換える。書け
 
   // フォルダがないので、書けない
   writeRecord(enginePaths(path.join(h.makeWorkDir(t), 'none'), VOICEVOX, 'darwin'), { state: 'ready' });
+
+  // 置き換えられず、書きかけのファイルも消せない
+  t.mock.method(fs, 'rmSync', () => {
+    throw h.fsError('EACCES');
+  });
+  writeRecord(paths, { state: 'stopped' });
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readdirSync(paths.base).sort(), ['keeper.json', `keeper.json.${process.pid}.tmp`], '消せなかった書きかけのファイルは残る');
 });
 
 test('processInfo() は、Mac の ps で起動時刻（1 秒単位の文字）とコマンドを読む。Mac でないとき、読めないときは null', (t) => {
