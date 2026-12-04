@@ -1,5 +1,6 @@
 /**
- * エンジンを入れる処理（scripts/setup-worker.js）を実際に起動するテスト: 入れている途中の印、入れる処理の呼び出し、印を作れないとき
+ * エンジンを入れる処理（scripts/setup-worker.js）を実際に起動するテスト: 入れている途中の印、入れる処理の呼び出し、印を作れないとき、
+ * replace を付けたときの入れ替え（engines/replacer.js）の呼び出し
  *   node --test test/*.test.js
  *
  * 偽の PC（test/fixtures/fake-setup.js）の上で動かし、fetch の行き先の表は空にする（https://github.com への要求は、
@@ -38,11 +39,11 @@ const pcConfig = async (workDir) => ({
   spawnEvent: 'spawn',
 });
 
-/** 入れる処理を、偽の PC の上で起動して、終わるのを待つ */
-async function runWorker(t, dataDir, engineName = 'aivisspeech') {
+/** 入れる処理を、偽の PC の上で起動して、終わるのを待つ（args はエンジン名のあとに付ける引数、pc は偽の PC の値を変える） */
+async function runWorker(t, dataDir, engineName = 'aivisspeech', { args = [], pc = {} } = {}) {
   const workDir = h.makeWorkDir(t);
-  const result = spawnSync(process.execPath, ['--require', FAKE_SETUP, WORKER, engineName], {
-    env: { ...h.envWithoutVoiceReply(), CLAUDE_PLUGIN_DATA: dataDir, FAKE_SETUP: JSON.stringify(await pcConfig(workDir)) },
+  const result = spawnSync(process.execPath, ['--require', FAKE_SETUP, WORKER, engineName, ...args], {
+    env: { ...h.envWithoutVoiceReply(), CLAUDE_PLUGIN_DATA: dataDir, FAKE_SETUP: JSON.stringify({ ...(await pcConfig(workDir)), ...pc }) },
     encoding: 'utf8',
   });
   assert.equal(result.status, 0, result.stderr);
@@ -122,4 +123,19 @@ test('データフォルダが渡されないとき、表にないエンジン�
   fs.writeFileSync(pathsOf(dataDir).base, '');
   await runWorker(t, dataDir);
   assert.deepEqual(fs.readdirSync(path.join(dataDir, 'engines')), ['aivisspeech']);
+});
+
+test('replace を付けると、入れ替えを行う（入れ替えの結果は replace.json に書き、古い版はそのまま残して、印を消す）', async (t) => {
+  const dataDir = h.makeWorkDir(t);
+  const old = { ...AIVISSPEECH, version: '1.2.0' };
+  const oldPaths = enginePaths(dataDir, old, 'darwin');
+  fs.mkdirSync(oldPaths.install, { recursive: true });
+  fs.writeFileSync(oldPaths.executable, '');
+  const oldState = { status: 'done', version: '1.2.0', installDir: oldPaths.install };
+  fs.writeFileSync(oldPaths.state, JSON.stringify(oldState));
+  await runWorker(t, dataDir, 'aivisspeech', { args: ['replace'], pc: { tarVersion: 'bsdtar 3.5.3 - libarchive 3.7.4 liblzma/5.4.3' } });
+  const replaced = readState({ state: oldPaths.replaceState });
+  assert.deepEqual([replaced.status, replaced.step, replaced.version, replaced.from, replaced.failures], ['failed', 'download', '1.3.0', '1.2.0', 1], '偽の PC では、落とすところで失敗する');
+  assert.deepEqual(readState(oldPaths), oldState, 'state.json は古い版のまま');
+  assert.deepEqual(fs.readdirSync(oldPaths.base).sort(), ['1.2.0', 'replace.json', 'state.json'], '古い版を残し、印と途中のファイルは残さない');
 });
