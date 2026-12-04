@@ -205,8 +205,8 @@ class EngineKeeper {
   #lastWorkId = 0;
   /** このエンジンを使ったセッションと、最後に使った時刻（end を受けるか、release のときに、ほかのタブが使っているかを見る） */
   #lastUse = new Map();
-  /** 読み上げの間つながっている hold のつながりと、そのセッション */
-  #holds = new Map();
+  /** 読み上げの間つながっている hold のつながり */
+  #holds = new Set();
   /** 起動し終わるのを待っている wait のつながり */
   #waiters = new Set();
   /** 最後に使われた時刻（作業の始まりと終わり、作業中の知らせの上限が過ぎたとき） */
@@ -505,16 +505,18 @@ class EngineKeeper {
    */
   #hold(session, socket, at) {
     if (this.#state === KeeperState.STOPPING) {
-      this.#holds.set(socket, session);
+      this.#holds.add(socket);
       send(socket, { state: this.#state });
       return;
     }
     const current = this.#work.get(session);
     const id = current !== undefined && current.since > at ? null : this.#beginWork(session);
-    this.#holds.set(socket, session);
+    this.#holds.add(socket);
     send(socket, { state: this.#state });
     socket.once('close', () => {
       this.#holds.delete(socket);
+      // 今まで読み上げに使っていたので、ここから時間を数える（読み上げが長く、作業の記録が上限を過ぎて消されていても）
+      this.#lastUse.set(session, Date.now());
       // 読み上げの途中に、同じセッションの次の作業（begin）が始まっていれば、その作業は終わらせない
       this.#endWork(session, (work) => work.id === id);
       this.#stopIfPending();
@@ -587,11 +589,8 @@ class EngineKeeper {
       this.#work.delete(session);
       this.#lastActivity = now;
     }
-    // 読み上げの途中のセッションは、使っているので残す（読み上げが長く、作業の記録が上限を過ぎて消されていても、
-    // 読み終わったときに end と同じく、そこから時間を数えるため）
-    const reading = new Set(this.#holds.values());
     for (const [session, time] of this.#lastUse) {
-      if (!this.#work.has(session) && !reading.has(session) && now - time >= idleMs) this.#lastUse.delete(session);
+      if (!this.#work.has(session) && now - time >= idleMs) this.#lastUse.delete(session);
     }
     if (!isEnabled(this.#dataDir)) this.#requestStop('読み上げがオフになった');
     if (this.#state !== KeeperState.READY || this.#work.size > 0 || this.#holds.size > 0) return;
@@ -601,7 +600,7 @@ class EngineKeeper {
   /** 状態を変え、hold と wait のつながりに知らせる */
   #setState(state) {
     this.#state = state;
-    for (const socket of this.#holds.keys()) send(socket, { state });
+    for (const socket of this.#holds) send(socket, { state });
     for (const socket of this.#waiters) reply(socket, { state });
     this.#waiters.clear();
   }
@@ -636,7 +635,7 @@ class EngineKeeper {
       endReason,
     });
     this.#server.close();
-    for (const socket of this.#holds.keys()) socket.destroy();
+    for (const socket of this.#holds) socket.destroy();
     this.#onFinished();
   }
 }

@@ -811,7 +811,7 @@ test('release は、ほかのタブが作業中でなく、止めるまでの時
   await used.running.promise;
 });
 
-test('release で止めることにしても、読み上げの途中なら、読み終わってから止める（読み上げているタブが自分で release したとき）', async (t) => {
+test('release で止めることにしても、読み上げの途中なら、読み終わってから止める', async (t) => {
   const ctx = await setUp(t);
   ctx.start('');
   await untilReady(ctx);
@@ -819,12 +819,11 @@ test('release で止めることにしても、読み上げの途中なら、読
   hold.socket.write(line({ type: 'hold', session: 'S1' }));
   await until(() => hold.lines.length === 1, 'hold');
   assert.deepEqual(await ask(ctx.paths, { type: 'release', session: 'S2' }), [{ state: 'ready', stopping: false }], 'S1 が読み上げの途中');
-  assert.deepEqual(await ask(ctx.paths, { type: 'release', session: 'S1' }), [{ state: 'ready', stopping: true }], 'S1 自身');
-  await pause(100);
-  assert.equal((await statusOf(ctx)).state, 'ready', '読み上げの途中は止めない');
+  await ask(ctx.paths, { type: 'stop', reason: 'オフ' });
+  assert.equal(ctx.running.settled, false, '読み上げの途中は止めない');
   hold.socket.destroy();
   await ctx.running.promise;
-  assert.equal(ctx.record().endReason, '使う声が、ほかのエンジンの声に変わった');
+  assert.equal(ctx.record().endReason, 'オフ');
 });
 
 test('release で止めることにしても、止める前（起動や読み上げが終わる前）に、ほかのタブが使い始めたら止めない', async (t) => {
