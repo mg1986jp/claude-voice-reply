@@ -73,7 +73,7 @@ async function engineView(engine, dataDir, machine) {
     asset: assetFor(engine, machine.platform, machine.arch),
     installing: isInstalling(paths),
     installed: isInstalled(paths, engine),
-    current: runnableEngine(engine, paths, machine.platform),
+    current: runnableEngine(engine, paths),
     replacing: isReplacing(paths),
     replace,
     replaceRetryAt: retryAt(replace),

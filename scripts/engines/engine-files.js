@@ -48,14 +48,17 @@ function keeperSocket(dataDir, engine, base, platform) {
   return `\\\\.\\pipe\\voice-reply-${hash}-${engine.name}`;
 }
 
-/** エンジンのフォルダの下の、版ごとのファイルの置き場所（エンジンのフォルダ、展開の途中、落とす途中の配布物、実行ファイル） */
-function versionFiles(base, engine, platform) {
-  const install = path.join(base, engine.version);
+/**
+ * エンジンのフォルダの下の、版ごとのファイルの置き場所（エンジンのフォルダ、展開の途中、落とす途中の配布物、実行ファイル）。
+ * executable は、エンジンのフォルダの中の実行ファイルのパス
+ */
+function versionFiles(base, version, executable) {
+  const install = path.join(base, version);
   return {
     install,
     partial: `${install}.partial`,
     archive: `${install}.download`,
-    executable: path.join(install, engine.executable[platform]),
+    executable: path.join(install, executable),
   };
 }
 
@@ -64,7 +67,7 @@ function enginePaths(dataDir, engine, platform = process.platform) {
   const base = path.join(dataDir, 'engines', engine.name);
   return {
     base,
-    ...versionFiles(base, engine, platform),
+    ...versionFiles(base, engine.version, engine.executable[platform]),
     state: path.join(base, 'state.json'),
     lock: path.join(base, 'install.lock'),
     log: path.join(base, 'engine.log'),
@@ -76,9 +79,12 @@ function enginePaths(dataDir, engine, platform = process.platform) {
   };
 }
 
-/** paths の版ごとのファイルを、engine.version の版のものにした置き場所（ほかのファイルは同じ） */
-function pathsForVersion(paths, engine, platform = process.platform) {
-  return { ...paths, ...versionFiles(paths.base, engine, platform) };
+/**
+ * paths の版ごとのファイルを、engine.version の版のものにした置き場所（ほかのファイルは同じ）。
+ * 実行ファイルは、paths と同じ名前にする（paths を作った OS のもの。動いている OS では決めない）
+ */
+function pathsForVersion(paths, engine) {
+  return { ...paths, ...versionFiles(paths.base, engine.version, path.relative(paths.install, paths.executable)) };
 }
 
 /** 入れ替えの状態（replace.json）を読み書きするときの置き場所（state だけを replace.json にしたもの。installer.js の install() にも渡す） */
@@ -115,14 +121,14 @@ const VERSION_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]*$/;
  * 表の版が入っておらず、前に入れた古い版が入っていれば（state.json が、その版をその場所に入れて確かめ終えたことを示し、
  * 実行ファイルがある）、古い版（engine の version を古い版にしたものと、その置き場所）。どちらもなければ null。
  * プラグインを更新して表の版が上がったあと、新しい版に入れ替え終わるまで（engines/replacer.js）、見張り役は古い版を起動する。
- * 古い版も、表の今の版と同じ実行ファイルの名前と引数で起動する
+ * 古い版も、表の今の版と同じ実行ファイルの名前（paths のもの）と引数で起動する
  */
-function runnableEngine(engine, paths, platform = process.platform) {
+function runnableEngine(engine, paths) {
   if (isInstalled(paths, engine)) return { engine, paths };
   const state = readState(paths);
   if (state?.status !== 'done' || typeof state.version !== 'string' || !VERSION_NAME.test(state.version)) return null;
   const older = { ...engine, version: state.version };
-  const olderPaths = pathsForVersion(paths, older, platform);
+  const olderPaths = pathsForVersion(paths, older);
   return isInstalled(olderPaths, older) ? { engine: older, paths: olderPaths } : null;
 }
 

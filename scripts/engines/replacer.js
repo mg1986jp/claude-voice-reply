@@ -287,7 +287,7 @@ async function replace(engine, dataDir, machine) {
       await removeLeftover(paths);
       return;
     }
-    const current = runnableEngine(engine, paths, machine.platform);
+    const current = runnableEngine(engine, paths);
     if (current !== null) await replaceFrom(current, engine, dataDir, paths, machine);
   } finally {
     releaseLockFile(paths.replaceLock);

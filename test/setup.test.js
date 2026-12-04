@@ -105,7 +105,7 @@ const viewOf = (engine, dataDir, fields = {}) => {
     asset: assetFor(engine, 'darwin', 'x64'),
     installing: false,
     installed: false,
-    current: runnableEngine(engine, paths, 'darwin'),
+    current: runnableEngine(engine, paths),
     replacing: isReplacing(paths),
     replace,
     replaceRetryAt: retryAt(replace),

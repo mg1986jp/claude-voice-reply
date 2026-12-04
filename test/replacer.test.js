@@ -127,7 +127,7 @@ async function setUp(t, { base = AIVISSPEECH, old = '1.2.0', freeBytes = 500e9, 
   const paths = files.enginePaths(dataDir, engine, PLATFORM);
   const ctx = { engine, dataDir, paths, routes: {}, plan: {}, origin: `http://127.0.0.1:${engine.port}` };
   ctx.oldEngine = { ...engine, version: old };
-  ctx.oldPaths = files.pathsForVersion(paths, ctx.oldEngine, PLATFORM);
+  ctx.oldPaths = files.pathsForVersion(paths, ctx.oldEngine);
   fs.mkdirSync(ctx.oldPaths.install, { recursive: true });
   fs.writeFileSync(ctx.oldPaths.executable, 'old engine');
   ctx.oldState = { engine: engine.name, version: old, port: engine.port, status: 'done', installDir: ctx.oldPaths.install, voice: { result: 'already-chosen' } };
@@ -192,7 +192,7 @@ const viewFromFiles = (ctx) => {
     asset: assetFor(ctx.engine, PLATFORM, 'x64'),
     installing: files.isInstalling(ctx.paths),
     installed: files.isInstalled(ctx.paths, ctx.engine),
-    current: files.runnableEngine(ctx.engine, ctx.paths, PLATFORM),
+    current: files.runnableEngine(ctx.engine, ctx.paths),
     replacing: files.isReplacing(ctx.paths),
     replace,
     replaceRetryAt: replacer.retryAt(replace),
@@ -366,7 +366,7 @@ test('replace は、ディスクの空きが足りないなど前提が足りな
   assert.match(problems[0], /^ディスクの空きが足りない（今の空きは 1 GB、要るのは 3 GB 以上）。/);
   assert.deepEqual(ctx.github.requests, [], '落とさない');
   assert.deepEqual(files.readState(ctx.paths), ctx.oldState, 'state.json は古い版のまま');
-  assert.equal(files.runnableEngine(ctx.engine, ctx.paths, PLATFORM).paths.executable, ctx.oldPaths.executable, '古い版で起動する');
+  assert.equal(files.runnableEngine(ctx.engine, ctx.paths).paths.executable, ctx.oldPaths.executable, '古い版で起動する');
   assert.equal(replacer.replaceNeeded(ctx.engine, ctx.paths, Date.parse(finishedAt) + 10 * MINUTE - 1), false, '10 分は確かめ直さない');
   assert.equal(replacer.replaceNeeded(ctx.engine, ctx.paths, Date.parse(finishedAt) + 10 * MINUTE), true, '10 分たったら確かめ直す');
   const list = text.listText([viewFromFiles(ctx)], LIST_MACHINE).split('\n');
@@ -389,7 +389,7 @@ test('replace は、失敗したら古い版を残して古い版で起動でき
     assert.match(replaced.error, /^fake\.7z\.001 を落とせなかった（HTTP 503）。/);
     assert.deepEqual(files.readState(ctx.paths), ctx.oldState, `${failures} 回目: state.json は古い版のまま`);
     assert.deepEqual(fs.readdirSync(ctx.paths.base).sort(), ['1.2.0', 'replace.json', 'state.json'], `${failures} 回目: 新しい版のファイルと印は残さない`);
-    assert.deepEqual(files.runnableEngine(ctx.engine, ctx.paths, PLATFORM), { engine: ctx.oldEngine, paths: ctx.oldPaths }, `${failures} 回目: 古い版で起動する`);
+    assert.deepEqual(files.runnableEngine(ctx.engine, ctx.paths), { engine: ctx.oldEngine, paths: ctx.oldPaths }, `${failures} 回目: 古い版で起動する`);
     assert.equal(canAutoStart(ctx.engine, ctx.paths, {}), true, `${failures} 回目: 見張り役は古い版を自動で起動できる`);
     const finishedAt = Date.parse(replaced.finishedAt);
     assert.equal(replacer.replaceNeeded(ctx.engine, ctx.paths, finishedAt + wait - 1), false, `${failures} 回目: あける時間の前はやり直さない`);
@@ -514,7 +514,7 @@ test('replace は、新しい版を起動して確かめる前に、古い版の
   assert.deepEqual(ctx.github.requests, [releasePath(ctx.engine)], '2 つ目の入れ替えは何もしない');
   assert.deepEqual([files.isReplacing(ctx.paths), files.isInstalling(ctx.paths)], [true, false], '待っている間は install.lock を持たない');
   assert.equal(canAutoStart(ctx.engine, ctx.paths, {}), true, '見張り役は古い版を起動できる');
-  assert.equal(files.runnableEngine(ctx.engine, ctx.paths, PLATFORM).paths.executable, ctx.oldPaths.executable);
+  assert.equal(files.runnableEngine(ctx.engine, ctx.paths).paths.executable, ctx.oldPaths.executable);
 
   await tickUntil(t, () => keeper.connections() >= 2, '見張り役がいる間は、10 秒ごとに確かめ直す');
   await keeper.close();

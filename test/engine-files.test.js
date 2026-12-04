@@ -50,18 +50,18 @@ test('enginePaths は、データフォルダの engines/（名前）の下の�
   assert.deepEqual(files.enginePaths('/data', AIVISSPEECH), files.enginePaths('/data', AIVISSPEECH, process.platform));
 });
 
-test('pathsForVersion は、版ごとの置き場所（エンジンのフォルダ、途中のファイル、実行ファイル）だけを、渡したエンジンの版に変える', () => {
+test('pathsForVersion は、版ごとの置き場所（エンジンのフォルダ、途中のファイル、実行ファイル）だけを、渡したエンジンの版に変える。実行ファイルの名前は、渡した置き場所のもの', () => {
   const paths = files.enginePaths('/data', AIVISSPEECH, 'darwin');
   const old = path.join(paths.base, '1.2.0');
-  assert.deepEqual(files.pathsForVersion(paths, { ...AIVISSPEECH, version: '1.2.0' }, 'darwin'), {
+  assert.deepEqual(files.pathsForVersion(paths, { ...AIVISSPEECH, version: '1.2.0' }), {
     ...paths,
     install: old,
     partial: `${old}.partial`,
     archive: `${old}.download`,
     executable: path.join(old, 'run'),
   });
-  assert.equal(files.pathsForVersion(paths, { ...AIVISSPEECH, version: '1.2.0' }, 'win32').executable, path.join(old, 'run.exe'));
-  assert.deepEqual(files.pathsForVersion(paths, AIVISSPEECH), files.pathsForVersion(paths, AIVISSPEECH, process.platform));
+  const winPaths = files.enginePaths('/data', AIVISSPEECH, 'win32');
+  assert.equal(files.pathsForVersion(winPaths, { ...AIVISSPEECH, version: '1.2.0' }).executable, path.join(old, 'run.exe'), '動いている OS によらない');
 });
 
 test('replacePaths は、状態の書き先（state）だけを replace.json に変える（入れ替えで、install() に渡す置き場所）', () => {
@@ -72,13 +72,12 @@ test('replacePaths は、状態の書き先（state）だけを replace.json に
 test('runnableEngine は、表の版が入っていればそれを、入っていなければ、state.json が確かめ終えたことを示す古い版を返し、どちらもなければ null', (t) => {
   const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
   const old = { ...AIVISSPEECH, version: '1.2.0' };
-  const oldPaths = files.pathsForVersion(paths, old, 'darwin');
-  assert.equal(files.runnableEngine(AIVISSPEECH, paths, 'darwin'), null, '何も入っていない');
+  const oldPaths = files.pathsForVersion(paths, old);
+  assert.equal(files.runnableEngine(AIVISSPEECH, paths), null, '何も入っていない');
   fs.mkdirSync(oldPaths.install, { recursive: true });
   fs.writeFileSync(oldPaths.executable, '');
   files.writeState(paths, { status: 'done', version: '1.2.0', installDir: oldPaths.install });
-  assert.deepEqual(files.runnableEngine(AIVISSPEECH, paths, 'darwin'), { engine: old, paths: oldPaths }, '古い版');
-  assert.deepEqual(files.runnableEngine(AIVISSPEECH, paths), files.runnableEngine(AIVISSPEECH, paths, process.platform), 'OS を渡さなければ動いている OS');
+  assert.deepEqual(files.runnableEngine(AIVISSPEECH, paths), { engine: old, paths: oldPaths }, '古い版（Mac の置き場所なら、動いている OS によらず Mac の実行ファイル）');
   // [説明, state.json の中身]
   const cases = [
     ['確かめ終えていない', { status: 'installing', version: '1.2.0', installDir: oldPaths.install }],
@@ -89,14 +88,14 @@ test('runnableEngine は、表の版が入っていればそれを、入って�
   ];
   for (const [label, state] of cases) {
     files.writeState(paths, state);
-    assert.equal(files.runnableEngine(AIVISSPEECH, paths, 'darwin'), null, label);
+    assert.equal(files.runnableEngine(AIVISSPEECH, paths), null, label);
   }
   fs.rmSync(paths.state);
-  assert.equal(files.runnableEngine(AIVISSPEECH, paths, 'darwin'), null, 'state.json がない');
+  assert.equal(files.runnableEngine(AIVISSPEECH, paths), null, 'state.json がない');
   fs.mkdirSync(paths.install, { recursive: true });
   fs.writeFileSync(paths.executable, '');
   files.writeState(paths, { status: 'done', version: '1.3.0', installDir: paths.install });
-  assert.deepEqual(files.runnableEngine(AIVISSPEECH, paths, 'darwin'), { engine: AIVISSPEECH, paths }, '表の版');
+  assert.deepEqual(files.runnableEngine(AIVISSPEECH, paths), { engine: AIVISSPEECH, paths }, '表の版');
 });
 
 test('isReplacing は、入れ替えている途中の印（replace.lock）があり、その pid のプロセスが動いているときだけ true を返す', (t) => {
