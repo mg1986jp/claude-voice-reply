@@ -114,7 +114,7 @@ const STARTS = {
  * 見張り役を動かす用意をする
  * @param {object} options
  *   engine    表のエンジン
- *   platform  見張り役に渡す OS（初期値は、テストを流している OS）
+ *   platform  見張り役に渡す OS（初期値は、テストを流している OS）。null なら渡さない（見張り役は、動いている OS を使う）
  *   env       見張り役に渡す環境変数
  *   server    偽のエンジンの options（startFakeEngine）
  *   start     偽のエンジンの起動のしかた（STARTS の名前）
@@ -142,7 +142,7 @@ async function setUp(t, { engine = VOICEVOX, platform = PLATFORM, env = {}, serv
     extra(child);
     STARTS[start](ctx);
   };
-  ctx.keeper = new EngineKeeper(engine, paths, dataDir, env, platform);
+  ctx.keeper = new EngineKeeper(engine, paths, dataDir, env, ...h.lookup({ null: [] }, String(platform), [platform]));
   ctx.child = () => fake.spawned[0];
   ctx.record = () => readRecord(paths);
   /** 記録の state（記録がなければ null） */
@@ -330,7 +330,7 @@ test('動かせないとき（入っていない、入れている途中、読�
 
 test('ほかの見張り役が待ち受けていれば、何もせずに終わる（1 つのエンジンの見張り役は 1 つだけ）', async (t) => {
   // OS を渡さずに作った見張り役（動いている OS を使う）
-  const ctx = await setUp(t, { platform: undefined });
+  const ctx = await setUp(t, { platform: null });
   await startFakeKeeper(t, ctx.dataDir, VOICEVOX);
   await ctx.start('S1').promise;
   assert.deepEqual(fake.spawned, []);
