@@ -494,6 +494,11 @@ const REPLACE_NOW = '  今すぐ入れ替える：/voice-reply:setup aivisspeech
 const REPLACING_NOTE = '  入れ替えている間も、1.2.0 で読む（1.3.0 を起動して確かめる間（数十秒から数分）だけは、エンジンの声を使えず、OS の声で読む）';
 const PROGRESS = '  進み具合：/voice-reply:setup status';
 const WAITING_LABEL = '新しい版を落として展開した。古い版が止まるのを待っている（止まったら、起動して確かめる）';
+/** 手で起動した古い版が動いているときの、入れ替えの行（利用者が起動したエンジンには触らない） */
+const MANUAL_NO_REPLACE = [
+  '  手で起動したエンジンが動いている間は、自動では入れ替えない（このプラグインの版では 1.3.0 を使う）。止めてから、次のコマンドで入れ替えられる',
+  '  止めてから入れ替える：/voice-reply:setup aivisspeech install',
+];
 /** 一覧の、伝えること（表の afterInstall）と「詳しく見る」の間の行（声のことと、入れ替えのこと） */
 function notesOf(view) {
   const lines = listBlock(view);
@@ -561,10 +566,25 @@ test('一覧は、入れ替えで新しい版を起動して確かめている�
   ]);
 });
 
-test('一覧は、古い版を見張り役が動かしているときも、手で起動したものが動いているときも、入れ替えのことを出す', () => {
+test('一覧は、古い版を見張り役が動かしているときは、読み上げで使うときに入れ替えることを出す', () => {
   const keeper = { state: 'ready', working: 0, idleMinutes: 30 };
-  assert.deepEqual(notesOf(outdatedView({ port: PortState.RUNNING, keeper })), [REPLACE_LATER, REPLACE_NOW], '見張り役');
-  assert.deepEqual(notesOf(outdatedView({ port: PortState.RUNNING })), [REPLACE_LATER, REPLACE_NOW], '手で起動したもの');
+  assert.deepEqual(notesOf(outdatedView({ port: PortState.RUNNING, keeper })), [REPLACE_LATER, REPLACE_NOW]);
+});
+
+test('一覧は、手で起動した古い版が動いているときは、自動では入れ替えないことと、止めてから入れ替えるコマンドを出す（前提が足りない・失敗したの記録があっても、また確かめる・やり直すとは出さない）', () => {
+  const blocked = { version: '1.3.0', status: 'blocked', problems: ['ディスクの空きが足りない。'] };
+  const failed = { version: '1.3.0', status: 'failed', error: '落とせなかった。' };
+  // [説明, 様子に足すもの]
+  const cases = [
+    ['記録がない', {}],
+    ['前提が足りない', { replace: blocked }],
+    ['失敗した', { replace: failed }],
+  ];
+  for (const [label, fields] of cases) {
+    const view = outdatedView({ port: PortState.RUNNING, ...fields });
+    assert.deepEqual(notesOf(view), MANUAL_NO_REPLACE, label);
+    assert.equal(listBlock(view).some((line) => line.includes('自動で入れ替える')), false, `${label}: 自動で入れ替えるとは出さない`);
+  }
 });
 
 test('一覧は、入れ替えたあと、いつ、どの版から入れ替えたかと、選んだ声を選び直したときはその声、古い版のフォルダを消せなかったときはその理由を出す', () => {
