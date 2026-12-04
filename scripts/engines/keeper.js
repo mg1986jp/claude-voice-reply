@@ -208,7 +208,10 @@ class EngineKeeper {
   #waiters = new Set();
   /** 最後に使われた時刻（作業の始まりと終わり、作業中の知らせの上限が過ぎたとき） */
   #lastActivity = Date.now();
-  /** 止めることが決まった理由（読み上げや起動が終わるのを待っている間）。決まっていなければ null */
+  /**
+   * 止めることが決まった理由（reason）と、release で決まったか（byRelease）。読み上げや起動が終わるのを待っている間だけ持つ。
+   * 決まっていなければ null
+   */
   #pendingStop = null;
   #timer = null;
   #record = null;
@@ -526,24 +529,41 @@ class EngineKeeper {
     if (this.#state === KeeperState.STOPPING) return false;
     this.#work.delete(session);
     this.#lastUse.delete(session);
-    const now = Date.now();
-    const idleMs = this.#minutes.idle * 60 * 1000;
-    const othersUse = this.#work.size > 0 || [...this.#lastUse.values()].some((time) => now - time < idleMs);
-    if (othersUse) return false;
-    this.#requestStop('使う声が、ほかのエンジンの声に変わった');
+    if (this.#othersUse()) return false;
+    this.#requestStop('使う声が、ほかのエンジンの声に変わった', true);
     return true;
   }
 
-  /** 止めることを決める。読み上げの途中、起動している途中なら、終わってから止める */
-  #requestStop(reason) {
+  /** ほかのタブが、作業中か、止めるまでの時間のうちにこのエンジンを使ったか（release を受けたセッションは、もう数えていない） */
+  #othersUse() {
+    const now = Date.now();
+    const idleMs = this.#minutes.idle * 60 * 1000;
+    return this.#work.size > 0 || [...this.#lastUse.values()].some((time) => now - time < idleMs);
+  }
+
+  /**
+   * 止めることを決める。読み上げの途中、起動している途中なら、終わってから止める。byRelease は、release で決めたか。
+   * もう決まっていれば、最初の理由のまま。ただし、release で決まっていたときは、release でない理由（stop、オフ）で置き換える
+   * （release で決めた止め方は、止める前にほかのタブが使い始めたら取りやめるが、stop とオフは、ほかのタブが使っていても止めるため）
+   */
+  #requestStop(reason, byRelease = false) {
     if (this.#state === KeeperState.STOPPING) return;
-    this.#pendingStop ??= reason;
+    if (this.#pendingStop === null || (this.#pendingStop.byRelease && !byRelease)) this.#pendingStop = { reason, byRelease };
     this.#stopIfPending();
   }
 
-  /** 止めることが決まっていて、動いていて（起動し終えていて）、読み上げの途中でなければ止める */
+  /**
+   * 止めることが決まっていて、動いていて（起動し終えていて）、読み上げの途中でなければ止める。
+   * release で決まったときは、止める前に、ほかのタブが使い始めていないかを確かめ直し、使い始めていれば取りやめる
+   * （起動や読み上げが終わるのを待っている間に、ほかのタブが begin や hold を送ったとき）
+   */
   #stopIfPending() {
-    if (this.#pendingStop !== null && this.#state === KeeperState.READY && this.#holds.size === 0) this.#stop(this.#pendingStop);
+    if (this.#pendingStop === null || this.#state !== KeeperState.READY || this.#holds.size > 0) return;
+    if (this.#pendingStop.byRelease && this.#othersUse()) {
+      this.#pendingStop = null;
+      return;
+    }
+    this.#stop(this.#pendingStop.reason);
   }
 
   /** 時間を確かめる（CHECK_INTERVAL_MS ごと） */
