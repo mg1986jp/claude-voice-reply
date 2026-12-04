@@ -169,12 +169,12 @@ function stateLabel(view, platformName, arch) {
   return '入っていない';
 }
 
-/** setup で入れたエンジンを、手で起動するコマンドの行（コマンドは、写しやすいように 1 行に分けて出す） */
+/** setup で入れたエンジンを、手で起動するコマンドの行（コマンドは、写しやすいように 1 行に分けて出す。起動する版（view.current）のもの） */
 function startCommandLines(view, machine) {
   const platform = platformOf(machine.platform);
   return [
     `  手で起動する（${platform.startWhere}。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：`,
-    `    ${platform.startCommand((view.current ?? view).paths.executable, view.engine.args)}`,
+    `    ${platform.startCommand(view.current.paths.executable, view.engine.args)}`,
   ];
 }
 
