@@ -207,11 +207,11 @@ function voiceNoteLines(view) {
   return note(view.engine, voice);
 }
 
-/** 入れ替えに失敗したあと、いつやり直すかの文 */
-function retryText(view) {
+/** 入れ替えに失敗したあとか、前提が足りなかったあとに、いつやり直すかの文（verb は「やり直す」か「また確かめる」） */
+function retryText(view, verb) {
   const at = view.replaceRetryAt;
-  if (at === null || at <= Date.now()) return '次に読み上げで使うときに、やり直す';
-  return `${formatTime(at)} より後に読み上げで使うときに、やり直す`;
+  if (at === null || at <= Date.now()) return `次に読み上げで使うときに、${verb}`;
+  return `${formatTime(at)} より後に読み上げで使うときに、${verb}`;
 }
 
 /** 入れ替え終えたことの行（いつ、どの版から入れ替えたか、選んだ声をどう読むか、古い版のフォルダを消せたか） */
@@ -239,14 +239,14 @@ function replaceLines(view) {
   const replace = view.replace?.version === engine.version ? view.replace : null;
   if (replace?.status === 'blocked') {
     return [
-      `  このプラグインの版では ${engine.version} を使うが、入れ替えられない。${old} で読み続け、次に読み上げで使うときに、また確かめる`,
+      `  このプラグインの版では ${engine.version} を使うが、入れ替えられない。${old} で読み続け、${retryText(view, 'また確かめる')}`,
       ...bullets(Array.isArray(replace.problems) ? replace.problems : []),
     ];
   }
   const now = [['今すぐ入れ替える', installCommand(engine)]];
   if (replace?.status === 'failed') {
     return [
-      `  ${engine.version} に入れ替えられなかった。${old} で読み続け、${retryText(view)}`,
+      `  ${engine.version} に入れ替えられなかった。${old} で読み続け、${retryText(view, 'やり直す')}`,
       `    理由：${replace.error}`,
       ...commandLines(now),
     ];

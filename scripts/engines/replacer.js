@@ -2,12 +2,15 @@
  * 入れ替え（プラグインを更新して、表（engines/catalog.js）のエンジンの版が、入っている版と変わったときに、新しい版を入れる。issue #44）
  *
  * いつ気づくか（2026-12-04 に持ち主と決めた）:
- *   見張り役がエンジンを起動する前（engines/keeper-client.js の beginWork() と holdEngine()。入力を送ったときと、読み上げのとき）に、
- *   入っている版と表の版を比べる（replaceNeeded()）。表の版が入っておらず、古い版が入っていれば、入れ替えの処理（setup-worker.js の replace）を
- *   フックから切り離して起動する（keeper-client.js の startReplace()）。見張り役は、そのまま古い版を起動し、読み上げは古い版の声で続く。
- *   SessionStart では比べない。起動しようとしないエンジン（使っていないエンジン）は入れ替えない。
+ *   入力を送ったときと、読み上げのとき（engines/keeper-client.js の beginWork() と holdEngine()）に、入っている版と表の版を比べる。
+ *     見張り役がいないとき   見張り役がエンジンを起動する前に比べる（replaceNeeded()）
+ *     見張り役がもう動いているとき  入力と読み上げを遅くしないよう、state.json の版と表の版だけを比べる（replaceNeededWhileRunning()）
+ *   表の版が入っておらず、古い版が入っていれば、入れ替えの処理（setup-worker.js の replace）をフックから切り離して起動する
+ *   （keeper-client.js の startReplace()）。見張り役は、そのまま古い版を起動（または動かし続け）、読み上げは古い版の声で続く。
+ *   入れ替えの処理がもう動いているとき（replace.lock）と、やり直せる時刻（retryAt()）の前は、何もしない。
+ *   SessionStart では比べない。使う声のエンジンでないエンジン（使っていないエンジン）は入れ替えない。
  *   対象は setup で入れたエンジンだけ。自分で起動したエンジン（アプリ、手で起動するコマンド）がポートで動いているときと、
- *   VOICE_REPLY_（接頭辞）_URL を変えているときは、見張り役が起動しようとしないので、比べもしない（#42 と同じ）
+ *   VOICE_REPLY_（接頭辞）_URL を変えているときは、比べない（#42 と同じ）
  *
  * 流れ（replace()。setup-worker.js が、フックから切り離したプロセスで動かす）:
  *   1. 入れ替えている途中の印（replace.lock）を取る。取れなければ、ほかの入れ替えが動いているので、何もせずに終わる。
@@ -24,7 +27,8 @@
  *      選んだ声（current-voice.json）は書き換えない。新しい版にそのスタイルがなければ、読み上げが #39 の探し方で選び直すので、
  *      どの声で読むことになるかを replace.json の voice に書く（setup の一覧と status に出す）。
  *   5. 失敗したら（落とせない、sha256 が合わない、起動しないなど）、install() が新しい版のファイルを消す。古い版はそのまま残し、古い版で読み続ける。
- *      続けて失敗した回数を replace.json の failures に書き、次に起動しようとしたときにやり直す。2 回目からは、間をあける（RETRY_DELAYS_MS）。
+ *      続けて失敗した回数を replace.json の failures に書き、次に入力を送ったときか読み上げのときにやり直す。2 回目からは、間をあける
+ *      （RETRY_DELAYS_MS）。前提が足りなかったときは、BLOCKED_RECHECK_MS たってから確かめ直す。
  *
  * replace.json（形は state.json と同じ。install() が書くものに、次を書き足す）:
  *   status         installing（入れている途中。step が download、extract、waiting（古い版が止まるのを待っている）、start）、
@@ -71,6 +75,12 @@ const HOUR = 60 * MINUTE;
  */
 const RETRY_DELAYS_MS = [0, HOUR, 6 * HOUR, 24 * HOUR];
 
+/**
+ * 前提が足りずに入れ替えを始めなかったあと（blocked）、確かめ直すまであける時間。見張り役が動いている間は、入力と読み上げのたびに比べるので、
+ * そのたびに入れ替えの処理を起動しないため（落とさないので、失敗のときほどはあけない。すぐ始めたいときは /voice-reply:setup （名前） install）
+ */
+const BLOCKED_RECHECK_MS = 10 * MINUTE;
+
 /** 古い版の見張り役がいなくなるのを確かめ直す間隔 */
 const WAIT_POLL_MS = 10 * 1000;
 
@@ -90,31 +100,50 @@ function mergeReplaceState(paths, fields) {
 }
 
 /**
- * 入れ替えに失敗したあと、次にやり直せる時刻（ミリ秒）。失敗していないとき（入れ替えの状態がない、ほかの状態）は null（いつでもやり直せる）
+ * 入れ替えに失敗したあと（failed）か、前提が足りずに始めなかったあと（blocked）に、次にやり直せる時刻（ミリ秒）。
+ * ほかの状態のとき（入れ替えの状態がない、入れ替えた、入れている途中）と、終わった時刻が読めないときは null（いつでもやり直せる）
  * @param {object|null} replaceState  入れ替えの状態（replace.json）
  */
 function retryAt(replaceState) {
-  if (replaceState?.status !== 'failed') return null;
-  const failures = Math.max(1, Number(replaceState.failures) || 1);
-  const finishedAt = Date.parse(replaceState.finishedAt);
+  const finishedAt = Date.parse(replaceState?.finishedAt);
   if (Number.isNaN(finishedAt)) return null;
+  if (replaceState.status === 'blocked') return finishedAt + BLOCKED_RECHECK_MS;
+  if (replaceState.status !== 'failed') return null;
+  const failures = Math.max(1, Number(replaceState.failures) || 1);
   return finishedAt + RETRY_DELAYS_MS[Math.min(failures, RETRY_DELAYS_MS.length) - 1];
+}
+
+/** 表の版への入れ替えを、今始めてよいか（入れ替えている途中でなく、やり直せる時刻（retryAt()）を過ぎている） */
+function replaceDue(engine, paths, now) {
+  if (isReplacing(paths)) return false;
+  const replaceState = readReplaceState(paths);
+  const at = replaceState?.version === engine.version ? retryAt(replaceState) : null;
+  return at === null || now >= at;
 }
 
 /**
  * 入れ替えの処理を起動するか（見張り役がエンジンを起動する前に、keeper-client.js が呼ぶ）。
  *   - 入れ替えている途中なら、起動しない
  *   - 表の版が入っていれば、前の入れ替えで古い版のフォルダを消せなかったときだけ起動する（消し直す）
- *   - 古い版が入っていれば起動する。ただし、表の版への入れ替えに失敗したあとで、やり直せる時刻（retryAt()）の前なら起動しない
+ *   - 古い版が入っていれば起動する。ただし、やり直せる時刻（retryAt()）の前なら起動しない
  *   - 何も入っていなければ、起動しない（入れるのは /voice-reply:setup の install）
  */
 function replaceNeeded(engine, paths, now = Date.now()) {
-  if (isReplacing(paths)) return false;
-  const replaceState = readReplaceState(paths);
-  if (isInstalled(paths, engine)) return replaceState?.status === 'done' && typeof replaceState.oldRemoveError === 'string';
-  if (runnableEngine(engine, paths) === null) return false;
-  const at = replaceState?.version === engine.version ? retryAt(replaceState) : null;
-  return at === null || now >= at;
+  if (isInstalled(paths, engine)) {
+    const replaceState = readReplaceState(paths);
+    return !isReplacing(paths) && replaceState?.status === 'done' && typeof replaceState.oldRemoveError === 'string';
+  }
+  return runnableEngine(engine, paths) !== null && replaceDue(engine, paths, now);
+}
+
+/**
+ * 見張り役がもう動いているときに、入れ替えの処理を起動するか（keeper-client.js の beginWork() と holdEngine()）。
+ * 入力と読み上げを遅くしないよう、まず state.json の版と表の版だけを比べ、違うときだけ replaceDue() を確かめる。
+ * 古い版のフォルダの消し直しは、ここではしない（次に見張り役を起動するとき。replaceNeeded()）
+ */
+function replaceNeededWhileRunning(engine, paths, now = Date.now()) {
+  const state = readState(paths);
+  return state?.status === 'done' && state.version !== engine.version && replaceDue(engine, paths, now);
 }
 
 /** 古い版の見張り役がいなくなり、ポートで何も動いていないか */
@@ -265,4 +294,4 @@ async function replace(engine, dataDir, machine) {
   }
 }
 
-module.exports = { RETRY_DELAYS_MS, readReplaceState, retryAt, replaceNeeded, replace };
+module.exports = { RETRY_DELAYS_MS, BLOCKED_RECHECK_MS, readReplaceState, retryAt, replaceNeeded, replaceNeededWhileRunning, replace };

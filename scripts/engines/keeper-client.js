@@ -18,9 +18,10 @@
  *                                                              エンジンごとに、起動し終わるのを待てる
  *                                              keepOnly()      指定したエンジンを残し、ほかの見張り役に止めるように頼む（ほかのタブが使っていても止める）
  *
- * 見張り役を起動する前（beginWork() と holdEngine()）に、入っている版と表の版を比べ、プラグインの更新で表の版が上がっていれば、
- * 入れ替えの処理（setup-worker.js の replace。engines/replacer.js）を裏で起動する（startReplaceIfNeeded()）。見張り役は、
- * 入れ替え終わるまで、入っている古い版を起動する（engine-files.js の runnableEngine()）。
+ * beginWork() と holdEngine() は、入っている版と表の版を比べ、プラグインの更新で表の版が上がっていれば、入れ替えの処理
+ * （setup-worker.js の replace。engines/replacer.js）を裏で起動する。見張り役を起動する前は startReplaceIfNeeded()、見張り役がもう
+ * 動いているときは startReplaceIfOutdated()（state.json の版と表の版だけを比べる）。見張り役は、入れ替え終わるまで、入っている古い版を
+ * 起動する（engine-files.js の runnableEngine()）。
  * 自動で起動するのは、setup で入れたエンジン（データフォルダの engines/ の中）だけ（canAutoStart()）。
  * ポートでエンジンが応答するのに見張り役につながらなければ、利用者が起動したエンジン（アプリ、手で起動するコマンド）か、
  * ほかのデータフォルダ（--plugin-dir とインストールしたプラグイン）の見張り役のエンジンなので、起動も停止もしない。
@@ -37,7 +38,7 @@ const { PortState, probeEngine } = require('./probe');
 const { enginePaths, keeperSocketUsable, runnableEngine, isInstalling, isAlive } = require('./engine-files');
 const { readRecord, writeRecord, isOrphanedEngine, terminate } = require('./keeper-record');
 const { KeeperState } = require('./keeper');
-const { replaceNeeded } = require('./replacer');
+const { replaceNeeded, replaceNeededWhileRunning } = require('./replacer');
 const engineVoice = require('../voices/engine-voice');
 
 const KEEPER = path.join(__dirname, '..', 'engine-keeper.js');
@@ -297,6 +298,16 @@ async function startReplaceIfNeeded(engine, dataDir, env) {
   return startReplace(engine, dataDir, env);
 }
 
+/**
+ * 見張り役がもう動いているときに、入っている版と表の版を比べ、入れ替えが要れば、入れ替えの処理を起動する
+ * （replacer.js の replaceNeededWhileRunning()。入力と読み上げを遅くしないよう、state.json の版と表の版だけを比べる）。
+ * エンジンの URL を環境変数で変えているときは比べない。入れ替えの処理を起動したら true
+ */
+async function startReplaceIfOutdated(engine, dataDir, env) {
+  if (engineVoice.usesCustomUrl(engine, env) || !replaceNeededWhileRunning(engine, enginePaths(dataDir, engine))) return false;
+  return startReplace(engine, dataDir, env);
+}
+
 /** 起動した見張り役が待ち受けを始めるのを待って、hold を送る。LISTEN_WAIT_MS のうちにつながらなければ null */
 async function openHoldWhenListening(paths, session, at) {
   const deadline = Date.now() + LISTEN_WAIT_MS;
@@ -338,7 +349,10 @@ async function beginWork(engine, dataDir, env, session, at) {
   const paths = enginePaths(dataDir, engine);
   const message = { type: 'begin', session, at };
   const answer = await request(paths, message);
-  if (answer !== null) return answer.state;
+  if (answer !== null) {
+    await startReplaceIfOutdated(engine, dataDir, env);
+    return answer.state;
+  }
   if (!canAutoStart(engine, paths, env) || (await probeEngine(engine)) !== PortState.NONE) return null;
   await startReplaceIfNeeded(engine, dataDir, env);
   if (!(await startKeeper(engine, dataDir, env, session))) return null;
@@ -371,6 +385,8 @@ async function holdEngine(engine, dataDir, env, session, at) {
     if (!(await startKeeper(engine, dataDir, env, ''))) return null;
     hold = await openHoldWhenListening(paths, session, at);
     if (hold === null) return null;
+  } else {
+    await startReplaceIfOutdated(engine, dataDir, env);
   }
   await hold.waitReady(deadline - Date.now());
   return hold;
