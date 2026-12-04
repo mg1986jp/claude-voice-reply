@@ -235,6 +235,16 @@ function defaultVoice(engine, speakers) {
   };
 }
 
+/**
+ * 選んだ声（current-voice.json の中身）を、声の一覧（/speakers の中身）から引き直す。保存したスタイルがなければ、読み上げと同じ順
+ * （styleChoices()。同じ話者で同じ名前のスタイル、同じ話者の最初のスタイル、エンジンの初期の声、読み上げ用の最初のスタイル）に探す。
+ * エンジンを新しい版に入れ替えたときに、読み上げがどの声で読むかを知らせるために使う（engines/replacer.js。current-voice.json は書き換えない）。
+ * 環境変数のスタイルは見ない。読み上げに使えるスタイルが 1 つもなければ null
+ */
+function resolveSavedStyle(engine, saved, speakers) {
+  return findStyle(styleChoices(engine.voice, null, saved), speechStyles(speakers)) ?? null;
+}
+
 /** ファイルを消す。既に無い場合などは無視する */
 function removeFile(file) {
   if (file === undefined) return;
@@ -453,4 +463,4 @@ function create(engine, env, saved = null) {
   });
 }
 
-module.exports = { create, defaultVoice, usesCustomUrl, SpeakOutcome };
+module.exports = { create, defaultVoice, resolveSavedStyle, usesCustomUrl, SpeakOutcome };

@@ -6,7 +6,8 @@
  *   （版）.partial/    展開の途中
  *   （版）.download    落とす途中の配布物（分かれているときは、つないだもの）。展開が終わったら消す
  *   state.json         setup の状態（進み具合と結果）。書くのは、入れる処理（setup-worker.js）だけ
- *   install.lock       入れている途中の印。入れる処理のプロセスの番号（pid）が入っている。同じエンジンを 2 つの処理で同時に入れないため
+ *   install.lock       入れている途中の印。入れる処理のプロセスの番号（pid）が入っている。同じエンジンを 2 つの処理で同時に入れないため。
+ *                      入れ替え（engines/replacer.js）も、新しい版を起動して確かめる間だけ持つ（その間は、見張り役が古い版を起動しない）
  *   install.lock.（pid）.stale  残った印を回収している途中のもの（acquireLockFile()）。回収の途中で処理が止まると残るが、次の install の邪魔はしない。
  *                      印を取れたプロセスが、pid のプロセスが動いていないものを片付ける
  *   engine.log         エンジンの標準エラー出力。起動のたびに作り直す（標準出力は捨てる。アクセスログに、読んだ文章が入るため）
@@ -15,6 +16,10 @@
  *                      同時に片付けて、両方が待ち受けてしまわないため（acquireLockFile()）
  *   keeper.sock        見張り役が待ち受ける Unix ドメインソケット（Mac）。Windows は名前付きパイプなので、ファイルは作らない
  *                      （keeperSocket の説明を参照）
+ *   replace.json       入れ替え（表の版が、入っている版と変わったときに、新しい版を入れる。engines/replacer.js）の進み具合と結果。
+ *                      形は state.json と同じで、入れ替えのことを書き足す。書くのは、入れ替えの処理（setup-worker.js の replace）だけ。
+ *                      state.json は、新しい版を確かめ終わるまで、入っている古い版の記録のまま残す（見張り役が、古い版を起動できるように）
+ *   replace.lock       入れ替えている途中の印（中身は pid）。入れ替えを 2 つの処理で同時に進めないため（acquireLockFile()）
  *
  * データフォルダは、プラグインを更新しても残り、アンインストールで消える（lib/paths.js）。
  */
@@ -43,23 +48,48 @@ function keeperSocket(dataDir, engine, base, platform) {
   return `\\\\.\\pipe\\voice-reply-${hash}-${engine.name}`;
 }
 
-/** そのエンジンのファイルの置き場所 */
-function enginePaths(dataDir, engine, platform = process.platform) {
-  const base = path.join(dataDir, 'engines', engine.name);
-  const install = path.join(base, engine.version);
+/**
+ * エンジンのフォルダの下の、版ごとのファイルの置き場所（エンジンのフォルダ、展開の途中、落とす途中の配布物、実行ファイル）。
+ * executable は、エンジンのフォルダの中の実行ファイルのパス
+ */
+function versionFiles(base, version, executable) {
+  const install = path.join(base, version);
   return {
-    base,
     install,
     partial: `${install}.partial`,
     archive: `${install}.download`,
-    executable: path.join(install, engine.executable[platform]),
+    executable: path.join(install, executable),
+  };
+}
+
+/** そのエンジンのファイルの置き場所（版ごとのファイルは、表の版のもの） */
+function enginePaths(dataDir, engine, platform = process.platform) {
+  const base = path.join(dataDir, 'engines', engine.name);
+  return {
+    base,
+    ...versionFiles(base, engine.version, engine.executable[platform]),
     state: path.join(base, 'state.json'),
     lock: path.join(base, 'install.lock'),
     log: path.join(base, 'engine.log'),
     keeperRecord: path.join(base, 'keeper.json'),
     keeperLock: path.join(base, 'keeper.lock'),
     keeperSocket: keeperSocket(dataDir, engine, base, platform),
+    replaceState: path.join(base, 'replace.json'),
+    replaceLock: path.join(base, 'replace.lock'),
   };
+}
+
+/**
+ * paths の版ごとのファイルを、engine.version の版のものにした置き場所（ほかのファイルは同じ）。
+ * 実行ファイルは、paths と同じ名前にする（paths を作った OS のもの。動いている OS では決めない）
+ */
+function pathsForVersion(paths, engine) {
+  return { ...paths, ...versionFiles(paths.base, engine.version, path.relative(paths.install, paths.executable)) };
+}
+
+/** 入れ替えの状態（replace.json）を読み書きするときの置き場所（state だけを replace.json にしたもの。installer.js の install() にも渡す） */
+function replacePaths(paths) {
+  return { ...paths, state: paths.replaceState };
 }
 
 /** 見張り役の待ち受ける場所を使えるか（Mac で、ソケットのパスが長すぎないか。Windows のパイプの名前は短いので、いつも使える） */
@@ -81,6 +111,25 @@ function isInstalled(paths, engine) {
     state.installDir === paths.install &&
     fs.existsSync(paths.executable)
   );
+}
+
+/** 版として使える名前（数字か英字で始まり、数字、英字、「.」「_」「-」だけ）。フォルダの名前にするので、「..」や区切りの文字を通さない */
+const VERSION_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]*$/;
+
+/**
+ * 起動するエンジンの版と置き場所。表の版が入っていれば、それ（{ engine, paths } をそのまま返す）。
+ * 表の版が入っておらず、前に入れた古い版が入っていれば（state.json が、その版をその場所に入れて確かめ終えたことを示し、
+ * 実行ファイルがある）、古い版（engine の version を古い版にしたものと、その置き場所）。どちらもなければ null。
+ * プラグインを更新して表の版が上がったあと、新しい版に入れ替え終わるまで（engines/replacer.js）、見張り役は古い版を起動する。
+ * 古い版も、表の今の版と同じ実行ファイルの名前（paths のもの）と引数で起動する
+ */
+function runnableEngine(engine, paths) {
+  if (isInstalled(paths, engine)) return { engine, paths };
+  const state = readState(paths);
+  if (state?.status !== 'done' || typeof state.version !== 'string' || !VERSION_NAME.test(state.version)) return null;
+  const older = { ...engine, version: state.version };
+  const olderPaths = pathsForVersion(paths, older);
+  return isInstalled(olderPaths, older) ? { engine: older, paths: olderPaths } : null;
 }
 
 /** setup の状態。ないとき、読めないときは null */
@@ -138,6 +187,12 @@ function lockOwner(paths) {
 /** 入れている途中か（印があり、その pid のプロセスが動いている） */
 function isInstalling(paths) {
   const pid = lockOwner(paths);
+  return pid !== null && isAlive(pid);
+}
+
+/** 入れ替えている途中か（入れ替えの印があり、その pid のプロセスが動いている） */
+function isReplacing(paths) {
+  const pid = pidIn(paths.replaceLock);
   return pid !== null && isAlive(pid);
 }
 
@@ -239,7 +294,8 @@ function takeLock(lockFile, temp) {
  * 3 つ以上のプロセスが同時に回収したときと、pid が使い回されたときは防げない。くわしくは reclaimStaleLock() のコメント）。
  * 印を作れたら、回収の途中で止まったプロセスが残した .stale を片付ける（removeAbandonedStale()）。
  * 印を作れないとき（ハードリンクを作れないディスクなど）は、例外を投げる。
- * 使うところ：入れている途中の印（install.lock。acquireLock()）と、見張り役が待ち受けを始める間の印（keeper.lock。engines/keeper.js）
+ * 使うところ：入れている途中の印（install.lock。acquireLock()）、見張り役が待ち受けを始める間の印（keeper.lock。engines/keeper.js）、
+ * 入れ替えている途中の印（replace.lock。engines/replacer.js）
  */
 function acquireLockFile(lockFile) {
   fs.mkdirSync(path.dirname(lockFile), { recursive: true });
@@ -272,12 +328,16 @@ function releaseLock(paths) {
 
 module.exports = {
   enginePaths,
+  pathsForVersion,
+  replacePaths,
   keeperSocketUsable,
   isInstalled,
+  runnableEngine,
   readState,
   writeState,
   isAlive,
   isInstalling,
+  isReplacing,
   acquireLock,
   releaseLock,
   acquireLockFile,

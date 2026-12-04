@@ -3,6 +3,11 @@
  * エンジンを入れる処理（/voice-reply:setup （エンジン名） install で、フック（setup.js）が切り離して起動する）
  *
  *   node setup-worker.js （エンジン名）
+ *   node setup-worker.js （エンジン名） replace
+ *
+ * replace と付けたときは、入れ替え（プラグインの更新で表の版が上がったときに、入っている古い版を新しい版に入れ替える）を行う
+ * （engines/replacer.js。見張り役がエンジンを起動する前に、engines/keeper-client.js が起動する。古い版が入っているときの
+ * /voice-reply:setup （エンジン名） install でも起動する）。以下は、replace を付けないとき（install）の説明。
  *
  * データフォルダは、フックから受け継いだ環境変数 CLAUDE_PLUGIN_DATA。入れる流れは engines/installer.js、
  * 進み具合と結果は、データフォルダの engines/（エンジン名）/state.json に書く（/voice-reply:setup status で見る）。
@@ -20,11 +25,16 @@ const { findEngine } = require('./engines/catalog');
 const { enginePaths, isInstalled, writeState, acquireLock, releaseLock } = require('./engines/engine-files');
 const { install } = require('./engines/installer');
 const { recordInitialVoice } = require('./engines/initial-voice');
+const { replace } = require('./engines/replacer');
 
 async function main() {
   const dataDir = getDataDir();
   const engine = findEngine(process.argv[2]);
   if (!dataDir || engine === null) return;
+  if (process.argv[3] === 'replace') {
+    await replace(engine, dataDir, { platform: process.platform, arch: process.arch });
+    return;
+  }
   const paths = enginePaths(dataDir, engine);
   let locked;
   try {

@@ -11,18 +11,32 @@
  *                                  あわせて、ターミナル（Windows は PowerShell）で打つ、エンジンを手で起動するコマンド
  *                                  （手で起動したエンジンは、見張り役は止めない）
  * 入っているエンジンには、入れ終えたときに読み上げの声をどうしたか（state.json の voice。engines/initial-voice.js）も出す。
- * 声を書かなかったときは、そのエンジンの声で読みたいときの環境変数（VOICE_REPLY_ENGINE）を出す
+ * 声を書かなかったときは、そのエンジンの声で読みたいときの環境変数（VOICE_REPLY_ENGINE）を出す。
+ * 入れ替え（プラグインの更新で表の版が上がったとき。engines/replacer.js）の様子も出す（replaceLines()）:
+ *   古い版が入っている          読み上げで使うときに、裏で入れ替えること（今すぐ入れ替えるコマンドも）。ただし、自動では入れ替えない
+ *                               とき（URL を変えている、手で起動したエンジンかほかのものがポートで動いている、今の設定では自動で起動しない）は、
+ *                               入れ替えないことと、その理由（入れ替えられるときは、そのコマンドも）
+ *   入れ替えている途中          入れ替えている間も古い版で読むことと、進み具合のコマンド
+ *   前提が足りない（blocked）   理由と、古い版で読み続けること
+ *   失敗した                    理由と、古い版で読み続けること、いつやり直すか
+ *   入れ替えた                  いつ、どの版から入れ替えたか。選んだ声が新しい版になく、ほかの声で読むときはその声。
+ *                               古い版のフォルダを消せなかったときは、その理由
  *
  * エンジンの様子（EngineView）は setup.js が集める:
  *   engine      表のエンジン
  *   paths       engine-files.js の enginePaths()
  *   asset       この PC 向けの配布物（installer.js の assetFor()）。ないときは null
- *   installing  入れている途中か
+ *   installing  入れている途中か（入れ替えが、新しい版を起動して確かめている間も）
  *   installed   表の版が入っているか
+ *   current     起動する版と置き場所（engine-files.js の runnableEngine()。入れ替え終わるまでは古い版）。何も入っていなければ null
+ *   replacing   入れ替えている途中か
+ *   replace     入れ替えの状態（replace.json）。ないときは null
+ *   replaceRetryAt  入れ替えに失敗したあと、次にやり直せる時刻（ミリ秒。replacer.js の retryAt()）。失敗していなければ null
  *   state       setup の状態（state.json）。ないときは null
  *   port        エンジンのポートで動いているもの（probe.js の PortState）
  *   keeper      見張り役の状態（keeper-client.js の keeperStatus()）。見張り役がいないときは null
  *   autoStart   自動で起動できるか（keeper-client.js の canAutoStart()。setup を打ったタブの環境変数で決まる）
+ *   customUrl   エンジンの URL（VOICE_REPLY_（接頭辞）_URL）を初期値から変えているか（engine-voice.js の usesCustomUrl()。setup を打ったタブの環境変数で決まる）
  *   record      見張り役の記録（keeper-record.js の readRecord()）。ないときは null
  *   idleMinutes 使われなくなってから止めるまでの時間（分。keeper.js の keeperMinutes()。setup を打ったタブの環境変数で決まる）。
  *               見張り役が動いているときは、見張り役の状態の idleMinutes を先に使う
@@ -75,7 +89,7 @@ const KEEPER_NOTES = {
 };
 
 /** 入れている途中の段の名前 */
-const STEP_NAMES = { download: '落とす', extract: '展開する', start: '起動する' };
+const STEP_NAMES = { download: '落とす', extract: '展開する', waiting: '古い版が止まるのを待つ', start: '起動する' };
 
 /**
  * 「名前：コマンド」の行を、コマンドの頭がそろうように並べる（名前は全角の文字だけなので、1 文字を 2 桁と数えて空白で埋める）
@@ -112,6 +126,30 @@ function installingLabel(state) {
   }
 }
 
+/** 入れ替えている途中の様子（古い版が止まるのを待っているときと、ほかは入れている途中と同じ） */
+function replacingLabel(state) {
+  if (state?.step === 'waiting') return '新しい版を落として展開した。古い版が止まるのを待っている（止まったら、起動して確かめる）';
+  return installingLabel(state);
+}
+
+/** 入れ替えている途中か（表の版を確かめ終えて、起動する版が表の版になったあとは、入れ替えている途中とは出さない） */
+function isReplacingView(view) {
+  return view.replacing && view.current !== null && view.current.engine.version !== view.engine.version;
+}
+
+/** 入れ替えている間に、どの声で読むかの行 */
+function replacingNote(view) {
+  return (
+    `  入れ替えている間も、${view.current.engine.version} で読む` +
+    `（${view.engine.version} を起動して確かめる間（数十秒から数分）だけは、エンジンの声を使えず、OS の声で読む）`
+  );
+}
+
+/** エンジンの URL を変える環境変数の名前 */
+function urlEnvName(engine) {
+  return `VOICE_REPLY_${engine.voice.envPrefix}_URL`;
+}
+
 /** エンジンのポートの様子のことば */
 function portNote(view) {
   return {
@@ -129,19 +167,22 @@ function runningNote(view) {
 /** 一覧と説明の見出しの、状態のことば */
 function stateLabel(view, platformName, arch) {
   if (view.asset === null) return `この PC（${platformName}、${arch}）向けの配布物がない`;
+  if (isReplacingView(view)) {
+    return `${view.current.engine.version} を入れた・${view.engine.version} に入れ替えている途中・${replacingLabel(view.replace)}`;
+  }
   if (view.installing) return `入れている途中・${installingLabel(view.state)}`;
-  if (view.installed) return `${view.engine.version} を入れた・${runningNote(view)}`;
+  if (view.current !== null) return `${view.current.engine.version} を入れた・${runningNote(view)}`;
   if (view.port === PortState.RUNNING) return 'このプラグインでは入れていない・動いている（アプリなど）';
   if (view.port === PortState.OTHER) return `入っていない・${portNote(view)}`;
   return '入っていない';
 }
 
-/** setup で入れたエンジンを、手で起動するコマンドの行（コマンドは、写しやすいように 1 行に分けて出す） */
+/** setup で入れたエンジンを、手で起動するコマンドの行（コマンドは、写しやすいように 1 行に分けて出す。起動する版（view.current）のもの） */
 function startCommandLines(view, machine) {
   const platform = platformOf(machine.platform);
   return [
     `  手で起動する（${platform.startWhere}。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：`,
-    `    ${platform.startCommand(view.paths.executable, view.engine.args)}`,
+    `    ${platform.startCommand(view.current.paths.executable, view.engine.args)}`,
   ];
 }
 
@@ -174,6 +215,74 @@ function voiceNoteLines(view) {
   return note(view.engine, voice);
 }
 
+/** 入れ替えに失敗したあとか、前提が足りなかったあとに、いつやり直すかの文（verb は「やり直す」か「また確かめる」） */
+function retryText(view, verb) {
+  const at = view.replaceRetryAt;
+  if (at === null || at <= Date.now()) return `次に読み上げで使うときに、${verb}`;
+  return `${formatTime(at)} より後に読み上げで使うときに、${verb}`;
+}
+
+/** 入れ替え終えたことの行（いつ、どの版から入れ替えたか、選んだ声をどう読むか、古い版のフォルダを消せたか） */
+function replacedLines(view) {
+  const { engine, replace } = view;
+  if (replace?.status !== 'done' || replace.version !== engine.version || typeof replace.from !== 'string') return [];
+  const voice = replace.voice?.result === 'changed' ? [`  選んだ声の${replace.voice.from}は ${engine.version} にないので、${replace.voice.to}で読む`] : [];
+  const removeError =
+    typeof replace.oldRemoveError === 'string'
+      ? [`  ${replace.from} のフォルダ（${replace.oldInstallDir}）を消せなかった（${replace.oldRemoveError}）。次に読み上げで使うときに、消し直す`]
+      : [];
+  return [`  ${formatTime(replace.finishedAt)} に ${replace.from} から ${engine.version} に入れ替えた`, ...voice, ...removeError];
+}
+
+/**
+ * 入れ替えの行（ファイルの頭の説明を参照）。入っていないエンジンと、入れ替えのことがないエンジンは空
+ * @param {object} view  エンジンの様子
+ */
+function replaceLines(view) {
+  const { engine, current } = view;
+  if (isReplacingView(view)) return [replacingNote(view), ...commandLines([['進み具合', STATUS_COMMAND]])];
+  if (current === null) return [];
+  if (current.engine.version === engine.version) return replacedLines(view);
+  const old = current.engine.version;
+  // URL を変えているエンジンには触らない（install でも入れ替えない）
+  if (view.customUrl) {
+    return [`  このプラグインの版では ${engine.version} を使うが、${urlEnvName(engine)} を初期値から変えているので、入れ替えない（${old} のまま）`];
+  }
+  // 利用者が起動したエンジンには触らない（見張り役を起動しないので、入れ替えも始まらない。install も、止めるまでは入れ替えない）
+  if (view.keeper === null && view.port === PortState.RUNNING) {
+    return [
+      `  手で起動したエンジンが動いている間は、自動では入れ替えない（このプラグインの版では ${engine.version} を使う）。止めてから、次のコマンドで入れ替えられる`,
+      ...commandLines([['止めてから入れ替える', installCommand(engine)]]),
+    ];
+  }
+  // ほかのものがポートを使っている間と、今の設定で自動では起動しないとき（ソケットのパスが長すぎる）は、見張り役を起動しないので、入れ替えも始まらない
+  if (view.port === PortState.OTHER) {
+    return [`  ポート ${engine.port} をほかのものが使っている間は、自動では入れ替えない（このプラグインの版では ${engine.version} を使う）`];
+  }
+  const now = [['今すぐ入れ替える', installCommand(engine)]];
+  if (!view.autoStart) {
+    return [`  今の設定では自動で起動しないので、自動では入れ替えない（このプラグインの版では ${engine.version} を使う）`, ...commandLines(now)];
+  }
+  const replace = view.replace?.version === engine.version ? view.replace : null;
+  if (replace?.status === 'blocked') {
+    return [
+      `  このプラグインの版では ${engine.version} を使うが、入れ替えられない。${old} で読み続け、${retryText(view, 'また確かめる')}`,
+      ...bullets(Array.isArray(replace.problems) ? replace.problems : []),
+    ];
+  }
+  if (replace?.status === 'failed') {
+    return [
+      `  ${engine.version} に入れ替えられなかった。${old} で読み続け、${retryText(view, 'やり直す')}`,
+      `    理由：${replace.error}`,
+      ...commandLines(now),
+    ];
+  }
+  return [
+    `  このプラグインの版では ${engine.version} を使う。読み上げで使うときに、裏で自動で入れ替える（入れ替えている間は ${old} で読む）`,
+    ...commandLines(now),
+  ];
+}
+
 /**
  * 次に打つコマンドと、伝えることの行
  * @param {object} view     エンジンの様子
@@ -185,24 +294,28 @@ function nextLines(view, machine, { withDescribe }) {
   const describe = withDescribe ? [['詳しく見る', describeCommand(engine)]] : [];
   const busy = (action) => (view.port === PortState.OTHER ? [`  ポート ${engine.port} を使っているものを止めてから、${action}`] : []);
   if (view.asset === null) return commandLines(describe);
-  if (view.installing) return commandLines([['進み具合', STATUS_COMMAND]]);
-  if (view.installed && view.keeper !== null) {
+  if (view.installing) return isReplacingView(view) ? [...replaceLines(view), ...commandLines(describe)] : commandLines([['進み具合', STATUS_COMMAND]]);
+  // 入っている（表の版か、入れ替え終わるまでの古い版）
+  const installed = view.current !== null;
+  if (installed && view.keeper !== null) {
     return [
       `  見張り役が自動で起動したもの。使わなくなってから ${idleMinutes(view)} 分で止める`,
       ...indented(engine.afterInstall),
       ...voiceNoteLines(view),
+      ...replaceLines(view),
       ...commandLines(describe),
     ];
   }
   if (view.port === PortState.RUNNING) {
-    const manual = view.installed ? ['  手で起動したもの（アプリなど）なので、自動では止めない'] : [];
-    return [...manual, ...indented(engine.afterInstall), ...voiceNoteLines(view), ...commandLines(describe)];
+    const manual = installed ? ['  手で起動したもの（アプリなど）なので、自動では止めない'] : [];
+    return [...manual, ...indented(engine.afterInstall), ...voiceNoteLines(view), ...replaceLines(view), ...commandLines(describe)];
   }
-  if (view.installed) {
+  if (installed) {
     return [
       `  ${autoStartNote(view)}`,
       ...indented(engine.afterInstall),
       ...voiceNoteLines(view),
+      ...replaceLines(view),
       ...busy('起動する'),
       ...commandLines(describe),
       ...startCommandLines(view, machine),
@@ -279,6 +392,13 @@ function formatTime(iso) {
 /** 進み具合と結果の、1 つのエンジンの行 */
 function statusLines(view, machine) {
   const { engine, state } = view;
+  if (isReplacingView(view)) {
+    return [
+      `${engine.displayName}：${view.current.engine.version} を入れた・${engine.version} に入れ替えている途中・${replacingLabel(view.replace)}`,
+      replacingNote(view),
+      ...commandLines([['もう一度見る', STATUS_COMMAND]]),
+    ];
+  }
   if (view.installing) {
     return [`${engine.displayName}：入れている途中・${installingLabel(state)}`, ...commandLines([['もう一度見る', STATUS_COMMAND]])];
   }
@@ -354,15 +474,52 @@ function installedText(view, machine) {
   ].join('\n');
 }
 
+/** 古い版から入れ替え始めたときの文（/voice-reply:setup （エンジン名） install で、古い版が入っているとき） */
+function replaceStartedText(view) {
+  const { engine } = view;
+  const old = view.current.engine.version;
+  return [
+    `${engine.displayName} を ${old} から ${engine.version} に入れ替え始めた。フックから切り離したプロセスで、` +
+      `落とす（${engine.sizes.download}）、照らす、展開する、${old} が止まるのを待つ、起動して確かめる、止める、の順に進める。` +
+      `確かめ終わったら、${old} のフォルダを消す。`,
+    replacingNote(view),
+    ...commandLines([['進み具合', STATUS_COMMAND]]),
+  ].join('\n');
+}
+
+/** URL を変えているので、古い版を入れ替えないときの文（/voice-reply:setup （エンジン名） install で、古い版が入っているとき） */
+function customUrlText(view) {
+  const { engine } = view;
+  return [
+    `${engine.displayName} は、${urlEnvName(engine)} を初期値から変えているので、${view.current.engine.version} から ${engine.version} に入れ替えなかった` +
+      '（URL を変えているエンジンには触らない）。何も落としていない。',
+    `  入れ替えるときは、${urlEnvName(engine)} を外してから、もう一度入れる`,
+    ...commandLines([['入れる', installCommand(engine)]]),
+  ].join('\n');
+}
+
+/** すでに入れ替えている途中のときの文 */
+function alreadyReplacingText(view) {
+  return [
+    `${view.engine.displayName} は、いま ${view.engine.version} に入れ替えている途中（${replacingLabel(view.replace)}）。`,
+    ...commandLines([['進み具合', STATUS_COMMAND]]),
+  ].join('\n');
+}
+
 /** すでに入れている途中のときの文 */
 function alreadyInstallingText(engine) {
   return [`${engine.displayName} は、いま入れている途中。`, ...commandLines([['進み具合', STATUS_COMMAND]])].join('\n');
 }
 
-/** エンジンがすでに動いていたときの文（何も入れない） */
-function foundRunningText(engine) {
+/** エンジンがすでに動いていたときの文（何も入れない。古い版が入っていれば、止めてから入れ直せば入れ替わることも出す） */
+function foundRunningText(view) {
+  const { engine } = view;
+  // 古い版が入っているときは、止めてから入れ直せば入れ替わることも伝える（一覧の「止めてから入れ替える」とそろえる）。
+  // install は、表の版が入っていれば先に「もう入っている」を返すので、ここで起動する版（current）があれば、それは古い版
+  const replace = view.current === null ? [] : [`  止めてから、もう一度 install を打てば ${engine.version} に入れ替える`];
   return [
     `${engine.displayName} は、もうポート ${engine.port} で動いている。それを使うので、何も入れなかった。`,
+    ...replace,
     ...engine.afterInstall.map((line) => `  ${line}`),
   ].join('\n');
 }
@@ -404,6 +561,9 @@ module.exports = {
   statusText,
   installStartedText,
   installedText,
+  replaceStartedText,
+  alreadyReplacingText,
+  customUrlText,
   alreadyInstallingText,
   foundRunningText,
   portBusyText,

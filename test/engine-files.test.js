@@ -1,5 +1,6 @@
 /**
- * データフォルダの中のエンジンのファイル（scripts/engines/engine-files.js）のテスト: 置き場所、setup の状態、入れている途中の印
+ * データフォルダの中のエンジンのファイル（scripts/engines/engine-files.js）のテスト: 置き場所、setup の状態、入れている途中の印、
+ * 入れ替え（engines/replacer.js）の間に起動する版と、入れ替えている途中の印
  *   node --test test/*.test.js
  *
  * ほかのプロセスが動いているか（process.kill(pid, 0)）は、process.kill を偽物にして決める（どの OS でも同じに確かめるため）。
@@ -42,9 +43,76 @@ test('enginePaths は、データフォルダの engines/（名前）の下の�
     keeperRecord: path.join(base, 'keeper.json'),
     keeperLock: path.join(base, 'keeper.lock'),
     keeperSocket: path.join(base, 'keeper.sock'),
+    replaceState: path.join(base, 'replace.json'),
+    replaceLock: path.join(base, 'replace.lock'),
   });
   assert.equal(files.enginePaths('/data', AIVISSPEECH, 'win32').executable, path.join(install, 'run.exe'));
   assert.deepEqual(files.enginePaths('/data', AIVISSPEECH), files.enginePaths('/data', AIVISSPEECH, process.platform));
+});
+
+test('pathsForVersion は、版ごとの置き場所（エンジンのフォルダ、途中のファイル、実行ファイル）だけを、渡したエンジンの版に変える。実行ファイルの名前は、渡した置き場所のもの', () => {
+  const paths = files.enginePaths('/data', AIVISSPEECH, 'darwin');
+  const old = path.join(paths.base, '1.2.0');
+  assert.deepEqual(files.pathsForVersion(paths, { ...AIVISSPEECH, version: '1.2.0' }), {
+    ...paths,
+    install: old,
+    partial: `${old}.partial`,
+    archive: `${old}.download`,
+    executable: path.join(old, 'run'),
+  });
+  const winPaths = files.enginePaths('/data', AIVISSPEECH, 'win32');
+  assert.equal(files.pathsForVersion(winPaths, { ...AIVISSPEECH, version: '1.2.0' }).executable, path.join(old, 'run.exe'), '動いている OS によらない');
+});
+
+test('replacePaths は、状態の書き先（state）だけを replace.json に変える（入れ替えで、install() に渡す置き場所）', () => {
+  const paths = files.enginePaths('/data', AIVISSPEECH, 'darwin');
+  assert.deepEqual(files.replacePaths(paths), { ...paths, state: paths.replaceState });
+});
+
+test('runnableEngine は、表の版が入っていればそれを、入っていなければ、state.json が確かめ終えたことを示す古い版を返し、どちらもなければ null', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  const old = { ...AIVISSPEECH, version: '1.2.0' };
+  const oldPaths = files.pathsForVersion(paths, old);
+  assert.equal(files.runnableEngine(AIVISSPEECH, paths), null, '何も入っていない');
+  fs.mkdirSync(oldPaths.install, { recursive: true });
+  fs.writeFileSync(oldPaths.executable, '');
+  files.writeState(paths, { status: 'done', version: '1.2.0', installDir: oldPaths.install });
+  assert.deepEqual(files.runnableEngine(AIVISSPEECH, paths), { engine: old, paths: oldPaths }, '古い版（Mac の置き場所なら、動いている OS によらず Mac の実行ファイル）');
+  // [説明, state.json の中身]
+  const cases = [
+    ['確かめ終えていない', { status: 'installing', version: '1.2.0', installDir: oldPaths.install }],
+    ['版が文字列でない', { status: 'done', version: 120, installDir: oldPaths.install }],
+    ['版がフォルダの名前に使えない（ほかのフォルダを指す）', { status: 'done', version: '../1.2.0', installDir: oldPaths.install }],
+    ['書いてある場所が、その版のフォルダでない', { status: 'done', version: '1.2.0', installDir: paths.install }],
+    ['その版の実行ファイルがない', { status: 'done', version: '1.1.0', installDir: path.join(paths.base, '1.1.0') }],
+  ];
+  for (const [label, state] of cases) {
+    files.writeState(paths, state);
+    assert.equal(files.runnableEngine(AIVISSPEECH, paths), null, label);
+  }
+  fs.rmSync(paths.state);
+  assert.equal(files.runnableEngine(AIVISSPEECH, paths), null, 'state.json がない');
+  fs.mkdirSync(paths.install, { recursive: true });
+  fs.writeFileSync(paths.executable, '');
+  files.writeState(paths, { status: 'done', version: '1.3.0', installDir: paths.install });
+  assert.deepEqual(files.runnableEngine(AIVISSPEECH, paths), { engine: AIVISSPEECH, paths }, '表の版');
+});
+
+test('isReplacing は、入れ替えている途中の印（replace.lock）があり、その pid のプロセスが動いているときだけ true を返す', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  fakeKill(t, { 111: null, 222: 'ESRCH' });
+  assert.equal(files.isReplacing(paths), false, '印がない');
+  fs.mkdirSync(paths.base, { recursive: true });
+  // [印の中身, 入れ替えている途中か]
+  const cases = [
+    ['111', true],
+    ['222', false],
+    ['not a pid', false],
+  ];
+  for (const [pid, replacing] of cases) {
+    fs.writeFileSync(paths.replaceLock, pid);
+    assert.equal(files.isReplacing(paths), replacing, pid);
+  }
 });
 
 test('isInstalled は、実行ファイルがあり、state.json が、表の版をその場所に入れて確かめ終えたことを示すときだけ true を返す', (t) => {

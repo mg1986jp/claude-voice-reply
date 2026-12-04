@@ -8,7 +8,8 @@
  *
  * 流れ（run()）:
  *   1. 入っていて（engine-files.js の isInstalled()）、入れている途中でなく、読み上げがオンで、エンジンの URL を環境変数で変えていない
- *      ときだけ動く（canKeep()）。
+ *      ときだけ動く（canKeep()）。動かすエンジンの版は、scripts/engine-keeper.js が決める（表の版が入っていればそれ、新しい版に入れ替え終わる
+ *      までは、入っている古い版。engine-files.js の runnableEngine()）。
  *   2. 待ち受けを始める（Mac は Unix ドメインソケット、Windows は名前付きパイプ。engine-files.js の keeperSocket）。待ち受けられるのは
  *      1 つだけなので、タブがいくつあっても、1 つのエンジンの見張り役は 1 つだけになる。ほかの見張り役が待ち受けていれば、何もせずに終わる。
  *      Mac では、強制終了された見張り役のソケットのファイルが残るので、つながらないことを確かめてから消して、待ち受ける。
@@ -618,4 +619,4 @@ class EngineKeeper {
   }
 }
 
-module.exports = { EngineKeeper, KeeperState, keeperMinutes };
+module.exports = { EngineKeeper, KeeperState, keeperMinutes, isListening };

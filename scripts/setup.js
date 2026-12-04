@@ -10,7 +10,14 @@
  *   （エンジン名）              そのエンジンの説明（何を、どこに、どれだけ落とすか、外に送るもの、ライセンス）。落とさない
  *   （エンジン名） install      入れ始める。表の版が入っていないか（流れの 0）、エンジンが動いていないか（流れの 1）、
  *                               前提（流れの 2）をここで確かめてから、入れる処理（setup-worker.js）をフックから切り離して起動する。
- *                               install と書いたときだけ落とす。入っていれば、落とさず、起動もせず、入っていると知らせる
+ *                               初めて入れるときに落とすのは、install と書いたときだけ（すでに入れたエンジンは、表の版が上がると、入力と
+ *                               読み上げのときに、聞かずに裏で落として入れ替える。engines/replacer.js）。入っていれば、落とさず、起動もせず、
+ *                               入っていると知らせる。
+ *                               古い版が入っていれば（プラグインの更新で表の版が上がったとき）、前提を確かめてから、入れ替えの処理
+ *                               （setup-worker.js の replace。engines/replacer.js）を起動する（読み上げで使うときに自動で始まる入れ替えを、
+ *                               今すぐ始める。続けて失敗して間をあけている間でも始める）。ポートで動いていても始めるのは、古い版を見張り役が
+ *                               動かしているときだけ。利用者が起動したエンジンがポートで動いているとき、ほかのものがポートを使っているとき、
+ *                               VOICE_REPLY_（接頭辞）_URL を変えているときは、入れ替えない（利用者のエンジンと、URL を変えたエンジンには触らない）
  *   status                      進み具合と結果。落とさない
  *
  * エンジンは engines/catalog.js の表から引き、エンジンの名前で分ける書き方をしない。
@@ -26,12 +33,14 @@ const { getDataDir } = require('./lib/paths');
 const { ENGINES, findEngine } = require('./engines/catalog');
 const { platformOf, osRelease, freeSpace, canExtract7z } = require('./engines/platforms');
 const { PortState, probeEngine } = require('./engines/probe');
-const { enginePaths, isInstalled, isInstalling, readState } = require('./engines/engine-files');
+const { enginePaths, isInstalled, isInstalling, isReplacing, runnableEngine, readState } = require('./engines/engine-files');
 const { findProblems, assetFor } = require('./engines/installer');
-const { canAutoStart, keeperStatus } = require('./engines/keeper-client');
+const { canAutoStart, keeperStatus, startReplace } = require('./engines/keeper-client');
+const { readReplaceState, retryAt } = require('./engines/replacer');
 const { readRecord } = require('./engines/keeper-record');
 const { keeperMinutes } = require('./engines/keeper');
 const text = require('./engines/setup-text');
+const engineVoice = require('./voices/engine-voice');
 
 const WORKER = path.join(__dirname, 'setup-worker.js');
 
@@ -62,16 +71,22 @@ function parseArgs(args) {
 /** エンジンの様子（engines/setup-text.js の EngineView） */
 async function engineView(engine, dataDir, machine) {
   const paths = enginePaths(dataDir, engine, machine.platform);
+  const replace = readReplaceState(paths);
   return {
     engine,
     paths,
     asset: assetFor(engine, machine.platform, machine.arch),
     installing: isInstalling(paths),
     installed: isInstalled(paths, engine),
+    current: runnableEngine(engine, paths),
+    replacing: isReplacing(paths),
+    replace,
+    replaceRetryAt: retryAt(replace),
     state: readState(paths),
     port: await probeEngine(engine),
     keeper: await keeperStatus(engine, dataDir),
     autoStart: canAutoStart(engine, paths, process.env),
+    customUrl: engineVoice.usesCustomUrl(engine, process.env),
     record: readRecord(paths),
     idleMinutes: keeperMinutes(engine, process.env).idle,
   };
@@ -95,12 +110,20 @@ async function startWorker(engine, dataDir) {
   child.unref();
 }
 
-/** 入れ始める（流れの 0〜2 を確かめてから、入れる処理を起動する） */
+/** 入れ始める（流れの 0〜2 を確かめてから、入れる処理を起動する。古い版が入っていれば、入れ替えの処理を起動する） */
 async function install(engine, dataDir, machine) {
   const view = await engineView(engine, dataDir, machine);
+  // 表の版が入っていて入れ替えの処理が動いているのは、古い版のフォルダを消し直しているときなので、入れ替えている途中とは出さない
+  if (view.replacing && !view.installed) return text.alreadyReplacingText(view);
   if (view.installing) return text.alreadyInstallingText(engine);
   if (view.installed) return text.installedText(view, machine);
-  if (view.port === PortState.RUNNING) return text.foundRunningText(engine);
+  const outdated = view.current !== null;
+  // URL を変えているエンジンには触らない
+  if (outdated && view.customUrl) return text.customUrlText(view);
+  // ポートで動いていても入れ替えを始めるのは、古い版を見張り役が動かしているときだけ（入れ替えは、見張り役が止まるのを待ってから確かめる）。
+  // 利用者が起動したエンジン（見張り役がいない）と、ほかのもの（OTHER）には触らない
+  const managed = outdated && view.keeper !== null;
+  if (view.port === PortState.RUNNING && !managed) return text.foundRunningText(view);
   if (view.port === PortState.OTHER) return text.portBusyText(engine);
   const problems = findProblems(engine, view.paths, {
     platform: machine.platform,
@@ -110,6 +133,12 @@ async function install(engine, dataDir, machine) {
     canExtract: canExtract7z(platformOf(machine.platform).tar),
   });
   if (problems.length > 0) return text.problemsText(engine, problems);
+  if (outdated) {
+    if (!(await startReplace(engine, dataDir, process.env))) {
+      return `${engine.displayName} を ${engine.version} に入れ替える処理を起動できなかった。何も落としていない。`;
+    }
+    return text.replaceStartedText(view);
+  }
   try {
     await startWorker(engine, dataDir);
   } catch (err) {

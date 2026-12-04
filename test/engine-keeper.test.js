@@ -1,10 +1,11 @@
 /**
  * 見張り役の入り口（scripts/engine-keeper.js）を実際に起動するテスト: 動かせないときは何もせずに終わり、思いがけない失敗では
- * エンジンを止めてから終わる
+ * エンジンを止めてから終わる。起動するエンジンの版（入れ替え終わるまでは古い版）
  *   node --test test/*.test.js
  *
  * エンジンは入れていないことにするので、エンジンを起動することはない（見張り方は keeper.test.js で確かめる）。
  * 思いがけない失敗は、test/fixtures/keeper-fails.js で起こす。読み上げが動かない OS は test/fixtures/platform.js で決める。
+ * 見張り役に渡したエンジンの版は、test/fixtures/keeper-args.js で書き留める（見張らずに終わる）。
  */
 'use strict';
 
@@ -13,11 +14,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { runScript } = require('./fixtures/run-hook');
-const { makeDataDir } = require('./fixtures/keeper-env');
+const { makeDataDir, installEngine } = require('./fixtures/keeper-env');
+const { ENGINES } = require('../scripts/engines/catalog');
 
 const ENGINE_KEEPER = path.join(__dirname, '..', 'scripts', 'engine-keeper.js');
 const PLATFORM = path.join(__dirname, 'fixtures', 'platform.js');
 const KEEPER_FAILS = path.join(__dirname, 'fixtures', 'keeper-fails.js');
+const KEEPER_ARGS = path.join(__dirname, 'fixtures', 'keeper-args.js');
+const [, VOICEVOX] = ENGINES;
 
 test('データフォルダがないとき、表にないエンジンのとき、エンジンを入れられない OS、エンジンが入っていないときは、何もせずに終了コード 0 で終わる', async (t) => {
   // [説明, 引数, 足す環境変数, 一緒に読み込む道具]
@@ -50,5 +54,21 @@ test('見張っている途中の思いがけない失敗（例外、reject）�
     const result = await runScript(ENGINE_KEEPER, { args: ['voicevox', 'S1'], env, requires: [KEEPER_FAILS] });
     assert.deepEqual([result.status, result.stdout, result.stderr], [status, '', ''], failure);
     assert.equal(fs.existsSync(abortedFile), aborted, `${failure}: abort()`);
+  }
+});
+
+test('見張り役には、表の版が入っていれば表の版を、プラグインの更新で表の版が上がり、入れ替え終わるまでは、入っている古い版を渡す', async (t) => {
+  // [説明, 入れたことにする版]
+  const cases = [
+    ['表の版', VOICEVOX.version],
+    ['古い版', '0.26.1'],
+  ];
+  for (const [label, version] of cases) {
+    const dataDir = makeDataDir(t);
+    const paths = installEngine(dataDir, { ...VOICEVOX, version });
+    const argsFile = path.join(dataDir, 'keeper-args.json');
+    const result = await runScript(ENGINE_KEEPER, { args: ['voicevox'], env: { CLAUDE_PLUGIN_DATA: dataDir, FAKE_KEEPER_ARGS: argsFile }, requires: [KEEPER_ARGS] });
+    assert.deepEqual(result, { status: 0, stdout: '', stderr: '' }, label);
+    assert.deepEqual(JSON.parse(fs.readFileSync(argsFile, 'utf8')), { version, executable: paths.executable }, label);
   }
 });
