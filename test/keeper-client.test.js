@@ -611,16 +611,25 @@ async function setUpReplace(t, { old = '0.26.1', answers = {} } = {}) {
 const spawnedArgs = () => fake.spawned.map((child) => child.args);
 const REPLACE_ARGS = [WORKER, 'voicevox', 'replace'];
 
-test('beginWork() と holdEngine() は、表の版でない古い版が入っていれば、見張り役を起動する前に、入れ替えの処理を切り離して起動する（見張り役は古い版を起動する）', async (t) => {
+test('beginWork() と holdEngine() は、表の版でない古い版が入っていれば、見張り役を起動する前に、入れ替えの処理を切り離して起動し、続けて起動した見張り役の状態を返す（beginWork() は starting、holdEngine() は ready）', async (t) => {
   const env = { PATH: process.env.PATH };
-  // [説明, 呼び方, 見張り役に渡すセッション]
+  // [説明, 呼んで、返したものを確かめる, 見張り役に渡すセッション]
+  // 見張り役が古い版を起動することは、engine-keeper.test.js の、見張り役の入り口を通すテストで確かめる
   const cases = [
-    ['beginWork()', (ctx) => client.beginWork(VOICEVOX, ctx.dataDir, env, 'S1'), ['S1']],
-    ['holdEngine()', (ctx) => client.holdEngine(VOICEVOX, ctx.dataDir, env, 'S1', 1), []],
+    ['beginWork()', async (ctx, label) => assert.equal(await client.beginWork(VOICEVOX, ctx.dataDir, env, 'S1'), 'starting', label), ['S1']],
+    [
+      'holdEngine()',
+      async (ctx, label) => {
+        const hold = await client.holdEngine(VOICEVOX, ctx.dataDir, env, 'S1', 1);
+        assert.equal(hold?.state, 'ready', label);
+        hold.close();
+      },
+      [],
+    ],
   ];
-  for (const [label, call, session] of cases) {
+  for (const [label, callAndCheck, session] of cases) {
     const ctx = await setUpReplace(t, { answers: { begin: ANSWER.reply('starting'), hold: ANSWER.send('ready') } });
-    await call(ctx);
+    await callAndCheck(ctx, label);
     assert.deepEqual(spawnedArgs(), [REPLACE_ARGS, [KEEPER, 'voicevox', ...session]], label);
     assert.deepEqual(fake.spawned[0].options, { cwd: ctx.dataDir, detached: true, stdio: 'ignore', windowsHide: true, env }, label);
   }
