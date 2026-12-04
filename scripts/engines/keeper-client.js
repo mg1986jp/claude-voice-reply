@@ -13,8 +13,8 @@
  *   SessionStart（session-start.js）           sweepOrphans()
  *   SessionEnd（session-end.js）               endWork()       読み上げの知らせが、Claude Code を閉じたときに止められて届かなかったときのため
  *   setup の一覧と status（setup.js）          keeperStatus()
- *   声を選ぶ画面（#29。まだない）              startEngines()  渡したエンジンを、渡した順に起動する（1 つずつ。同時に起動すると、
- *                                                              AivisSpeech Engine の起動が 15.2 秒から 58.8 秒に延びた。2026-12-03 に Windows 11 で）。
+ *   声を選ぶ画面（#29。まだない）              startEngines()  渡したエンジンを、渡した順に 1 つずつ起動する（両方を起動するときは、
+ *                                                              AivisSpeech Engine を先に渡す。startEngines() の説明）。
  *                                                              エンジンごとに、起動し終わるのを待てる
  *                                              keepOnly()      指定したエンジンを残し、ほかの見張り役に止めるように頼む（ほかのタブが使っていても止める）
  *
@@ -387,7 +387,12 @@ async function startAndWait(engine, dataDir, env) {
 /**
  * 渡したエンジンを、渡した順に 1 つずつ起動する（声を選ぶ画面を開いたとき。#29）。読み上げがオンかは、呼ぶ側が確かめる。
  * エンジンの名前ごとに、起動し終わったら StartResult で resolve する Promise を返す（前のエンジンが終わってから、次を起動する）。
- * 起動した見張り役は、どのセッションの作業中でもないので、起動し終えたところから、止めるまでの時間を数える
+ * 起動した見張り役は、どのセッションの作業中でもないので、起動し終えたところから、止めるまでの時間を数える。
+ *
+ * 両方を起動するときは、AivisSpeech Engine を先に起動する。VOICEVOX ENGINE が動いている間に AivisSpeech Engine を起動すると、
+ * 起動が約 39 秒遅れた（Windows で 2 回中 2 回。原因は確かめていない）。この関数は渡された順を並べ替えないので、
+ * #29 の声を選ぶ画面は、AivisSpeech Engine を先にして渡すこと（1 つずつ起動するので、VOICEVOX ENGINE は、
+ * AivisSpeech Engine が起動し終わってから起動する）
  * @returns {Map<string, Promise<string>>}
  */
 function startEngines(engines, dataDir, env) {
