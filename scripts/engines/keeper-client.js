@@ -390,7 +390,7 @@ async function startAndWait(engine, dataDir, env) {
  * 起動した見張り役は、どのセッションの作業中でもないので、起動し終えたところから、止めるまでの時間を数える。
  *
  * 両方を起動するときは、AivisSpeech Engine を先に起動する。VOICEVOX ENGINE が動いている間に AivisSpeech Engine を起動すると、
- * 起動が約 39 秒遅れた（Windows で 2 回中 2 回。原因は確かめていない）。この関数は渡された順を並べ替えないので、
+ * 起動が約 39 秒遅れた（2026-12-04 に Windows で 2 回中 2 回。原因は確かめていない）。この関数は渡された順を並べ替えないので、
  * #29 の声を選ぶ画面は、AivisSpeech Engine を先にして渡すこと（1 つずつ起動するので、VOICEVOX ENGINE は、
  * AivisSpeech Engine が起動し終わってから起動する）
  * @returns {Map<string, Promise<string>>}

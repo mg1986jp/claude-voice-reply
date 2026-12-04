@@ -135,9 +135,9 @@ const ENGINES = [
     // 起動に約 10 秒（Windows では約 15 秒）かかり、起動のたびに AivisHub へ起動の知らせが行くので、作業の合間の休みでは止めない長さにする
     idleMinutes: 30,
     // 2026-12-03 に Windows 11 で、1 つだけの起動は 15.2 秒、前もって読み込むのに約 4.3 秒かかった。
-    // VOICEVOX ENGINE が動いている間に起動すると、約 39 秒遅れた（Windows で 2 回中 2 回。原因は確かめていない）。
-    // Windows で、手で起動した VOICEVOX ENGINE が動いている間に起動したら、/version の応答まで 58.4 秒、前もって読み込むのを含めて
-    // 用意ができるまで 62.4 秒かかり、60 秒を超えたので、75 秒にする。
+    // VOICEVOX ENGINE が動いている間に起動すると、約 39 秒遅れた（2026-12-04 に Windows で 2 回中 2 回。原因は確かめていない）。
+    // 2026-12-04 に Windows で、手で起動した VOICEVOX ENGINE が動いている間に起動したら、/version の応答まで 58.4 秒、
+    // 前もって読み込むのを含めて用意ができるまで 62.4 秒かかり、60 秒を超えたので、75 秒にする。
     // 両方を起動するときは、AivisSpeech Engine を先に起動する（engines/keeper-client.js の startEngines()）
     startWaitSeconds: 75,
     voice: {
