@@ -427,7 +427,8 @@ function markOrphanStopped(paths, pid) {
 /**
  * 取り残されたエンジン（見張り役が強制終了されて、動き続けているもの。Mac だけ）を止める（engines/keeper-record.js の説明）。
  * 見張り役につながるエンジンは止めない。waitMs まで、止めたエンジンが終わるのを待つ（SessionStart は待たない）。
- * 止めたら、記録にそのことを書く（記録が動いているエンジンを指したまま残らないように）。止めた数を返す
+ * 終わったのを確かめたら、記録にそのことを書く（記録が動いているエンジンを指したまま残らないように）。終わったのを確かめた数を返す。
+ * 確かめられなかったときは、記録の pid を残す（まだ動いていれば、次の片付けで止め直す。もう終わっていれば、次の片付けは何もしない）
  */
 async function sweepOrphans(dataDir, waitMs = 0) {
   if (process.platform !== 'darwin') return 0;
@@ -437,7 +438,7 @@ async function sweepOrphans(dataDir, waitMs = 0) {
       const pid = record?.enginePid;
       if (!Number.isSafeInteger(pid) || pid <= 0 || !isAlive(pid)) return false;
       if ((await request(paths, { type: 'status' })) !== null || !isOrphanedEngine(record, paths)) return false;
-      await terminate(pid, waitMs);
+      if (!(await terminate(pid, waitMs))) return false;
       markOrphanStopped(paths, pid);
       return true;
     }),

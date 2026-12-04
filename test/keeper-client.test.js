@@ -553,6 +553,22 @@ test('sweepOrphans() は、取り残されたエンジンでないものは止�
   assert.equal(await client.sweepOrphans(empty.dataDir), 0, '記録がない');
 });
 
+test('sweepOrphans() は、止めたエンジンが待つ間に終わらなければ、数えず、記録の pid を残して、次の片付けで止め直す', async (t) => {
+  const ctx = await setUp(t);
+  actAsMac(t, ctx);
+  // SIGTERM を受けても、すぐには終わらないエンジン
+  const orphan = plantOrphans(t, ctx, [[VOICEVOX, {}]], (pid) => orphan.alive.add(pid));
+  assert.equal(await client.sweepOrphans(ctx.dataDir), 0, 'SessionStart は待たないので、終わったのを確かめられない');
+  assert.equal(readRecord(ctx.paths(VOICEVOX)).enginePid, 7021, '記録の pid を残す');
+  assert.equal(readRecord(ctx.paths(VOICEVOX)).state, 'ready');
+  assert.equal(await client.sweepOrphans(ctx.dataDir, 50), 0, '待つ間に終わらない');
+  assert.deepEqual(orphan.signalled.filter(([, signal]) => signal === 'SIGTERM'), [[7021, 'SIGTERM'], [7021, 'SIGTERM']], '止め直す');
+  // あとで終わったときは、次の片付けは何もしない（もう動いていないので、止めるものがない）
+  orphan.alive.delete(7021);
+  assert.equal(await client.sweepOrphans(ctx.dataDir), 0, 'もう終わっていれば、何もしない');
+  assert.equal(orphan.signalled.filter(([, signal]) => signal === 'SIGTERM').length, 2, 'SIGTERM を送らない');
+});
+
 test('sweepOrphans() は、止めている間に新しい見張り役が記録を書いていれば、その記録を書き換えない', async (t) => {
   const ctx = await setUp(t);
   actAsMac(t, ctx);
