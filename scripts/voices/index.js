@@ -127,17 +127,18 @@ function chosenEngine(env, saved) {
  *      見張り役は、ほかのタブが使っていなければ、すぐエンジンを止める）
  *   3. 使う声のエンジンの見張り役に、読み上げの間つながったままにする。止まっていれば起動し、起動の途中なら、表の startWaitSeconds まで待つ
  *      （holdEngine()。自動では起動できないエンジンでは、hold は null）
+ * at は返事が終わった時刻（hold に付ける。見張り役は、それより後に始まった作業を、hold で上書きも終わらせもしない）。
  * 返したもの（PreparedVoice）は、chooseVoice() に渡す。読み終わったら hold を close() する（見張り役は、作業が終わったものとする）。reject しない
  * @returns {Promise<{ saved: object|null, choice: object|null, hold: object|null }>}
  */
-async function prepareVoice(env, session) {
+async function prepareVoice(env, session, at) {
   const dataDir = getDataDir(env);
   const saved = readVoice(dataDir);
   const choice = chosenEngine(env, saved);
   if (!dataDir || getOsVoice(env) === null) return { saved, choice, hold: null };
   await sweepOrphans(dataDir, ORPHAN_WAIT_MS);
   await releaseOthers(dataDir, choice?.engine.name ?? null, session);
-  const hold = choice === null ? null : await holdEngine(choice.engine, dataDir, env, session);
+  const hold = choice === null ? null : await holdEngine(choice.engine, dataDir, env, session, at);
   return { saved, choice, hold };
 }
 

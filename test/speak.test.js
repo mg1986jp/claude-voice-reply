@@ -643,9 +643,10 @@ test('使う声のエンジンの見張り役がいれば、読み上げの間�
   const reading = startSpeak(env, input, extraEnv, [SOCKET_ROUTES]);
   assert.equal(await reading.exited, 0);
   assert.equal(has(env.voiceDir, reading.pid, 'osascript'), true, 'エンジンの声で読んだ');
-  // end には、返事が終わった時刻（読み上げを始めた時刻）を付ける
-  const [hold, { at, ...end }] = keeper.messages;
+  // hold と end には、返事が終わった時刻（読み上げを始めた時刻）を付ける
+  const [{ at: holdAt, ...hold }, { at, ...end }] = keeper.messages;
   assert.deepEqual([hold, end], [{ type: 'hold', session: 'tab-A' }, { type: 'end', session: 'tab-A' }]);
   assert.ok(started <= at && at <= Date.now(), `返事が終わった時刻（${at}）`);
+  assert.equal(holdAt, at, 'hold と end に同じ時刻を付ける');
   await h.waitFor(() => keeper.closed.some((message) => message.type === 'hold'), 5000, '読み終わったら hold を切る');
 });

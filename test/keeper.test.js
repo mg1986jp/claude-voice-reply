@@ -720,6 +720,30 @@ test('読み上げの途中に同じセッションの次の作業が始まっ�
   assert.equal(ctx.record().endReason, '1 分のあいだ使われなかった');
 });
 
+test('前の返事の hold が、次の入力の begin より後に届いたら（at が作業の始まりより前なら）、その作業を上書きせず、hold が切れても終わらせない', async (t) => {
+  const ctx = await setUp(t);
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  ctx.start('');
+  await untilReady(ctx);
+  // 返事が終わって、読み上げがエンジンの用意を待っている間に、次の入力を送った
+  const repliedAt = Date.now();
+  advance(t, CHECK_MS);
+  await ask(ctx.paths, { type: 'begin', session: 'S1', at: Date.now() });
+  const hold = await connectTo(ctx.paths);
+  hold.socket.write(line({ type: 'hold', session: 'S1', at: repliedAt }));
+  await until(() => hold.lines.length === 1, 'hold');
+  assert.deepEqual([(await statusOf(ctx)).working, (await statusOf(ctx)).holds], [1, 1]);
+  hold.socket.destroy();
+  await untilAnswer(async () => (await statusOf(ctx)).holds === 0, 'hold が切れる');
+  assert.equal((await statusOf(ctx)).working, 1, '次の作業は続く');
+  await ask(ctx.paths, { type: 'end', session: 'S1', at: repliedAt });
+  assert.equal((await statusOf(ctx)).working, 1, '前の返事の end でも、次の作業は続く');
+  // 次の返事が終わった
+  advance(t, CHECK_MS);
+  await ask(ctx.paths, { type: 'end', session: 'S1', at: Date.now() });
+  assert.equal((await statusOf(ctx)).working, 0);
+});
+
 test('begin の at（入力を送った時刻）が届いた時刻より前でも、そのあとに終わった返事の end で終わらせる。at が数でなければ、ないものとする', async (t) => {
   const ctx = await setUp(t);
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });

@@ -205,7 +205,7 @@ class EngineHold {
 }
 
 /** 見張り役に hold を送る。最初の答えが届いたら、EngineHold を返す。見張り役がいないとき、答えがないときは null */
-async function openHold(paths, session) {
+async function openHold(paths, session, at) {
   const socket = await connect(paths.keeperSocket, REQUEST_TIMEOUT_MS);
   if (socket === null) return null;
   return new Promise((resolve) => {
@@ -216,7 +216,7 @@ async function openHold(paths, session) {
     }, REQUEST_TIMEOUT_MS);
     exchange(
       socket,
-      { type: 'hold', session },
+      { type: 'hold', session, at },
       (answer) => {
         const state = typeof answer?.state === 'string' ? answer.state : GONE;
         if (hold !== null) {
@@ -271,10 +271,10 @@ async function startKeeper(engine, dataDir, env, session) {
 }
 
 /** 起動した見張り役が待ち受けを始めるのを待って、hold を送る。LISTEN_WAIT_MS のうちにつながらなければ null */
-async function openHoldWhenListening(paths, session) {
+async function openHoldWhenListening(paths, session, at) {
   const deadline = Date.now() + LISTEN_WAIT_MS;
   while (Date.now() < deadline) {
-    const hold = await openHold(paths, session);
+    const hold = await openHold(paths, session, at);
     if (hold !== null) return hold;
     await sleep(LISTEN_POLL_MS);
   }
@@ -323,12 +323,13 @@ async function beginWork(engine, dataDir, env, session, at) {
  * 見張り役が止めている途中なら、止め終わるのを待ってから起動し直す。
  * EngineHold を返す（待ったあとの状態は state。上限を超えたら starting のまま。見張り役は起動を続ける）。
  * 見張り役につながらないとき（利用者のエンジンが動いている、自動では起動できないなど）は null。
+ * at は返事が終わった時刻（見張り役は、それより後に始まった作業を、この hold で上書きも終わらせもしない）。
  * 返した EngineHold は、読み上げが終わったら close() する
  */
-async function holdEngine(engine, dataDir, env, session) {
+async function holdEngine(engine, dataDir, env, session, at) {
   const paths = enginePaths(dataDir, engine);
   const deadline = Date.now() + engine.startWaitSeconds * 1000;
-  let hold = await openHold(paths, session);
+  let hold = await openHold(paths, session, at);
   if (hold?.state === KeeperState.STOPPING) {
     await hold.waitGone(STOPPING_WAIT_MS);
     hold.close();
@@ -337,7 +338,7 @@ async function holdEngine(engine, dataDir, env, session) {
   if (hold === null) {
     if (!canAutoStart(engine, paths, env) || (await probeEngine(engine)) !== PortState.NONE) return null;
     if (!(await startKeeper(engine, dataDir, env, session))) return null;
-    hold = await openHoldWhenListening(paths, session);
+    hold = await openHoldWhenListening(paths, session, at);
     if (hold === null) return null;
   }
   await hold.waitReady(deadline - Date.now());

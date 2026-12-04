@@ -247,9 +247,9 @@ test('beginWork() は、見張り役がいなくて、起動しないとき（�
 test('holdEngine() は、見張り役に hold を送ってつながったままにし、動いていればすぐ返す。close() で切る', async (t) => {
   const ctx = await setUp(t);
   const keeper = await startFakeKeeper(t, ctx.dataDir, VOICEVOX, { hold: ANSWER.send('ready') });
-  const hold = await client.holdEngine(VOICEVOX, ctx.dataDir, {}, 'S1');
+  const hold = await client.holdEngine(VOICEVOX, ctx.dataDir, {}, 'S1', 1234);
   assert.equal(hold.state, 'ready');
-  assert.deepEqual(keeper.messages, [{ type: 'hold', session: 'S1' }]);
+  assert.deepEqual(keeper.messages, [{ type: 'hold', session: 'S1', at: 1234 }], '返事が終わった時刻を付ける');
   await pause(20);
   assert.deepEqual(keeper.closed, [], 'つながったまま');
   hold.close();
@@ -305,7 +305,7 @@ test('holdEngine() は、見張り役が止めている途中なら、止め終�
   const ctx = await setUp(t);
   const stopping = await startFakeKeeper(t, ctx.dataDir, VOICEVOX, { hold: ANSWER.send('stopping') });
   ctx.onSpawn(spawned, { hold: ANSWER.send('ready') });
-  const holding = h.track(client.holdEngine(VOICEVOX, ctx.dataDir, {}, 'S1'));
+  const holding = h.track(client.holdEngine(VOICEVOX, ctx.dataDir, {}, 'S1', 1234));
   await until(() => stopping.connections.length === 1, 'hold');
   await pause(20);
   assert.deepEqual(fake.spawned, [], '止め終わるまでは起動しない');
@@ -313,7 +313,7 @@ test('holdEngine() は、見張り役が止めている途中なら、止め終�
   const hold = await holding.promise;
   assert.equal(hold.state, 'ready');
   assert.deepEqual(fake.spawned[0].args, [KEEPER, 'voicevox', 'S1']);
-  assert.deepEqual(ctx.keepers.voicevox.messages, [{ type: 'hold', session: 'S1' }]);
+  assert.deepEqual(ctx.keepers.voicevox.messages, [{ type: 'hold', session: 'S1', at: 1234 }], '起動し直した見張り役にも、返事が終わった時刻を付ける');
   hold.close();
 });
 

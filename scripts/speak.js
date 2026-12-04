@@ -96,15 +96,15 @@ async function main() {
   // 読み上げが動かない OS では、何もせずに終わる（使う声を選ぶのは、ロックを取ってから）
   if (!getOsVoice()) return;
   try {
-    await readReply(dataDir, input, sessionId);
+    await readReply(dataDir, input, sessionId, repliedAt);
   } finally {
     // 返事が終わった。読まなかったときも、このセッションの作業が終わったと、見張り役に知らせる
     await endWork(dataDir, sessionId, repliedAt);
   }
 }
 
-/** 返事を読み上げる */
-async function readReply(dataDir, input, sessionId) {
+/** 返事を読み上げる。repliedAt は返事が終わった時刻 */
+async function readReply(dataDir, input, sessionId, repliedAt) {
   const workDir = getWorkDir(dataDir);
 
   // その返事の作業の場所。返事の文章がなくて読まないときも、書き留めは先に取り出す（次の返事の分に混ざらないため）。
@@ -162,7 +162,7 @@ async function readReply(dataDir, input, sessionId) {
   queue.register();
   // 使う声のエンジンを用意する（止まっていれば起動し、起動の途中なら待つ。reject しない）。順番待ちに並ぶ前に行う（ほかのタブの読み上げを
   // 待たせない）。読み上げの間、見張り役につながったままにする
-  const prepared = await prepareVoice(process.env, sessionId);
+  const prepared = await prepareVoice(process.env, sessionId, repliedAt);
   try {
     if (!(await queue.acquire())) return;
     // 順番待ちのあいだにオフにされていたら、読まずに終わる（ロックは finally で返す）。

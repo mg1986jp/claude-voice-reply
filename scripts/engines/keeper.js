@@ -31,9 +31,10 @@
  *                                         このエンジンを使っていないセッションからは受けない（どのタブの返事でも、全部の見張り役に送られるため）。
  *                                         at は返事が終わった時刻で、それより後に始まった作業（読み上げの途中に送った次の入力）は終わらせない。
  *                                         at のない end（セッションが終わった）は、そのセッションの作業を終わらせる
- *   { type: 'hold', session }             読み上げの間、つながったままにする。begin と同じく作業中とし、つながりが切れたら end と同じにする
- *                                         （ただし、そのあとに begin が来ていれば、その作業は終わらせない）。止めている途中なら、
- *                                         止め終えるまでつないでおく（読み上げは、切れたのを見てから起動し直す）。
+ *   { type: 'hold', session, at }         読み上げの間、つながったままにする。begin と同じく作業中とし、つながりが切れたら end と同じにする
+ *                                         （ただし、そのあとに begin が来ていれば、その作業は終わらせない）。at は返事が終わった時刻で、
+ *                                         それより後に始まった作業（次の入力の begin が、hold より先に届いたとき）があれば、上書きも終わらせもしない。
+ *                                         止めている途中なら、止め終えるまでつないでおく（読み上げは、切れたのを見てから起動し直す）。
  *                                         状態が変わるたびに、{ state } の行を送る。読み上げのプロセスが落ちても、OS がつながりを切るので残らない
  *   { type: 'wait' }                      起動している途中なら、起動し終わる（か、止まる）まで待ってから答える
  *   { type: 'release', session }          そのセッションは、もうこのエンジンを使わない（使う声が、ほかのエンジンの声に変わった）。
@@ -438,7 +439,7 @@ class EngineKeeper {
         return;
       }
       case 'hold':
-        this.#hold(session, socket);
+        this.#hold(session, socket, requestTime(request) ?? Infinity);
         return;
       case 'wait':
         this.#wait(socket);
@@ -498,15 +499,18 @@ class EngineKeeper {
 
   /**
    * 読み上げの間、つながったままにする。つながりが切れたら作業が終わったものとし、止めることが決まっていれば止める。
-   * 止めている途中なら、stopping を知らせ、止め終えるまでつないでおく（読み上げは、切れたのを見てから起動し直す）
+   * 止めている途中なら、stopping を知らせ、止め終えるまでつないでおく（読み上げは、切れたのを見てから起動し直す）。
+   * at は返事が終わった時刻。読み上げは、エンジンの用意（取り残しの片付けなど）を待ってから hold を送るので、その間に
+   * 次の入力の begin が先に届いていれば（作業が at より後に始まっていれば）、その作業を上書きせず、hold が切れても終わらせない
    */
-  #hold(session, socket) {
+  #hold(session, socket, at) {
     if (this.#state === KeeperState.STOPPING) {
       this.#holds.set(socket, session);
       send(socket, { state: this.#state });
       return;
     }
-    const id = this.#beginWork(session);
+    const current = this.#work.get(session);
+    const id = current !== undefined && current.since > at ? null : this.#beginWork(session);
     this.#holds.set(socket, session);
     send(socket, { state: this.#state });
     socket.once('close', () => {

@@ -306,7 +306,7 @@ test('prepareVoice() は、データフォルダがないとき、読み上げ�
 test('prepareVoice() は、使う声のエンジンでない見張り役に release を送り、使う声のエンジンの見張り役につながったままにする', async (t) => {
   // [VOICE_REPLY_ENGINE, AivisSpeech Engine の見張り役に届く命令, VOICEVOX ENGINE の見張り役に届く命令, hold の状態]
   const cases = [
-    ['voicevox', [{ type: 'release', session: 'S1' }], [{ type: 'hold', session: 'S1' }], 'ready'],
+    ['voicevox', [{ type: 'release', session: 'S1' }], [{ type: 'hold', session: 'S1', at: 1234 }], 'ready'],
     ['os', [{ type: 'release', session: 'S1' }], [{ type: 'release', session: 'S1' }], null],
   ];
   for (const [choice, toAivis, toVoicevox, holdState] of cases) {
@@ -315,7 +315,7 @@ test('prepareVoice() は、使う声のエンジンでない見張り役に rele
     routeSockets(t, macRoutes(dataDir));
     const aivis = await startFakeKeeper(t, dataDir, findEngine('aivisspeech'));
     const voicevox = await startFakeKeeper(t, dataDir, findEngine('voicevox'), { hold: ANSWER.send('ready') });
-    const prepared = await prepareVoice({ CLAUDE_PLUGIN_DATA: dataDir, VOICE_REPLY_ENGINE: choice }, 'S1');
+    const prepared = await prepareVoice({ CLAUDE_PLUGIN_DATA: dataDir, VOICE_REPLY_ENGINE: choice }, 'S1', 1234);
     assert.deepEqual(aivis.messages, toAivis, `${choice}: AivisSpeech Engine`);
     assert.deepEqual(voicevox.messages, toVoicevox, `${choice}: VOICEVOX ENGINE`);
     assert.equal(prepared.hold?.state ?? null, holdState, choice);
