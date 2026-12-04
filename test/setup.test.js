@@ -18,10 +18,11 @@ const path = require('node:path');
 const h = require('./helpers');
 const { startFakeEngine, closedUrl } = require('./fixtures/fake-engine');
 const { ENGINES } = require('../scripts/engines/catalog');
-const { enginePaths, readState } = require('../scripts/engines/engine-files');
+const { enginePaths, readState, runnableEngine, isReplacing } = require('../scripts/engines/engine-files');
 const { assetFor, findProblems } = require('../scripts/engines/installer');
 const { PortState } = require('../scripts/engines/probe');
 const { canAutoStart } = require('../scripts/engines/keeper-client');
+const { readReplaceState, retryAt } = require('../scripts/engines/replacer');
 const text = require('../scripts/engines/setup-text');
 
 const SETUP = path.join(__dirname, '..', 'scripts', 'setup.js');
@@ -92,16 +93,22 @@ function messageOf(result) {
 /**
  * テストの中で組み立てる、エンジンの様子（setup.js が集めるものと同じ形）。
  * 自動で起動できるか（autoStart）は、setup.js と同じく canAutoStart() で決める（Mac として動かすので、ソケットのパスの長さは、
- * テストを流している PC の一時フォルダで変わる。setup.js は VOICE_REPLY_ の環境変数を受け継がずに動く）
+ * テストを流している PC の一時フォルダで変わる。setup.js は VOICE_REPLY_ の環境変数を受け継がずに動く）。
+ * 起動する版と入れ替えの様子（current、replacing、replace、replaceRetryAt）も、setup.js と同じく、データフォルダのファイルから読む
  */
 const viewOf = (engine, dataDir, fields = {}) => {
   const paths = enginePaths(dataDir, engine, 'darwin');
+  const replace = readReplaceState(paths);
   return {
     engine,
     paths,
     asset: assetFor(engine, 'darwin', 'x64'),
     installing: false,
     installed: false,
+    current: runnableEngine(engine, paths, 'darwin'),
+    replacing: isReplacing(paths),
+    replace,
+    replaceRetryAt: retryAt(replace),
     state: null,
     port: PortState.NONE,
     keeper: null,
@@ -256,6 +263,69 @@ test('install は、前提が足りないときは、何が足りないかと、
     assert.ok(problems.length > 0, label);
     assert.equal(messageOf(result), text.problemsText(VOICEVOX, problems), label);
     assert.deepEqual(result.spawned, [], label);
+  }
+});
+
+/** 古い版（1.2.0）の AivisSpeech Engine */
+const OLD_AIVIS = { ...AIVISSPEECH, version: '1.2.0' };
+/** 古い版を入れて確かめ終えたことにする（プラグインを更新して、表の版が上がったとき） */
+const plantOld = (dataDir) => plantEngine(dataDir, OLD_AIVIS, { status: 'done', version: '1.2.0', installDir: enginePaths(dataDir, OLD_AIVIS, 'darwin').install });
+/** 起動を頼まれた子プロセスの、コマンド、引数、作業中のフォルダ、切り離すか */
+const spawnedOf = (result) => result.spawned.map((child) => [child.command, child.args, child.options.cwd, child.options.detached]);
+
+test('一覧は、古い版が入っているときの入れ替えの様子（前提が足りない、失敗、やり直す時刻）を、データフォルダから集めて出す', async (t) => {
+  const dataDir = newDataDir(t);
+  const paths = plantOld(dataDir);
+  fs.writeFileSync(paths.replaceState, JSON.stringify({ version: '1.3.0', status: 'failed', error: '落とせなかった。', failures: 2, finishedAt: new Date().toISOString() }));
+  const result = await runSetup(t, { dataDir });
+  const views = [viewOf(AIVISSPEECH, dataDir, { state: readState(paths) }), viewOf(VOICEVOX, dataDir)];
+  assert.ok(views[0].replaceRetryAt > Date.now(), '2 回続けて失敗したので、やり直すまで間をあけている');
+  assert.equal(messageOf(result), text.listText(views, MACHINE));
+});
+
+test('install は、古い版が入っていれば、前提を確かめてから、入れ替えの処理をフックから切り離して起動する（古い版がポートで動いていても）', async (t) => {
+  const running = await startFakeEngine(t);
+  for (const routes of [{}, { 'http://127.0.0.1:10101': running.url }]) {
+    const dataDir = newDataDir(t);
+    plantOld(dataDir);
+    const result = await runSetup(t, { input: inputWith({ command_args: 'aivisspeech install' }), dataDir, pc: { routes } });
+    assert.equal(messageOf(result), text.replaceStartedText(viewOf(AIVISSPEECH, dataDir)));
+    assert.deepEqual(spawnedOf(result), [[process.execPath, [WORKER, 'aivisspeech', 'replace'], dataDir, true]]);
+  }
+});
+
+test('install は、古い版が入っていても、入れ替えの処理を起動できなかったら、前提が足りなければ、すでに入れ替えている途中なら、そのことを伝える', async (t) => {
+  // [説明, データフォルダを用意する関数, 偽の PC, 期待する文, 起動を頼んだ子プロセスの数]
+  const cases = [
+    ['起動できない', plantOld, { spawnEvent: 'error' }, () => 'AivisSpeech Engine を 1.3.0 に入れ替える処理を起動できなかった。何も落としていない。', 1],
+    [
+      '前提が足りない',
+      plantOld,
+      { freeBytes: 1e9 },
+      (dataDir) => text.problemsText(AIVISSPEECH, findProblems(AIVISSPEECH, enginePaths(dataDir, AIVISSPEECH, 'darwin'), { platform: 'darwin', arch: 'x64', release: 25, freeBytes: 1e9, canExtract: true })),
+      0,
+    ],
+    [
+      'すでに入れ替えている途中（印の pid のプロセスが動いている）',
+      (dataDir) => fs.writeFileSync(plantOld(dataDir).replaceLock, `${process.pid}`),
+      {},
+      (dataDir) => text.alreadyReplacingText(viewOf(AIVISSPEECH, dataDir)),
+      0,
+    ],
+    [
+      '表の版が入っていて、入れ替えの処理が古い版のフォルダを消しているだけなら、入っていると知らせる',
+      (dataDir) => fs.writeFileSync(plantInstalled(dataDir, AIVISSPEECH).replaceLock, `${process.pid}`),
+      {},
+      (dataDir) => text.installedText(viewOf(AIVISSPEECH, dataDir, { installed: true }), MACHINE),
+      0,
+    ],
+  ];
+  for (const [label, prepare, pc, expected, spawns] of cases) {
+    const dataDir = newDataDir(t);
+    prepare(dataDir);
+    const result = await runSetup(t, { input: inputWith({ command_args: 'aivisspeech install' }), dataDir, pc });
+    assert.equal(messageOf(result), expected(dataDir), label);
+    assert.equal(result.spawned.length, spawns, label);
   }
 });
 
