@@ -566,11 +566,21 @@ test('resolveSavedStyle() は、選んだ声を、声の一覧の中で読み上
   };
   const saved = { engine: 'voicevox', speakerUuid: 'zundamon-uuid', styleId: 22, speakerName: 'ずんだもん', styleName: 'ささやき', osVoice: null };
   const style = (id, name) => ({ id, name, speakerUuid: 'zundamon-uuid', speakerName: 'ずんだもん' });
+  // 保存した話者がいない新しい版の、ほかの話者（先頭のスタイルと、エンジンの既定のスタイル（表の defaultStyleId）を、この順に持つ）
+  const defaultId = voicevox.voice.defaultStyleId;
+  const metanStyles = [
+    { name: 'あまあま', id: 901, type: 'streaming_talk' },
+    { name: 'ノーマル', id: defaultId, type: 'streaming_talk' },
+  ];
+  const metan = { name: '四国めたん', speaker_uuid: 'metan-uuid', styles: metanStyles };
+  const metanStyle = (id, name) => ({ id, name, speakerUuid: 'metan-uuid', speakerName: '四国めたん' });
   // [説明, 選んだ声, 声の一覧, 返すスタイル]
   const cases = [
     ['保存したスタイルがあれば、それ', saved, [zundamon], style(22, 'ささやき')],
     ['なければ、同じ話者で同じ名前のスタイル', { ...saved, styleId: 76 }, [zundamon], style(22, 'ささやき')],
     ['名前もなければ、同じ話者の最初のスタイル', { ...saved, styleId: 1, styleName: 'あまあま' }, [zundamon], style(3, 'ノーマル')],
+    ['保存した話者がいなければ、エンジンの既定のスタイル（先頭でなくても）', saved, [metan], metanStyle(defaultId, 'ノーマル')],
+    ['保存した話者も既定のスタイルもなければ、先頭のスタイル', saved, [{ ...metan, styles: metanStyles.slice(0, 1) }], metanStyle(901, 'あまあま')],
     ['使えるスタイルがない', saved, [], null],
   ];
   for (const [label, savedVoice, speakers, expected] of cases) {
