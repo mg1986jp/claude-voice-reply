@@ -414,8 +414,12 @@ test('replace は、前の版への入れ替えに失敗した記録があって
 test('replace は、古い版のフォルダを消せなかったら理由を書き、次の replace で消し直す', async (t) => {
   const ctx = await setUp(t);
   const restore = h.hookFs('rmSync', { [ctx.oldPaths.install]: { other: h.throws('EBUSY') } });
-  await ctx.run();
-  restore();
+  try {
+    await ctx.run();
+  } finally {
+    // 失敗しても、差し替えた fs.rmSync を残さない（2 回目の replace と、あとのテストは本物で消す）
+    restore();
+  }
   assert.equal(files.isInstalled(ctx.paths, ctx.engine), true, '表の版に切り替えた');
   assert.equal(ctx.replaceState().oldRemoveError, 'EBUSY: injected by test');
   assert.equal(fs.existsSync(ctx.oldPaths.install), true);
