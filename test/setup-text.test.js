@@ -47,6 +47,7 @@ function viewOf(engine, machine, fields = {}) {
     port: PortState.NONE,
     keeper: null,
     autoStart: true,
+    customUrl: false,
     record: null,
     idleMinutes: engine.idleMinutes,
     ...fields,
@@ -612,4 +613,15 @@ test('入れ替え始めたとき、すでに入れ替えている途中のと�
   );
   assert.equal(text.alreadyReplacingText(outdatedView({ replace: { step: 'waiting' } })), [`AivisSpeech Engine は、いま 1.3.0 に入れ替えている途中（${WAITING_LABEL}）。`, PROGRESS].join('\n'));
   assert.equal(text.alreadyReplacingText(outdatedView()), ['AivisSpeech Engine は、いま 1.3.0 に入れ替えている途中（落としている）。', PROGRESS].join('\n'), '記録がまだない');
+});
+
+test('URL を変えているので古い版を入れ替えないときの文は、変えている環境変数と、入れ替えなかったことと、入れ替えるときにすることを出す', () => {
+  assert.equal(
+    text.customUrlText(outdatedView()),
+    [
+      'AivisSpeech Engine は、VOICE_REPLY_AIVIS_URL を初期値から変えているので、1.2.0 から 1.3.0 に入れ替えなかった（URL を変えているエンジンには触らない）。何も落としていない。',
+      '  入れ替えるときは、VOICE_REPLY_AIVIS_URL を外してから、もう一度入れる',
+      '  入れる：/voice-reply:setup aivisspeech install',
+    ].join('\n'),
+  );
 });

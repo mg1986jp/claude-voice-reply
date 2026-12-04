@@ -34,6 +34,7 @@
  *   port        エンジンのポートで動いているもの（probe.js の PortState）
  *   keeper      見張り役の状態（keeper-client.js の keeperStatus()）。見張り役がいないときは null
  *   autoStart   自動で起動できるか（keeper-client.js の canAutoStart()。setup を打ったタブの環境変数で決まる）
+ *   customUrl   エンジンの URL（VOICE_REPLY_（接頭辞）_URL）を初期値から変えているか（engine-voice.js の usesCustomUrl()。setup を打ったタブの環境変数で決まる）
  *   record      見張り役の記録（keeper-record.js の readRecord()）。ないときは null
  *   idleMinutes 使われなくなってから止めるまでの時間（分。keeper.js の keeperMinutes()。setup を打ったタブの環境変数で決まる）。
  *               見張り役が動いているときは、見張り役の状態の idleMinutes を先に使う
@@ -140,6 +141,11 @@ function replacingNote(view) {
     `  入れ替えている間も、${view.current.engine.version} で読む` +
     `（${view.engine.version} を起動して確かめる間（数十秒から数分）だけは、エンジンの声を使えず、OS の声で読む）`
   );
+}
+
+/** エンジンの URL を変える環境変数の名前 */
+function urlEnvName(engine) {
+  return `VOICE_REPLY_${engine.voice.envPrefix}_URL`;
 }
 
 /** エンジンのポートの様子のことば */
@@ -461,6 +467,17 @@ function replaceStartedText(view) {
   ].join('\n');
 }
 
+/** URL を変えているので、古い版を入れ替えないときの文（/voice-reply:setup （エンジン名） install で、古い版が入っているとき） */
+function customUrlText(view) {
+  const { engine } = view;
+  return [
+    `${engine.displayName} は、${urlEnvName(engine)} を初期値から変えているので、${view.current.engine.version} から ${engine.version} に入れ替えなかった` +
+      '（URL を変えているエンジンには触らない）。何も落としていない。',
+    `  入れ替えるときは、${urlEnvName(engine)} を外してから、もう一度入れる`,
+    ...commandLines([['入れる', installCommand(engine)]]),
+  ].join('\n');
+}
+
 /** すでに入れ替えている途中のときの文 */
 function alreadyReplacingText(view) {
   return [
@@ -521,6 +538,7 @@ module.exports = {
   installedText,
   replaceStartedText,
   alreadyReplacingText,
+  customUrlText,
   alreadyInstallingText,
   foundRunningText,
   portBusyText,

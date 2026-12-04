@@ -62,14 +62,15 @@ const inputWith = (fields) => JSON.stringify({ hook_event_name: 'UserPromptExpan
  *   pc        偽の PC の値を変える（PC に足す）
  *   dataDir   データフォルダ（初期値は、まだないフォルダ）
  *   fixtures  一緒に読み込む道具
+ *   env       フックに足す環境変数（VOICE_REPLY_ の環境変数は、ほかには受け継がない）
  */
-async function runSetup(t, { input = inputWith({ command_args: '' }), pc = {}, dataDir, fixtures = [] } = {}) {
+async function runSetup(t, { input = inputWith({ command_args: '' }), pc = {}, dataDir, fixtures = [], env = {} } = {}) {
   const workDir = h.makeWorkDir(t);
   const spawnLog = path.join(workDir, 'spawn.log');
   fs.writeFileSync(spawnLog, '');
   const config = { ...PC, blockedUrl: await closedUrl(), spawnLog, ...pc };
   const result = await runNode(['--require', FAKE_SETUP, ...fixtures.flatMap((fixture) => ['--require', fixture]), SETUP], {
-    env: { ...h.envWithoutVoiceReply(), CLAUDE_PLUGIN_DATA: dataDir, FAKE_SETUP: JSON.stringify(config) },
+    env: { ...h.envWithoutVoiceReply(), CLAUDE_PLUGIN_DATA: dataDir, FAKE_SETUP: JSON.stringify(config), ...env },
     input,
   });
   /** 起動を頼まれた子プロセス */
@@ -114,6 +115,7 @@ const viewOf = (engine, dataDir, fields = {}) => {
     port: PortState.NONE,
     keeper: null,
     autoStart: canAutoStart(engine, paths, {}),
+    customUrl: false,
     record: null,
     idleMinutes: engine.idleMinutes,
     ...fields,
@@ -352,6 +354,16 @@ test('install は、古い版が入っていても、入れ替えの処理を起
     assert.equal(messageOf(result), expected(dataDir), label);
     assert.equal(result.spawned.length, spawns, label);
   }
+});
+
+test('install は、古い版が入っていても、VOICE_REPLY_（接頭辞）_URL を変えているエンジンは入れ替えず、その理由を出す（URL を変えたエンジンには触らない）', async (t) => {
+  const dataDir = newDataDir(t);
+  const paths = plantOld(dataDir);
+  const env = { VOICE_REPLY_AIVIS_URL: 'http://127.0.0.1:10199' };
+  const result = await runSetup(t, { input: inputWith({ command_args: 'aivisspeech install' }), dataDir, env });
+  assert.equal(messageOf(result), text.customUrlText(viewOf(AIVISSPEECH, dataDir)));
+  assert.deepEqual(result.spawned, [], '入れ替えの処理は起動しない');
+  assert.equal(fs.existsSync(paths.replaceState), false, '何も書かない');
 });
 
 test('思いがけない例外が起きても、終了コード 0 で終わる', async (t) => {

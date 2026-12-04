@@ -14,8 +14,8 @@
  *                               古い版が入っていれば（プラグインの更新で表の版が上がったとき）、前提を確かめてから、入れ替えの処理
  *                               （setup-worker.js の replace。engines/replacer.js）を起動する（読み上げで使うときに自動で始まる入れ替えを、
  *                               今すぐ始める。続けて失敗して間をあけている間でも始める）。ポートで動いていても始めるのは、古い版を見張り役が
- *                               動かしているときだけ。利用者が起動したエンジンがポートで動いているときと、ほかのものがポートを使っているときは、
- *                               入れ替えない（利用者のエンジンには触らない）
+ *                               動かしているときだけ。利用者が起動したエンジンがポートで動いているとき、ほかのものがポートを使っているとき、
+ *                               VOICE_REPLY_（接頭辞）_URL を変えているときは、入れ替えない（利用者のエンジンと、URL を変えたエンジンには触らない）
  *   status                      進み具合と結果。落とさない
  *
  * エンジンは engines/catalog.js の表から引き、エンジンの名前で分ける書き方をしない。
@@ -38,6 +38,7 @@ const { readReplaceState, retryAt } = require('./engines/replacer');
 const { readRecord } = require('./engines/keeper-record');
 const { keeperMinutes } = require('./engines/keeper');
 const text = require('./engines/setup-text');
+const engineVoice = require('./voices/engine-voice');
 
 const WORKER = path.join(__dirname, 'setup-worker.js');
 
@@ -83,6 +84,7 @@ async function engineView(engine, dataDir, machine) {
     port: await probeEngine(engine),
     keeper: await keeperStatus(engine, dataDir),
     autoStart: canAutoStart(engine, paths, process.env),
+    customUrl: engineVoice.usesCustomUrl(engine, process.env),
     record: readRecord(paths),
     idleMinutes: keeperMinutes(engine, process.env).idle,
   };
@@ -114,6 +116,8 @@ async function install(engine, dataDir, machine) {
   if (view.installing) return text.alreadyInstallingText(engine);
   if (view.installed) return text.installedText(view, machine);
   const outdated = view.current !== null;
+  // URL を変えているエンジンには触らない
+  if (outdated && view.customUrl) return text.customUrlText(view);
   // ポートで動いていても入れ替えを始めるのは、古い版を見張り役が動かしているときだけ（入れ替えは、見張り役が止まるのを待ってから確かめる）。
   // 利用者が起動したエンジン（見張り役がいない）と、ほかのもの（OTHER）には触らない
   const managed = outdated && view.keeper !== null;
