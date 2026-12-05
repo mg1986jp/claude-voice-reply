@@ -1,0 +1,500 @@
+#!/usr/bin/env node
+/**
+ * 本物のエンジンを、setup の install と同じ流れで落として入れ、起動して読ませて確かめる（issue #50。.github/workflows/real-engine.yml が動かす）
+ *
+ *   node .github/scripts/real-engine/check.js （エンジン名） [（Node の CPU の種類。arm64 か x64）]
+ *
+ * CPU の種類を付けたときは、この Node の CPU の種類（process.arch）が違えば、何もせずに失敗にする。落とす配布物は process.arch で決まる
+ * （scripts/engines/installer.js の assetFor()）ので、Rosetta で x64 の配布物を確かめるジョブが、arm64 の配布物を確かめてしまわないようにする。
+ *
+ * 流れ（通らなかったときに、どの段で止まったかが分かるよう、段ごとにログを分け、失敗には段の名前を付ける）:
+ *   1. 入れる：フック（scripts/setup.js）に「（名前） install」を渡す。フックが前提を確かめ、入れる処理（scripts/setup-worker.js）を
+ *      切り離して起動する。入れる処理は、落とす、sha256 で照らす、展開する、起動して /version・/engine_manifest・/speakers を確かめる、
+ *      止める、を行う（scripts/engines/installer.js）。state.json の step が変わったところで、段の時間を区切る
+ *   2. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか
+ *   3. 起動する：scripts/engines/launched-engine.js で起動し、/version が応答するまで待つ
+ *   4. 確かめる：/version が表の版か、/engine_manifest の uuid が表の uuid か（scripts/engines/probe.js も）、/speakers に表の初期の声があるか
+ *   5. 前もって読み込む：/initialize_speaker（scripts/voices/engine-voice.js の preload()）
+ *   6. 読ませる：初期の声で 1 文を読む（engine-voice.js の speak()。/speakers → /audio_query → /synthesis）。音は鳴らさず、WAV の形を確かめる
+ *   7. 止める：launched-engine.js の stop()。プロセスとポートが残っていないか
+ *
+ * プラグインのコードは直さずに使う。差し替えるのは、音を鳴らす部品（scripts/lib/wav-player.js の createWavPlayer）だけで、
+ * 鳴らす代わりに WAV を受け取る。エンジンへの要求は、fetch を包んで、行き先（パスだけ。読む文章は出さない）、応答、かかった時間をログに出す
+ * （preload() と speak() は、失敗の理由を返さないため）。
+ * データフォルダ（CLAUDE_PLUGIN_DATA）は、実行環境の一時フォルダ（RUNNER_TEMP）の下にする。
+ * 段ごとにかかった時間は、ログの終わりと、ジョブの概要（GITHUB_STEP_SUMMARY）に出す。通らなかったときは、state.json、engine.log
+ * （エンジンの標準エラー出力）、エンジンが自分で書くログ（表の logFiles）もログに出す。
+ *
+ * このファイルは scripts/ の外に置くので、カバレッジ（npm run test:coverage は scripts/ の下だけを数える）には入らない。
+ */
+'use strict';
+
+const childProcess = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { promisify } = require('node:util');
+
+const execFile = promisify(childProcess.execFile);
+const REPO = path.resolve(__dirname, '..', '..', '..');
+
+// 音を鳴らす部品を、WAV を受け取る偽物に差し替える。engine-voice.js は、読み込むときに createWavPlayer を取り出すので、その前に差し替える
+const wavPlayer = require('../../../scripts/lib/wav-player');
+
+const capturedWavs = [];
+wavPlayer.createWavPlayer = () => ({
+  async play(file) {
+    capturedWavs.push(fs.readFileSync(file));
+    return { played: true, started: true };
+  },
+  stop() {},
+  close() {},
+});
+
+const { findEngine } = require('../../../scripts/engines/catalog');
+const { enginePaths, readState } = require('../../../scripts/engines/engine-files');
+const { LaunchedEngine } = require('../../../scripts/engines/launched-engine');
+const { PortState, engineUrl, probeEngine } = require('../../../scripts/engines/probe');
+const engineVoice = require('../../../scripts/voices/engine-voice');
+
+/** 入れる処理（フックから、入れ終わるまで）を待つ上限。ジョブの上限（20 分）より短くし、段の名前を付けて失敗にする */
+const INSTALL_TIMEOUT_MS = 12 * 60 * 1000;
+/** フックが入れる処理を起動してから、state.json ができるまでを待つ上限 */
+const STATE_APPEAR_TIMEOUT_MS = 30 * 1000;
+/** state.json を読む間隔 */
+const STATE_POLL_MS = 250;
+/** 起動してから /version が応答するまで待つ上限（installer.js と同じ） */
+const START_TIMEOUT_MS = 5 * 60 * 1000;
+/** 起動を待つ間に /version を問い合わせる間隔 */
+const START_POLL_MS = 250;
+/** エンジンへの 1 つの要求を待つ上限 */
+const REQUEST_TIMEOUT_MS = 60 * 1000;
+/** 止めたあと、プロセスとポートがなくなるまで待つ上限 */
+const STOPPED_TIMEOUT_MS = 20 * 1000;
+/** ps と PowerShell の出力の上限 */
+const MAX_BUFFER = 16 * 1024 * 1024;
+/** 読ませる文 */
+const SENTENCE = '本物のエンジンで、読み上げを確かめています。';
+/** 読ませた WAV の長さとして、ありえる範囲（秒） */
+const WAV_SECONDS_RANGE = [1, 20];
+/** 通らなかったときにログに出す、ログの終わりの行数 */
+const LOG_LINES = 400;
+
+/** 段の名前（ログ、概要、失敗の見出しに出す） */
+const PHASES = {
+  hook: '1-0 フック（前提の確かめ）',
+  download: '1-1 落とす（sha256 で照らす）',
+  extract: '1-2 展開する',
+  start: '1-3 入れる処理の起動と確かめと停止',
+  installed: '2 入れる処理が止めたあと',
+  launch: '3 起動する',
+  verify: '4 確かめる',
+  preload: '5 前もって読み込む',
+  synthesis: '6 読ませる',
+  stop: '7 止める',
+};
+
+/** Windows で、データフォルダの下の実行ファイルで動いているプロセスを「pid|パス」の行で出す */
+const WINDOWS_PROCESSES_SCRIPT = `
+$root = $env:REAL_ENGINE_ROOT
+Get-Process -ErrorAction SilentlyContinue | ForEach-Object {
+  $p = $null
+  try { $p = $_.Path } catch {}
+  if ($p -and $p.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { "$($_.Id)|$p" }
+}
+`;
+
+/** どの段で通らなかったかを持つ失敗 */
+class CheckError extends Error {
+  constructor(phase, message) {
+    super(message);
+    this.phase = phase;
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function log(message) {
+  console.log(message);
+}
+
+/** ログの折りたたみ（GitHub Actions の ::group::）の中で fn を動かす */
+async function group(title, fn) {
+  log(`::group::${title}`);
+  try {
+    return await fn();
+  } finally {
+    log('::endgroup::');
+  }
+}
+
+/** ミリ秒を、小数 1 桁の秒にする */
+function seconds(ms) {
+  return ms === null || ms === undefined ? null : Number((ms / 1000).toFixed(1));
+}
+
+/** 表の場所の書き方（~ と %名前%）を、この PC のパスにする */
+function expandPath(text) {
+  return text.replace(/^~/, os.homedir()).replace(/%([^%]+)%/g, (whole, name) => process.env[name] ?? whole);
+}
+
+/** ファイルの終わりの lines 行。読めなければ、そのことを返す */
+function tailOf(file, lines) {
+  try {
+    const all = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+    const head = all.length > lines ? [`（${all.length} 行のうち、終わりの ${lines} 行）`] : [];
+    return [...head, ...all.slice(-lines)].join('\n');
+  } catch (err) {
+    return `（読めなかった：${err.message}）`;
+  }
+}
+
+/**
+ * 今、データフォルダ（root）の下の実行ファイルで動いているプロセス（{ pid, command }）。
+ * 入れる処理が起動したものも、確かめが起動したものも、エンジンが自分で起動する子のプロセスも、同じ実行ファイルなので拾える
+ */
+async function listEngineProcesses(root) {
+  if (process.platform === 'win32') {
+    const { stdout } = await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESSES_SCRIPT], {
+      env: { ...process.env, REAL_ENGINE_ROOT: root },
+      maxBuffer: MAX_BUFFER,
+      windowsHide: true,
+    });
+    return stdout.split(/\r?\n/).flatMap((line) => {
+      const [pid, command] = line.trim().split('|');
+      return command ? [{ pid: Number(pid), command }] : [];
+    });
+  }
+  const { stdout } = await execFile('ps', ['-A', '-o', 'pid=,command='], { maxBuffer: MAX_BUFFER });
+  return stdout.split('\n').flatMap((line) => {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+    return match && match[2].startsWith(root) ? [{ pid: Number(match[1]), command: match[2] }] : [];
+  });
+}
+
+// エンジンへの要求を、行き先（パスだけ）、応答、かかった時間（応答の頭が届くまで）と一緒にログに出す。/audio_query の答えは、WAV の形と比べるために取っておく
+const realFetch = globalThis.fetch;
+let lastQuery = null;
+globalThis.fetch = async (url, init = {}) => {
+  const { pathname } = new URL(url);
+  const method = init.method ?? 'GET';
+  const started = Date.now();
+  try {
+    const response = await realFetch(url, init);
+    log(`  ${method} ${pathname} → ${response.status}（${Date.now() - started} ミリ秒）`);
+    if (pathname === '/audio_query' && response.ok) lastQuery = await response.clone().json();
+    return response;
+  } catch (err) {
+    log(`  ${method} ${pathname} → 失敗（${err.cause?.message ?? err.message}）`);
+    throw err;
+  }
+};
+
+/** エンジンの endpoint の JSON（包む前の fetch で取る）。取れなければ、段の名前を付けて失敗にする */
+async function getJson(engine, endpoint, phase) {
+  let response;
+  try {
+    response = await realFetch(`${engineUrl(engine)}${endpoint}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  } catch (err) {
+    throw new CheckError(phase, `${endpoint} を取れなかった（${err.cause?.message ?? err.message}）`);
+  }
+  if (!response.ok) throw new CheckError(phase, `${endpoint} が ${response.status} を返した`);
+  return response.json();
+}
+
+/** ポートで何かが待ち受けているか（つながれば true） */
+function portOpen(port) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: '127.0.0.1', port });
+    const done = (open) => {
+      socket.destroy();
+      resolve(open);
+    };
+    socket.setTimeout(1000, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
+/** node でスクリプトを動かし、標準入力に input を渡して、終わるのを待つ（{ code, stdout, stderr }） */
+function runNode(script, input, env) {
+  return new Promise((resolve, reject) => {
+    const child = childProcess.spawn(process.execPath, [script], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (text) => {
+      stdout += text;
+    });
+    child.stderr.on('data', (text) => {
+      stderr += text;
+    });
+    child.once('error', reject);
+    child.once('close', (code) => resolve({ code, stdout, stderr }));
+    child.stdin.end(input);
+  });
+}
+
+/** WAV の頭を読む（{ format, channels, sampleRate, bitsPerSample, seconds }）。WAV でなければ失敗にする */
+function parseWav(buffer) {
+  if (buffer.length < 12 || buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WAVE') {
+    throw new CheckError(PHASES.synthesis, `WAV ではなかった（頭の 12 バイト：${buffer.subarray(0, 12).toString('hex')}）`);
+  }
+  let fmt = null;
+  let dataBytes = null;
+  for (let offset = 12; offset + 8 <= buffer.length; ) {
+    const id = buffer.toString('ascii', offset, offset + 4);
+    const size = buffer.readUInt32LE(offset + 4);
+    if (id === 'fmt ') {
+      fmt = {
+        format: buffer.readUInt16LE(offset + 8),
+        channels: buffer.readUInt16LE(offset + 10),
+        sampleRate: buffer.readUInt32LE(offset + 12),
+        byteRate: buffer.readUInt32LE(offset + 16),
+        bitsPerSample: buffer.readUInt16LE(offset + 22),
+      };
+    } else if (id === 'data') {
+      dataBytes = Math.min(size, buffer.length - offset - 8);
+    }
+    offset += 8 + size + (size % 2);
+  }
+  if (fmt === null || dataBytes === null) throw new CheckError(PHASES.synthesis, 'WAV に fmt か data のかたまりがなかった');
+  return { ...fmt, seconds: Number((dataBytes / fmt.byteRate).toFixed(2)) };
+}
+
+/** エンジンのプロセスがなくなり、ポートが空くまで待つ。待った時間（ミリ秒）を返す。時間内にならなければ、残っているものを添えて失敗にする */
+async function waitUntilStopped(engine, dataDir, phase) {
+  const started = Date.now();
+  let processes = [];
+  let open = false;
+  while (Date.now() - started < STOPPED_TIMEOUT_MS) {
+    processes = await listEngineProcesses(dataDir);
+    open = await portOpen(engine.port);
+    if (processes.length === 0 && !open) return Date.now() - started;
+    await sleep(500);
+  }
+  const left = processes.map((proc) => `${proc.pid}（${proc.command}）`).join('、') || 'なし';
+  throw new CheckError(phase, `${STOPPED_TIMEOUT_MS / 1000} 秒たっても残っている。エンジンのプロセス：${left}。ポート ${engine.port}：${open ? '待ち受けている' : '空いている'}`);
+}
+
+/** 1. 入れる（フックから、入れる処理が終わるまで）。段ごとの時間を返す */
+async function install(engine, dataDir, paths) {
+  const started = Date.now();
+  const hook = await runNode(path.join(REPO, 'scripts', 'setup.js'), JSON.stringify({ command_args: `${engine.name} install` }), {
+    ...process.env,
+    CLAUDE_PLUGIN_DATA: dataDir,
+  });
+  const hookMs = Date.now() - started;
+  let hookText;
+  try {
+    hookText = JSON.parse(hook.stdout).hookSpecificOutput.additionalContext;
+  } catch {
+    hookText = `（フックの出力を読めなかった。終了コード ${hook.code}）\n${hook.stdout}\n${hook.stderr}`;
+  }
+  log(`フックの答え（${hookMs} ミリ秒）:\n${hookText}`);
+
+  const stepAt = {};
+  let state = null;
+  for (;;) {
+    state = readState(paths);
+    if (state === null && Date.now() - started > STATE_APPEAR_TIMEOUT_MS) {
+      throw new CheckError(PHASES.hook, `入れる処理が始まらなかった（state.json ができない）。フックの答え：${hookText}`);
+    }
+    if (state?.step !== undefined && stepAt[state.step] === undefined) {
+      stepAt[state.step] = Date.now();
+      log(`${new Date().toISOString()} ${PHASES[state.step] ?? state.step} を始めた`);
+    }
+    // 入れる処理は、state.json に結果を書いたあと、初期の声を書いてから install.lock を消して終わる
+    if ((state?.status === 'done' || state?.status === 'failed') && !fs.existsSync(paths.lock)) break;
+    if (Date.now() - started > INSTALL_TIMEOUT_MS) {
+      throw new CheckError(PHASES[state?.step] ?? PHASES.hook, `${INSTALL_TIMEOUT_MS / 60000} 分たっても入れ終わらなかった`);
+    }
+    await sleep(STATE_POLL_MS);
+  }
+  // 結果を読んだあと、install.lock が消えるまでに、初期の声（state.json の voice）が書き足されていることがあるので、読み直す
+  state = readState(paths) ?? state;
+  if (state.status === 'failed') {
+    throw new CheckError(PHASES[state.step] ?? PHASES.hook, `${state.error}${state.cleanupError ? `（消せなかったもの：${state.cleanupError}）` : ''}`);
+  }
+  const finishedAt = Date.parse(state.finishedAt);
+  const between = (from, to) => (stepAt[from] !== undefined && to !== undefined ? to - stepAt[from] : null);
+  return {
+    hook: hookMs,
+    download: between('download', stepAt.extract),
+    extract: between('extract', stepAt.start),
+    start: between('start', finishedAt),
+  };
+}
+
+/** 3. 起動して、/version が応答するまで待つ */
+async function launch(engine, paths) {
+  const launched = new LaunchedEngine(engine, paths);
+  const started = Date.now();
+  while (Date.now() - started < START_TIMEOUT_MS) {
+    try {
+      const response = await realFetch(`${engineUrl(engine)}/version`, { signal: AbortSignal.timeout(2000) });
+      if (response.ok) return launched;
+    } catch {
+      // まだ待ち受けていない
+    }
+    if (launched.ended !== null) throw new CheckError(PHASES.launch, `${engine.displayName} が${launched.ended}`);
+    await sleep(START_POLL_MS);
+  }
+  launched.killNow();
+  throw new CheckError(PHASES.launch, `${START_TIMEOUT_MS / 60000} 分たっても /version が応答しなかった`);
+}
+
+/** 4. /version、/engine_manifest、/speakers を確かめる */
+async function verify(engine) {
+  const version = await getJson(engine, '/version', PHASES.verify);
+  if (version !== engine.version) throw new CheckError(PHASES.verify, `/version が ${JSON.stringify(version)} で、表の ${engine.version} と違う`);
+  const manifest = await getJson(engine, '/engine_manifest', PHASES.verify);
+  if (manifest?.uuid !== engine.uuid) throw new CheckError(PHASES.verify, `/engine_manifest の uuid が ${manifest?.uuid} で、表の ${engine.uuid} と違う`);
+  // プラグインが動いているエンジンを見分けるやり方（probe.js）でも、このエンジンと見分けられるか
+  if ((await probeEngine(engine)) !== PortState.RUNNING) throw new CheckError(PHASES.verify, 'probe.js の probeEngine() が、このエンジンと見分けなかった');
+  const speakers = await getJson(engine, '/speakers', PHASES.verify);
+  if (!Array.isArray(speakers) || speakers.length === 0) throw new CheckError(PHASES.verify, '/speakers が空');
+  // 声を選んでいない人に setup が書く声（engine-voice.js の defaultVoice()）が、表の初期の声か
+  const initial = engineVoice.defaultVoice(engine, speakers);
+  if (initial?.styleId !== engine.voice.defaultStyleId) {
+    throw new CheckError(PHASES.verify, `表の初期の声（${engine.voice.defaultVoice}、スタイル ID ${engine.voice.defaultStyleId}）が、/speakers の読み上げ用の声にない`);
+  }
+  const initialName = `${initial.speakerName}／${initial.styleName}`;
+  if (initialName !== engine.voice.defaultVoice) {
+    log(`::warning title=${PHASES.verify}::初期の声の名前が ${initialName} で、表の ${engine.voice.defaultVoice} と違う（スタイル ID は同じ）`);
+  }
+  const styles = speakers.reduce((sum, speaker) => sum + (Array.isArray(speaker.styles) ? speaker.styles.length : 0), 0);
+  log(`/version ${version}、/engine_manifest ${manifest.name}（${manifest.uuid}）、/speakers ${speakers.length} 人・${styles} スタイル、初期の声 ${initialName}`);
+}
+
+/** 6. 読ませた WAV の形を確かめる（/audio_query の答えの、サンプリング周波数とステレオかと比べる） */
+function checkWav() {
+  if (capturedWavs.length !== 1) throw new CheckError(PHASES.synthesis, `WAV が ${capturedWavs.length} 個できた（1 文なので 1 個のはず）`);
+  const wav = parseWav(capturedWavs[0]);
+  const expectedChannels = lastQuery?.outputStereo ? 2 : 1;
+  const problems = [];
+  if (wav.format !== 1) problems.push(`形式が PCM（1）でなく ${wav.format}`);
+  if (wav.bitsPerSample !== 16) problems.push(`量子化が 16 ビットでなく ${wav.bitsPerSample} ビット`);
+  if (wav.sampleRate !== lastQuery?.outputSamplingRate) problems.push(`サンプリング周波数が ${wav.sampleRate} Hz で、/audio_query の ${lastQuery?.outputSamplingRate} Hz と違う`);
+  if (wav.channels !== expectedChannels) problems.push(`チャンネルが ${wav.channels} で、/audio_query の ${expectedChannels} と違う`);
+  if (wav.seconds < WAV_SECONDS_RANGE[0] || wav.seconds > WAV_SECONDS_RANGE[1]) {
+    problems.push(`長さが ${wav.seconds} 秒で、${WAV_SECONDS_RANGE[0]}〜${WAV_SECONDS_RANGE[1]} 秒の外`);
+  }
+  log(`WAV：${wav.sampleRate} Hz、${wav.channels} チャンネル、${wav.bitsPerSample} ビット、${wav.seconds} 秒（${capturedWavs[0].length} バイト）`);
+  if (problems.length > 0) throw new CheckError(PHASES.synthesis, `WAV の形が違う：${problems.join('、')}`);
+}
+
+/** 段ごとにかかった時間を、ジョブの概要（GITHUB_STEP_SUMMARY）に書く */
+function writeSummary(title, failure, times) {
+  const file = process.env.GITHUB_STEP_SUMMARY;
+  if (!file) return;
+  const rows = Object.entries(PHASES).map(([key, name]) => `| ${name} | ${seconds(times[key]) ?? ''} |`);
+  const lines = [
+    `## ${title}：${failure === null ? '通った' : `通らなかった（${failure.phase}）`}`,
+    '',
+    ...(failure === null ? [] : [`> ${failure.message}`, '']),
+    '| 段 | 秒 |',
+    '| :- | -: |',
+    ...rows,
+    '',
+  ];
+  fs.appendFileSync(file, lines.join('\n'));
+}
+
+/** 段 phase を動かし、かかった時間を times[phase] に書く */
+async function timed(times, phase, fn) {
+  const started = Date.now();
+  const value = await group(PHASES[phase], fn);
+  times[phase] = Date.now() - started;
+  return value;
+}
+
+async function main() {
+  const engine = findEngine(process.argv[2]);
+  const expectedArch = process.argv[3];
+  if (engine === null || (expectedArch !== undefined && !['arm64', 'x64'].includes(expectedArch))) {
+    console.error('使い方：node .github/scripts/real-engine/check.js （aivisspeech か voicevox） [（arm64 か x64）]');
+    process.exitCode = 2;
+    return;
+  }
+  const platform = process.platform;
+  const title = `${engine.displayName} ${engine.version}（${platform}-${process.arch}）`;
+  const dataDir = path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), 'voice-reply-data');
+  fs.rmSync(dataDir, { recursive: true, force: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+  const paths = enginePaths(dataDir, engine, platform);
+  const ownLog = engine.logFiles?.[platform] ? expandPath(engine.logFiles[platform]) : null;
+  log(`確かめるもの：${title}。データフォルダ：${dataDir}`);
+
+  const times = {};
+  let failure = null;
+  let launched = null;
+  try {
+    if (expectedArch !== undefined && process.arch !== expectedArch) {
+      throw new CheckError(PHASES.hook, `Node の CPU の種類が ${expectedArch} でなく ${process.arch}（確かめる配布物が違う）`);
+    }
+
+    // 1. 入れる
+    Object.assign(times, await group(`${PHASES.hook}〜${PHASES.start}`, () => install(engine, dataDir, paths)));
+
+    // 2. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか
+    await timed(times, 'installed', async () => {
+      const ms = await waitUntilStopped(engine, dataDir, PHASES.installed);
+      log(`エンジンのプロセスはなく、ポート ${engine.port} は空いている（${ms} ミリ秒待った）`);
+    });
+
+    // 3. 起動する
+    launched = await timed(times, 'launch', async () => {
+      const value = await launch(engine, paths);
+      log(`/version が応答した（pid ${value.pid}）`);
+      return value;
+    });
+
+    // 4. 確かめる
+    await timed(times, 'verify', () => verify(engine));
+
+    // 5. 前もって読み込む（声を選んでいない人の声で。表の初期の声）
+    const voice = engineVoice.create(engine, { CLAUDE_PLUGIN_DATA: dataDir }, null);
+    await timed(times, 'preload', async () => {
+      if (!(await voice.preload())) throw new CheckError(PHASES.preload, '/initialize_speaker が通らなかった（上の要求の応答を参照）');
+    });
+
+    // 6. 読ませる
+    await timed(times, 'synthesis', async () => {
+      const outcome = await voice.speak(SENTENCE);
+      if (outcome !== engineVoice.SpeakOutcome.FINISHED) throw new CheckError(PHASES.synthesis, `読み上げが ${outcome} で終わった（上の要求の応答を参照）`);
+      checkWav();
+    });
+
+    // 7. 止める
+    await timed(times, 'stop', async () => {
+      await launched.stop();
+      const exit = await launched.exited;
+      log(`止めた（終了コード ${exit.code}、シグナル ${exit.signal}、強制終了 ${exit.forced}）`);
+      const ms = await waitUntilStopped(engine, dataDir, PHASES.stop);
+      log(`エンジンのプロセスはなく、ポート ${engine.port} は空いている（${ms} ミリ秒待った）`);
+    });
+  } catch (err) {
+    const phase = err instanceof CheckError ? err.phase : '思いがけない失敗';
+    failure = { phase, message: err.message };
+    log(`::error title=${phase}::${err.message}`);
+    if (!(err instanceof CheckError)) console.error(err);
+    process.exitCode = 1;
+  } finally {
+    launched?.killNow();
+  }
+
+  if (failure !== null) {
+    await group('state.json', () => log(tailOf(paths.state, LOG_LINES)));
+    await group('engine.log（エンジンの標準エラー出力）', () => log(tailOf(paths.log, LOG_LINES)));
+    if (ownLog !== null) await group(`エンジンが自分で書くログ（${ownLog}）`, () => log(tailOf(ownLog, LOG_LINES)));
+  }
+  log(`段ごとにかかった時間（秒）：${Object.entries(PHASES).map(([key, name]) => `${name} ${seconds(times[key]) ?? '-'}`).join('、')}`);
+  writeSummary(title, failure, times);
+}
+
+main();
