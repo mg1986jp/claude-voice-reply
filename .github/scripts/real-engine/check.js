@@ -16,21 +16,24 @@
  *   7. 止める：launched-engine.js の stop()。プロセスとポートが残っていないか
  *
  * プラグインのコードは直さずに使う。差し替えるのは、音を鳴らす部品（scripts/lib/wav-player.js の createWavPlayer）だけで、
- * 鳴らす代わりに WAV を受け取る。エンジンへの要求は、fetch を包んで、行き先（パスだけ。読む文章は出さない）、応答、かかった時間をログに出す。
+ * 鳴らす代わりに WAV を受け取る。エンジンへの要求は、fetch を包んで、行き先（パスだけ。読む文章は出さない）、応答、かかった時間をログに出す
+ * （preload() と speak() は、失敗の理由を返さないため）。
  * データフォルダ（CLAUDE_PLUGIN_DATA）は、実行環境の一時フォルダ（RUNNER_TEMP）の下にする。
- * 測った値（段ごとの時間、ディスクの空き、メモリの最大、外への通信先）は、ログの終わりと、ジョブの概要（GITHUB_STEP_SUMMARY）に出す。
+ * 段ごとにかかった時間は、ログの終わりと、ジョブの概要（GITHUB_STEP_SUMMARY）に出す。通らなかったときは、state.json、engine.log
+ * （エンジンの標準エラー出力）、エンジンが自分で書くログ（表の logFiles）もログに出す。
  *
  * このファイルは scripts/ の外に置くので、カバレッジ（npm run test:coverage は scripts/ の下だけを数える）には入らない。
  */
 'use strict';
 
 const childProcess = require('node:child_process');
-const dns = require('node:dns');
 const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { promisify } = require('node:util');
 
+const execFile = promisify(childProcess.execFile);
 const REPO = path.resolve(__dirname, '..', '..', '..');
 
 // 音を鳴らす部品を、WAV を受け取る偽物に差し替える。engine-voice.js は、読み込むときに createWavPlayer を取り出すので、その前に差し替える
@@ -50,12 +53,10 @@ const { findEngine } = require('../../../scripts/engines/catalog');
 const { enginePaths, readState } = require('../../../scripts/engines/engine-files');
 const { LaunchedEngine } = require('../../../scripts/engines/launched-engine');
 const { PortState, engineUrl, probeEngine } = require('../../../scripts/engines/probe');
-const { platformOf } = require('../../../scripts/engines/platforms');
 const engineVoice = require('../../../scripts/voices/engine-voice');
-const { Watcher, listEngineProcesses, dnsNames } = require('./watcher');
 
-/** 入れる処理（フックから、入れ終わるまで）を待つ上限 */
-const INSTALL_TIMEOUT_MS = 30 * 60 * 1000;
+/** 入れる処理（フックから、入れ終わるまで）を待つ上限。ジョブの上限（20 分）より短くし、段の名前を付けて失敗にする */
+const INSTALL_TIMEOUT_MS = 12 * 60 * 1000;
 /** フックが入れる処理を起動してから、state.json ができるまでを待つ上限 */
 const STATE_APPEAR_TIMEOUT_MS = 30 * 1000;
 /** state.json を読む間隔 */
@@ -68,26 +69,14 @@ const START_POLL_MS = 250;
 const REQUEST_TIMEOUT_MS = 60 * 1000;
 /** 止めたあと、プロセスとポートがなくなるまで待つ上限 */
 const STOPPED_TIMEOUT_MS = 20 * 1000;
+/** ps と PowerShell の出力の上限 */
+const MAX_BUFFER = 16 * 1024 * 1024;
 /** 読ませる文 */
 const SENTENCE = '本物のエンジンで、読み上げを確かめています。';
 /** 読ませた WAV の長さとして、ありえる範囲（秒） */
 const WAV_SECONDS_RANGE = [1, 20];
-/** ログに出す、エンジンが自分で書くログの終わりの行数 */
-const OWN_LOG_LINES = 400;
-/**
- * 外への通信先を見分けるために引く名前。エンジンの表の sends に書いた送り先（AivisHub）と、初めての起動でモデルを落とす先（Hugging Face）。
- * 測るためだけに使い、通信先で通す・通さないは決めない
- */
-const HOSTS_TO_MATCH = [
-  'api.aivis-project.com',
-  'hub.aivis-project.com',
-  'huggingface.co',
-  'cdn-lfs.hf.co',
-  'cdn-lfs-us-1.hf.co',
-  'cas-bridge.xethub.hf.co',
-  'cas-server.xethub.hf.co',
-  'transfer.xethub.hf.co',
-];
+/** 通らなかったときにログに出す、ログの終わりの行数 */
+const LOG_LINES = 400;
 
 /** 段の名前（ログ、概要、失敗の見出しに出す） */
 const PHASES = {
@@ -101,8 +90,17 @@ const PHASES = {
   preload: '5 前もって読み込む',
   synthesis: '6 読ませる',
   stop: '7 止める',
-  after: '止めたあと',
 };
+
+/** Windows で、データフォルダの下の実行ファイルで動いているプロセスを「pid|パス」の行で出す */
+const WINDOWS_PROCESSES_SCRIPT = `
+$root = $env:REAL_ENGINE_ROOT
+Get-Process -ErrorAction SilentlyContinue | ForEach-Object {
+  $p = $null
+  try { $p = $_.Path } catch {}
+  if ($p -and $p.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { "$($_.Id)|$p" }
+}
+`;
 
 /** どの段で通らなかったかを持つ失敗 */
 class CheckError extends Error {
@@ -135,58 +133,9 @@ function seconds(ms) {
   return ms === null || ms === undefined ? null : Number((ms / 1000).toFixed(1));
 }
 
-/** バイト数を、小数 2 桁の GB（10 の 9 乗バイト）にする */
-function gb(bytes) {
-  return bytes === null || bytes === undefined ? null : Number((bytes / 1000 ** 3).toFixed(2));
-}
-
 /** 表の場所の書き方（~ と %名前%）を、この PC のパスにする */
 function expandPath(text) {
   return text.replace(/^~/, os.homedir()).replace(/%([^%]+)%/g, (whole, name) => process.env[name] ?? whole);
-}
-
-/** フォルダの中のファイルの大きさの合計（バイト）。シンボリックリンクはたどらない。ないときは null */
-function folderSize(dir) {
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return null;
-  }
-  let total = 0;
-  for (const entry of entries) {
-    const entryPath = path.join(dir, entry.name);
-    try {
-      total += entry.isDirectory() ? (folderSize(entryPath) ?? 0) : fs.lstatSync(entryPath).size;
-    } catch {
-      // 数えている間に消えたものは数えない
-    }
-  }
-  return total;
-}
-
-/** フォルダの中身を、depth 段の深さまで、大きさを付けて並べる（ログに出す） */
-function listFolder(dir, depth, indent = '') {
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [`${indent}（ない）`];
-  }
-  return entries.flatMap((entry) => {
-    const entryPath = path.join(dir, entry.name);
-    const size = entry.isDirectory() ? folderSize(entryPath) : fs.lstatSync(entryPath).size;
-    const line = `${indent}${entry.name}${entry.isDirectory() ? '/' : ''}  ${gb(size)} GB`;
-    return entry.isDirectory() && depth > 1 ? [line, ...listFolder(entryPath, depth - 1, `${indent}  `)] : [line];
-  });
-}
-
-/** コマンドの出力（1 行目まで、または全部）。動かせなければ、そのことを返す */
-function commandOutput(command, args, { firstLine = true } = {}) {
-  const result = childProcess.spawnSync(command, args, { encoding: 'utf8', timeout: 30 * 1000, windowsHide: true });
-  if (result.error) return `（動かせなかった：${result.error.message}）`;
-  const out = `${result.stdout ?? ''}`.trim();
-  return firstLine ? out.split(/\r?\n/)[0] : out;
 }
 
 /** ファイルの終わりの lines 行。読めなければ、そのことを返す */
@@ -200,35 +149,31 @@ function tailOf(file, lines) {
   }
 }
 
-/** この実行環境のこと（OS、CPU、メモリ、Node、tar） */
-function machineInfo() {
-  const info = {
-    platform: process.platform,
-    arch: process.arch,
-    assetKey: `${process.platform}-${process.arch}`,
-    osRelease: os.release(),
-    osVersion: os.version(),
-    cpu: os.cpus()[0]?.model ?? null,
-    cpus: os.cpus().length,
-    totalMemoryGb: gb(os.totalmem()),
-    node: process.version,
-    tar: commandOutput(platformOf().tar, ['--version']),
-  };
-  if (process.platform === 'darwin') {
-    info.macos = commandOutput('sw_vers', ['-productVersion']);
-    info.cpuBrand = commandOutput('sysctl', ['-n', 'machdep.cpu.brand_string']);
-    // Apple シリコンなら 1（Rosetta で動いているプロセスから見ても 1）
-    info.appleSilicon = commandOutput('sysctl', ['-n', 'hw.optional.arm64']) === '1';
-    // この Node が Rosetta で動いていれば 1
-    info.nodeTranslated = commandOutput('sysctl', ['-in', 'sysctl.proc_translated']) === '1';
-    info.rosettaInstalled = fs.existsSync('/Library/Apple/usr/share/rosetta/rosetta');
+/**
+ * 今、データフォルダ（root）の下の実行ファイルで動いているプロセス（{ pid, command }）。
+ * 入れる処理が起動したものも、確かめが起動したものも、エンジンが自分で起動する子のプロセスも、同じ実行ファイルなので拾える
+ */
+async function listEngineProcesses(root) {
+  if (process.platform === 'win32') {
+    const { stdout } = await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESSES_SCRIPT], {
+      env: { ...process.env, REAL_ENGINE_ROOT: root },
+      maxBuffer: MAX_BUFFER,
+      windowsHide: true,
+    });
+    return stdout.split(/\r?\n/).flatMap((line) => {
+      const [pid, command] = line.trim().split('|');
+      return command ? [{ pid: Number(pid), command }] : [];
+    });
   }
-  return info;
+  const { stdout } = await execFile('ps', ['-A', '-o', 'pid=,command='], { maxBuffer: MAX_BUFFER });
+  return stdout.split('\n').flatMap((line) => {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+    return match && match[2].startsWith(root) ? [{ pid: Number(match[1]), command: match[2] }] : [];
+  });
 }
 
 // エンジンへの要求を、行き先（パスだけ）、応答、かかった時間（応答の頭が届くまで）と一緒にログに出す。/audio_query の答えは、WAV の形と比べるために取っておく
 const realFetch = globalThis.fetch;
-const requests = [];
 let lastQuery = null;
 globalThis.fetch = async (url, init = {}) => {
   const { pathname } = new URL(url);
@@ -236,13 +181,10 @@ globalThis.fetch = async (url, init = {}) => {
   const started = Date.now();
   try {
     const response = await realFetch(url, init);
-    const ms = Date.now() - started;
-    requests.push({ method, pathname, status: response.status, ms });
-    log(`  ${method} ${pathname} → ${response.status}（${ms} ミリ秒）`);
+    log(`  ${method} ${pathname} → ${response.status}（${Date.now() - started} ミリ秒）`);
     if (pathname === '/audio_query' && response.ok) lastQuery = await response.clone().json();
     return response;
   } catch (err) {
-    requests.push({ method, pathname, status: null, ms: Date.now() - started, error: err.message });
     log(`  ${method} ${pathname} → 失敗（${err.cause?.message ?? err.message}）`);
     throw err;
   }
@@ -318,7 +260,7 @@ function parseWav(buffer) {
     offset += 8 + size + (size % 2);
   }
   if (fmt === null || dataBytes === null) throw new CheckError(PHASES.synthesis, 'WAV に fmt か data のかたまりがなかった');
-  return { ...fmt, dataBytes, seconds: Number((dataBytes / fmt.byteRate).toFixed(2)) };
+  return { ...fmt, seconds: Number((dataBytes / fmt.byteRate).toFixed(2)) };
 }
 
 /** エンジンのプロセスがなくなり、ポートが空くまで待つ。待った時間（ミリ秒）を返す。時間内にならなければ、残っているものを添えて失敗にする */
@@ -336,10 +278,9 @@ async function waitUntilStopped(engine, dataDir, phase) {
   throw new CheckError(phase, `${STOPPED_TIMEOUT_MS / 1000} 秒たっても残っている。エンジンのプロセス：${left}。ポート ${engine.port}：${open ? '待ち受けている' : '空いている'}`);
 }
 
-/** 1. 入れる（フックから、入れる処理が終わるまで）。段ごとの時間と、state.json の結果を返す */
-async function install(engine, dataDir, paths, watcher) {
+/** 1. 入れる（フックから、入れる処理が終わるまで）。段ごとの時間を返す */
+async function install(engine, dataDir, paths) {
   const started = Date.now();
-  watcher.phase('hook');
   const hook = await runNode(path.join(REPO, 'scripts', 'setup.js'), JSON.stringify({ command_args: `${engine.name} install` }), {
     ...process.env,
     CLAUDE_PLUGIN_DATA: dataDir,
@@ -362,7 +303,6 @@ async function install(engine, dataDir, paths, watcher) {
     }
     if (state?.step !== undefined && stepAt[state.step] === undefined) {
       stepAt[state.step] = Date.now();
-      watcher.phase(state.step);
       log(`${new Date().toISOString()} ${PHASES[state.step] ?? state.step} を始めた`);
     }
     // 入れる処理は、state.json に結果を書いたあと、初期の声を書いてから install.lock を消して終わる
@@ -374,20 +314,16 @@ async function install(engine, dataDir, paths, watcher) {
   }
   // 結果を読んだあと、install.lock が消えるまでに、初期の声（state.json の voice）が書き足されていることがあるので、読み直す
   state = readState(paths) ?? state;
-  const finishedAt = Date.parse(state.finishedAt);
   if (state.status === 'failed') {
     throw new CheckError(PHASES[state.step] ?? PHASES.hook, `${state.error}${state.cleanupError ? `（消せなかったもの：${state.cleanupError}）` : ''}`);
   }
+  const finishedAt = Date.parse(state.finishedAt);
   const between = (from, to) => (stepAt[from] !== undefined && to !== undefined ? to - stepAt[from] : null);
   return {
-    state,
-    times: {
-      hook: hookMs,
-      download: between('download', stepAt.extract),
-      extract: between('extract', stepAt.start),
-      start: between('start', finishedAt),
-      total: finishedAt - started,
-    },
+    hook: hookMs,
+    download: between('download', stepAt.extract),
+    extract: between('extract', stepAt.start),
+    start: between('start', finishedAt),
   };
 }
 
@@ -398,17 +334,18 @@ async function launch(engine, paths) {
   while (Date.now() - started < START_TIMEOUT_MS) {
     try {
       const response = await realFetch(`${engineUrl(engine)}/version`, { signal: AbortSignal.timeout(2000) });
-      if (response.ok) return { launched, ms: Date.now() - started };
+      if (response.ok) return launched;
     } catch {
       // まだ待ち受けていない
     }
     if (launched.ended !== null) throw new CheckError(PHASES.launch, `${engine.displayName} が${launched.ended}`);
     await sleep(START_POLL_MS);
   }
+  launched.killNow();
   throw new CheckError(PHASES.launch, `${START_TIMEOUT_MS / 60000} 分たっても /version が応答しなかった`);
 }
 
-/** 4. /version、/engine_manifest、/speakers を確かめる。声のことを返す */
+/** 4. /version、/engine_manifest、/speakers を確かめる */
 async function verify(engine) {
   const version = await getJson(engine, '/version', PHASES.verify);
   if (version !== engine.version) throw new CheckError(PHASES.verify, `/version が ${JSON.stringify(version)} で、表の ${engine.version} と違う`);
@@ -418,9 +355,6 @@ async function verify(engine) {
   if ((await probeEngine(engine)) !== PortState.RUNNING) throw new CheckError(PHASES.verify, 'probe.js の probeEngine() が、このエンジンと見分けなかった');
   const speakers = await getJson(engine, '/speakers', PHASES.verify);
   if (!Array.isArray(speakers) || speakers.length === 0) throw new CheckError(PHASES.verify, '/speakers が空');
-  const styles = speakers.flatMap((speaker) => (Array.isArray(speaker.styles) ? speaker.styles : []));
-  const types = {};
-  for (const style of styles) types[style.type ?? 'talk'] = (types[style.type ?? 'talk'] ?? 0) + 1;
   // 声を選んでいない人に setup が書く声（engine-voice.js の defaultVoice()）が、表の初期の声か
   const initial = engineVoice.defaultVoice(engine, speakers);
   if (initial?.styleId !== engine.voice.defaultStyleId) {
@@ -430,8 +364,8 @@ async function verify(engine) {
   if (initialName !== engine.voice.defaultVoice) {
     log(`::warning title=${PHASES.verify}::初期の声の名前が ${initialName} で、表の ${engine.voice.defaultVoice} と違う（スタイル ID は同じ）`);
   }
-  log(`/version ${version}、/engine_manifest ${manifest.name}（${manifest.uuid}）、/speakers ${speakers.length} 人・${styles.length} スタイル ${JSON.stringify(types)}、初期の声 ${initialName}`);
-  return { version, manifestName: manifest.name, speakers: speakers.length, styles: styles.length, styleTypes: types, initialVoice: initialName };
+  const styles = speakers.reduce((sum, speaker) => sum + (Array.isArray(speaker.styles) ? speaker.styles.length : 0), 0);
+  log(`/version ${version}、/engine_manifest ${manifest.name}（${manifest.uuid}）、/speakers ${speakers.length} 人・${styles} スタイル、初期の声 ${initialName}`);
 }
 
 /** 6. 読ませた WAV の形を確かめる（/audio_query の答えの、サンプリング周波数とステレオかと比べる） */
@@ -449,93 +383,31 @@ function checkWav() {
   }
   log(`WAV：${wav.sampleRate} Hz、${wav.channels} チャンネル、${wav.bitsPerSample} ビット、${wav.seconds} 秒（${capturedWavs[0].length} バイト）`);
   if (problems.length > 0) throw new CheckError(PHASES.synthesis, `WAV の形が違う：${problems.join('、')}`);
-  return { sampleRate: wav.sampleRate, channels: wav.channels, bitsPerSample: wav.bitsPerSample, seconds: wav.seconds, bytes: capturedWavs[0].length };
 }
 
-/** 引けるだけ引く（時間がかかるときは null） */
-async function withTimeout(promise, ms) {
-  let timer;
-  const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(null), ms);
-  });
-  try {
-    return await Promise.race([promise.catch(() => null), timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * 外への通信先（「アドレス ポート」）に、名前を付ける。Windows の DNS のキャッシュの名前（エンジンが引いた名前）、
- * HOSTS_TO_MATCH を引いたアドレスに当たる名前、逆引きの名前
- */
-async function describeRemotes(remotes) {
-  if (remotes.length === 0) return [];
-  const cached = await dnsNames();
-  const known = new Map();
-  for (const host of HOSTS_TO_MATCH) {
-    const addresses = (await withTimeout(dns.promises.lookup(host, { all: true }), 5000)) ?? [];
-    for (const { address } of addresses) known.set(address, host);
-  }
-  return Promise.all(
-    remotes.map(async (remote) => {
-      const [address, port] = remote.split(' ');
-      const reverse = (await withTimeout(dns.promises.reverse(address), 5000)) ?? [];
-      return { address, port: Number(port), dnsCache: cached.get(address) ?? [], host: known.get(address) ?? null, reverse };
-    }),
-  );
-}
-
-/** ジョブの概要（GITHUB_STEP_SUMMARY）に書く */
-function writeSummary(result) {
+/** 段ごとにかかった時間を、ジョブの概要（GITHUB_STEP_SUMMARY）に書く */
+function writeSummary(title, failure, times) {
   const file = process.env.GITHUB_STEP_SUMMARY;
   if (!file) return;
-  const t = result.times;
-  const phases = result.watch?.phases ?? {};
-  const memory = (key) => {
-    const phase = phases[key];
-    const snapshot = result.snapshots?.[key];
-    const parts = [];
-    if (phase) parts.push(`${gb(phase.maxBytes)} GB${phase.maxPeakBytes ? `（プロセスの最大 ${gb(phase.maxPeakBytes)}）` : ''}`);
-    if (snapshot) parts.push(`終わり ${gb(snapshot.bytes)} GB${snapshot.peakBytes ? `（プロセスの最大 ${gb(snapshot.peakBytes)}）` : ''}`);
-    return parts.join('<br>');
-  };
-  const rows = [
-    ['hook', t.hook],
-    ['download', t.download],
-    ['extract', t.extract],
-    ['start', t.start],
-    ['launch', t.launch],
-    ['verify', t.verify],
-    ['preload', t.preload],
-    ['synthesis', t.synthesis],
-    ['stop', t.stop],
-  ].map(([key, ms]) => `| ${PHASES[key]} | ${seconds(ms) ?? ''} | ${memory(key)} | ${(phases[key]?.remotes ?? []).join('<br>')} |`);
-  const disks = Object.entries(result.watch?.disk ?? {}).map(
-    ([name, disk]) => `| ${name}（${disk.dir}） | ${gb(disk.before)} | ${gb(disk.min)} | ${gb(disk.after)} |`,
-  );
+  const rows = Object.entries(PHASES).map(([key, name]) => `| ${name} | ${seconds(times[key]) ?? ''} |`);
   const lines = [
-    `## ${result.engine}（${result.machine.assetKey}）：${result.ok ? '通った' : `通らなかった（${result.failure.phase}）`}`,
+    `## ${title}：${failure === null ? '通った' : `通らなかった（${failure.phase}）`}`,
     '',
-    result.ok ? '' : `> ${result.failure.message}`,
-    '',
-    '| 段 | 秒 | エンジンのメモリの最大 | 外への通信先 |',
-    '| :- | -: | -: | :- |',
+    ...(failure === null ? [] : [`> ${failure.message}`, '']),
+    '| 段 | 秒 |',
+    '| :- | -: |',
     ...rows,
-    `| 入れる（フックから入れ終わるまで） | ${seconds(t.total) ?? ''} | | |`,
-    '',
-    `PC のメモリ ${gb(result.watch?.totalMemory)} GB、使えるメモリが一番少ないとき ${gb(result.watch?.minAvailableMemory)} GB`,
-    '',
-    '| ディスク | 前（GB） | 一番少ないとき（GB） | 後（GB） |',
-    '| :- | -: | -: | -: |',
-    ...disks,
-    '',
-    '```json',
-    JSON.stringify(result, null, 2),
-    '```',
     '',
   ];
   fs.appendFileSync(file, lines.join('\n'));
+}
+
+/** 段 phase を動かし、かかった時間を times[phase] に書く */
+async function timed(times, phase, fn) {
+  const started = Date.now();
+  const value = await group(PHASES[phase], fn);
+  times[phase] = Date.now() - started;
+  return value;
 }
 
 async function main() {
@@ -546,127 +418,75 @@ async function main() {
     return;
   }
   const platform = process.platform;
+  const title = `${engine.displayName} ${engine.version}（${platform}-${process.arch}）`;
   const dataDir = path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), 'voice-reply-data');
   fs.rmSync(dataDir, { recursive: true, force: true });
   fs.mkdirSync(dataDir, { recursive: true });
   const paths = enginePaths(dataDir, engine, platform);
-  const ownDataDir = expandPath(engine.dataDirs[platform]);
   const ownLog = engine.logFiles?.[platform] ? expandPath(engine.logFiles[platform]) : null;
+  log(`確かめるもの：${title}。データフォルダ：${dataDir}`);
 
-  const machine = machineInfo();
-  log(`この実行環境：${JSON.stringify(machine, null, 2)}`);
-  log(`データフォルダ：${dataDir}`);
-  log(`エンジンが自分のデータを置く場所：${ownDataDir}（${gb(folderSize(ownDataDir)) ?? 'ない'}${folderSize(ownDataDir) === null ? '' : ' GB'}）`);
-
-  const watcher = new Watcher(dataDir, { data: dataDir, home: os.homedir() });
-  const result = { engine: `${engine.displayName} ${engine.version}`, machine, ok: false, failure: null, times: {} };
-  const ownDataBefore = folderSize(ownDataDir);
+  const times = {};
+  let failure = null;
   let launched = null;
-  watcher.start();
   try {
     // 1. 入れる
-    const installed = await group(`${PHASES.hook}〜${PHASES.start}`, () => install(engine, dataDir, paths, watcher));
-    Object.assign(result.times, installed.times);
-    result.install = {
-      downloadBytes: installed.state.total,
-      downloadMbPerSecond: installed.times.download ? Number((installed.state.total / 1e6 / (installed.times.download / 1000)).toFixed(1)) : null,
-      installedBytes: installed.state.diskUsage,
-      voices: installed.state.voices,
-      initialVoice: installed.state.voice ?? null,
-      ownDataAfterInstallBytes: folderSize(ownDataDir),
-    };
-    if (platform === 'darwin') {
-      result.machine.engineBinary = commandOutput('file', ['-b', paths.executable]);
-      log(`エンジンの実行ファイル：${result.machine.engineBinary}`);
-    }
-    // エンジンが自分で書くログは、起動のたびに書き直されるので、入れる処理の起動（初めての起動）のログを、ここで出しておく
-    if (ownLog !== null) {
-      await group(`入れる処理の起動（初めての起動）で、エンジンが自分で書いたログ（${ownLog}）`, () => log(tailOf(ownLog, OWN_LOG_LINES)));
-    }
+    Object.assign(times, await group(`${PHASES.hook}〜${PHASES.start}`, () => install(engine, dataDir, paths)));
 
     // 2. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか
-    watcher.phase('installed');
-    await group(PHASES.installed, async () => {
+    await timed(times, 'installed', async () => {
       const ms = await waitUntilStopped(engine, dataDir, PHASES.installed);
       log(`エンジンのプロセスはなく、ポート ${engine.port} は空いている（${ms} ミリ秒待った）`);
     });
 
     // 3. 起動する
-    watcher.phase('launch');
-    const started = await group(PHASES.launch, async () => {
+    launched = await timed(times, 'launch', async () => {
       const value = await launch(engine, paths);
-      log(`/version が応答するまで ${value.ms} ミリ秒（pid ${value.launched.pid}）`);
+      log(`/version が応答した（pid ${value.pid}）`);
       return value;
     });
-    launched = started.launched;
-    result.times.launch = started.ms;
-    result.snapshots = { launch: await watcher.snapshot() };
 
     // 4. 確かめる
-    watcher.phase('verify');
-    let at = Date.now();
-    result.engineInfo = await group(PHASES.verify, () => verify(engine));
-    result.times.verify = Date.now() - at;
+    await timed(times, 'verify', () => verify(engine));
 
     // 5. 前もって読み込む（声を選んでいない人の声で。表の初期の声）
-    watcher.phase('preload');
     const voice = engineVoice.create(engine, { CLAUDE_PLUGIN_DATA: dataDir }, null);
-    at = Date.now();
-    await group(PHASES.preload, async () => {
+    await timed(times, 'preload', async () => {
       if (!(await voice.preload())) throw new CheckError(PHASES.preload, '/initialize_speaker が通らなかった（上の要求の応答を参照）');
     });
-    result.times.preload = Date.now() - at;
-    result.snapshots.preload = await watcher.snapshot();
 
     // 6. 読ませる
-    watcher.phase('synthesis');
-    at = Date.now();
-    await group(PHASES.synthesis, async () => {
+    await timed(times, 'synthesis', async () => {
       const outcome = await voice.speak(SENTENCE);
       if (outcome !== engineVoice.SpeakOutcome.FINISHED) throw new CheckError(PHASES.synthesis, `読み上げが ${outcome} で終わった（上の要求の応答を参照）`);
+      checkWav();
     });
-    result.times.synthesis = Date.now() - at;
-    result.snapshots.synthesis = await watcher.snapshot();
-    result.wav = await group(`${PHASES.synthesis}（WAV の形）`, async () => checkWav());
 
     // 7. 止める
-    watcher.phase('stop');
-    at = Date.now();
-    await group(PHASES.stop, async () => {
+    await timed(times, 'stop', async () => {
       await launched.stop();
       const exit = await launched.exited;
-      result.times.stop = Date.now() - at;
-      result.stop = { forced: exit.forced, code: exit.code, signal: exit.signal };
-      log(`止めた（${result.times.stop} ミリ秒。終了コード ${exit.code}、シグナル ${exit.signal}、強制終了 ${exit.forced}）`);
-      watcher.phase('after');
+      log(`止めた（終了コード ${exit.code}、シグナル ${exit.signal}、強制終了 ${exit.forced}）`);
       const ms = await waitUntilStopped(engine, dataDir, PHASES.stop);
       log(`エンジンのプロセスはなく、ポート ${engine.port} は空いている（${ms} ミリ秒待った）`);
     });
-    result.ok = true;
   } catch (err) {
     const phase = err instanceof CheckError ? err.phase : '思いがけない失敗';
-    result.failure = { phase, message: err.message };
+    failure = { phase, message: err.message };
     log(`::error title=${phase}::${err.message}`);
     if (!(err instanceof CheckError)) console.error(err);
     process.exitCode = 1;
   } finally {
     launched?.killNow();
-    watcher.stop();
   }
 
-  result.watch = watcher.report();
-  result.ownData = { dir: ownDataDir, beforeBytes: ownDataBefore, afterBytes: folderSize(ownDataDir) };
-  const remotes = [...new Set(Object.values(result.watch.phases).flatMap((phase) => phase.remotes))];
-  result.remotes = await describeRemotes(remotes);
-  result.requests = requests;
-
-  await group('state.json', () => log(tailOf(paths.state, OWN_LOG_LINES)));
-  await group(`engine.log（エンジンの標準エラー出力）`, () => log(tailOf(paths.log, OWN_LOG_LINES)));
-  if (ownLog !== null) await group(`確かめの起動で、エンジンが自分で書いたログ（${ownLog}）`, () => log(tailOf(ownLog, OWN_LOG_LINES)));
-  await group(`エンジンが自分のデータを置く場所（${ownDataDir}）`, () => log(listFolder(ownDataDir, 3).join('\n')));
-  await group(`データフォルダ（${dataDir}）`, () => log(listFolder(dataDir, 3).join('\n')));
-  log(`測った値：${JSON.stringify(result)}`);
-  writeSummary(result);
+  if (failure !== null) {
+    await group('state.json', () => log(tailOf(paths.state, LOG_LINES)));
+    await group('engine.log（エンジンの標準エラー出力）', () => log(tailOf(paths.log, LOG_LINES)));
+    if (ownLog !== null) await group(`エンジンが自分で書くログ（${ownLog}）`, () => log(tailOf(ownLog, LOG_LINES)));
+  }
+  log(`段ごとにかかった時間（秒）：${Object.entries(PHASES).map(([key, name]) => `${name} ${seconds(times[key]) ?? '-'}`).join('、')}`);
+  writeSummary(title, failure, times);
 }
 
 main();
