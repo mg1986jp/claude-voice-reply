@@ -42,8 +42,20 @@ jobs:
         include:
           - os: mac
             runner: macos-latest
+            arch: arm64
           - os: windows
             runner: windows-latest
+            arch: x64
+          # Mac の Intel 向けの配布物（darwin-x64）を、Apple シリコンの実行環境で、x64 の Node から Rosetta で動かして確かめる
+          # （測るために足した。残すかは issue #50 で決める）
+          - os: mac-x64
+            runner: macos-latest
+            arch: x64
+            engine: aivisspeech
+          - os: mac-x64
+            runner: macos-latest
+            arch: x64
+            engine: voicevox
     steps:
       # action は commit のハッシュで固定し、版はコメントに書く（test.yml と同じ版）
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,6 +65,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26.13.1'
+          # Node の CPU の種類で、落とす配布物が決まる（scripts/engines/installer.js の assetFor() が process.arch を見る）
+          architecture: ${{ matrix.arch }}
           # 依存がなく、キャッシュするものがない
           package-manager-cache: false
       # 落とす、照らす、展開する、起動する、確かめる、読ませる、止める。測った値は、ログの終わりとジョブの概要に出す
