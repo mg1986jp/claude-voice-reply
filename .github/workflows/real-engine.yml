@@ -16,10 +16,6 @@ on:
       - scripts/engines/catalog.js
   # 手で動かす
   workflow_dispatch:
-  # 作業ブランチで確かめる間だけ動かす（PR を作るときに消す）
-  push:
-    branches:
-      - feature/real-engine-check
 
 # GITHUB_TOKEN は、リポジトリを読むだけにする（ほかの権限は、書かないことで none になる）
 permissions:
