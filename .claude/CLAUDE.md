@@ -139,3 +139,25 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - PR の「何を確かめたか」には、手元で流した OS の全体のカバレッジ（行・分岐・関数）と、Actions の両方のチェックが通ったことを書く。
 - ワークフローのジョブの名前を変えるときは、ルールセットの必須のチェックの名前も合わせて変える。
 - 起こりえない分岐は、プロダクトコードから消す。`node:coverage ignore` は使わない。
+
+## 本物のエンジンの確かめ（`.github/workflows/real-engine.yml`）
+
+偽のエンジンのテスト（`npm test`）とは別に、本物のエンジンを落として入れ、起動して読ませて確かめる（issue #50）。エンジンの版を上げるときに、新しい版で本当に読めるかを確かめるため。
+
+- **確かめること**：`catalog.js` の2つのエンジンの表の版を、次の7つの段で確かめる（中身は `.github/scripts/real-engine/check.js`）
+  1. 入れる：フック（`setup.js`）に「（名前） install」を渡し、setup と同じ流れで、落とす、sha256 で照らす、展開する、起動して確かめる、止める（`engines/installer.js`）
+  2. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか
+  3. 起動する（`engines/launched-engine.js`）
+  4. `/version` が表の版か、`/engine_manifest` の uuid が表の uuid か、`/speakers` に表の初期の声（`voice.defaultStyleId`）があるか
+  5. `/initialize_speaker` が通るか（`engine-voice.js` の `preload()`）
+  6. 初期の声で1文を読ませ（`engine-voice.js` の `speak()`）、WAV の形（PCM・16ビット、サンプリング周波数とチャンネルが `/audio_query` の答えと同じか、長さ）を確かめる。音は鳴らさない（差し替えるのは `lib/wav-player.js` の `createWavPlayer` だけ）
+  7. 止めて、プロセスとポートが残っていないか
+- **実行環境**：Mac（`macos-latest`）、Windows（`windows-latest`）、Mac の Intel 向けの配布物（`darwin-x64`）の3つと、2つのエンジンの組み合わせで、6つのジョブ。GitHub の用意する Mac は Apple シリコンなので、Mac のジョブは arm64 の配布物を確かめる。Intel 向けの配布物は、Intel の Mac を使う人が落とすので、Apple シリコンの Mac で x64 の Node から Rosetta で動かして確かめる（壊れた配布物や起動できない版は見つけられるが、Intel の CPU でだけ起きる不具合は見つけられない。2026-12-05 に持ち主と決めた）
+- **いつ動くか**：`scripts/engines/catalog.js` を変えた PR と、手で動かしたとき（`workflow_dispatch`）
+- **手で動かす**：GitHub の Actions の画面で「real-engine」を選び、「Run workflow」でブランチを選んで動かす。ターミナルからは `gh workflow run real-engine.yml --ref （ブランチ）`。手で動かせるのは、このワークフローが main にあるときだけ（GitHub の決まり）
+- **必須のチェックに入れていない理由**：`catalog.js` を変えた PR でだけ動くので、必須のチェックにすると、`catalog.js` を変えない PR が、このチェックを待ったまま（Expected のまま）merge できなくなるため。エンジンの版を上げる PR では、このチェックの6つのジョブが通ったことを確かめてから merge する
+- **外に送るもの**：AivisSpeech Engine は、起動のたびに AivisHub へ起動の知らせ（インストールの番号と、OS・CPU・GPU・メモリなどの実行環境の情報）を送り、初めての起動で、初期の声（約 0.51 GB）を AivisHub から、文章の解析に使うモデル（約 0.8 GB）を Hugging Face から落とす。1つのジョブで2回起動する（入れる処理の確かめと、3の段）。実行環境からこれらを送り、落としてよいことは、2026-12-05 に持ち主と決めた
+- **cache は使わない**：エンジンの版を上げる PR では、配布物もモデルも新しいので、cache は当たらないため（2026-12-05 に持ち主と決めた）
+- **かかる時間**：2026-12-05 に測ったときは、ジョブ1つが1分半〜4分だった（一番長いのは、Rosetta の AivisSpeech Engine で3分45秒。時間の多くは、VOICEVOX ENGINE の約 1.9 GB を落とすところ）。ジョブの上限は20分
+- **通らなかったとき**：ログの `::error` の見出しに、通らなかった段の名前が出る。ログの終わりに、`state.json`、`engine.log`、エンジンが自分で書くログ（表の `logFiles`）も出す。段ごとにかかった時間は、ジョブの概要に出る
+- **スクリプトの場所**：`.github/scripts/real-engine/` に置く。`npm run test:coverage` は `scripts/` の下だけを数えるので、カバレッジ100%の決まりには入らない（プラグインのコードを読み込んで使うだけで、フックからは呼ばないため）
