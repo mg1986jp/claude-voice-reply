@@ -52,7 +52,7 @@ const { LaunchedEngine } = require('../../../scripts/engines/launched-engine');
 const { PortState, engineUrl, probeEngine } = require('../../../scripts/engines/probe');
 const { platformOf } = require('../../../scripts/engines/platforms');
 const engineVoice = require('../../../scripts/voices/engine-voice');
-const { Watcher, listEngineProcesses } = require('./watcher');
+const { Watcher, listEngineProcesses, dnsNames } = require('./watcher');
 
 /** 入れる処理（フックから、入れ終わるまで）を待つ上限 */
 const INSTALL_TIMEOUT_MS = 30 * 60 * 1000;
@@ -85,6 +85,7 @@ const HOSTS_TO_MATCH = [
   'cdn-lfs.hf.co',
   'cdn-lfs-us-1.hf.co',
   'cas-bridge.xethub.hf.co',
+  'cas-server.xethub.hf.co',
   'transfer.xethub.hf.co',
 ];
 
@@ -464,9 +465,13 @@ async function withTimeout(promise, ms) {
   }
 }
 
-/** 外への通信先（「アドレス ポート」）に、逆引きの名前と、HOSTS_TO_MATCH のどれに当たるかを付ける */
+/**
+ * 外への通信先（「アドレス ポート」）に、名前を付ける。Windows の DNS のキャッシュの名前（エンジンが引いた名前）、
+ * HOSTS_TO_MATCH を引いたアドレスに当たる名前、逆引きの名前
+ */
 async function describeRemotes(remotes) {
   if (remotes.length === 0) return [];
+  const cached = await dnsNames();
   const known = new Map();
   for (const host of HOSTS_TO_MATCH) {
     const addresses = (await withTimeout(dns.promises.lookup(host, { all: true }), 5000)) ?? [];
@@ -475,8 +480,8 @@ async function describeRemotes(remotes) {
   return Promise.all(
     remotes.map(async (remote) => {
       const [address, port] = remote.split(' ');
-      const names = (await withTimeout(dns.promises.reverse(address), 5000)) ?? [];
-      return { address, port: Number(port), reverse: names, host: known.get(address) ?? null };
+      const reverse = (await withTimeout(dns.promises.reverse(address), 5000)) ?? [];
+      return { address, port: Number(port), dnsCache: cached.get(address) ?? [], host: known.get(address) ?? null, reverse };
     }),
   );
 }
@@ -489,9 +494,11 @@ function writeSummary(result) {
   const phases = result.watch?.phases ?? {};
   const memory = (key) => {
     const phase = phases[key];
-    if (!phase) return '';
-    const peak = phase.maxPeakBytes ? `（プロセスの最大 ${gb(phase.maxPeakBytes)}）` : '';
-    return `${gb(phase.maxBytes)} GB${peak}`;
+    const snapshot = result.snapshots?.[key];
+    const parts = [];
+    if (phase) parts.push(`${gb(phase.maxBytes)} GB${phase.maxPeakBytes ? `（プロセスの最大 ${gb(phase.maxPeakBytes)}）` : ''}`);
+    if (snapshot) parts.push(`終わり ${gb(snapshot.bytes)} GB${snapshot.peakBytes ? `（プロセスの最大 ${gb(snapshot.peakBytes)}）` : ''}`);
+    return parts.join('<br>');
   };
   const rows = [
     ['hook', t.hook],
@@ -516,6 +523,8 @@ function writeSummary(result) {
     '| :- | -: | -: | :- |',
     ...rows,
     `| 入れる（フックから入れ終わるまで） | ${seconds(t.total) ?? ''} | | |`,
+    '',
+    `PC のメモリ ${gb(result.watch?.totalMemory)} GB、使えるメモリが一番少ないとき ${gb(result.watch?.minAvailableMemory)} GB`,
     '',
     '| ディスク | 前（GB） | 一番少ないとき（GB） | 後（GB） |',
     '| :- | -: | -: | -: |',
@@ -570,6 +579,10 @@ async function main() {
       result.machine.engineBinary = commandOutput('file', ['-b', paths.executable]);
       log(`エンジンの実行ファイル：${result.machine.engineBinary}`);
     }
+    // エンジンが自分で書くログは、起動のたびに書き直されるので、入れる処理の起動（初めての起動）のログを、ここで出しておく
+    if (ownLog !== null) {
+      await group(`入れる処理の起動（初めての起動）で、エンジンが自分で書いたログ（${ownLog}）`, () => log(tailOf(ownLog, OWN_LOG_LINES)));
+    }
 
     // 2. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか
     watcher.phase('installed');
@@ -587,6 +600,7 @@ async function main() {
     });
     launched = started.launched;
     result.times.launch = started.ms;
+    result.snapshots = { launch: await watcher.snapshot() };
 
     // 4. 確かめる
     watcher.phase('verify');
@@ -602,6 +616,7 @@ async function main() {
       if (!(await voice.preload())) throw new CheckError(PHASES.preload, '/initialize_speaker が通らなかった（上の要求の応答を参照）');
     });
     result.times.preload = Date.now() - at;
+    result.snapshots.preload = await watcher.snapshot();
 
     // 6. 読ませる
     watcher.phase('synthesis');
@@ -611,6 +626,7 @@ async function main() {
       if (outcome !== engineVoice.SpeakOutcome.FINISHED) throw new CheckError(PHASES.synthesis, `読み上げが ${outcome} で終わった（上の要求の応答を参照）`);
     });
     result.times.synthesis = Date.now() - at;
+    result.snapshots.synthesis = await watcher.snapshot();
     result.wav = await group(`${PHASES.synthesis}（WAV の形）`, async () => checkWav());
 
     // 7. 止める
@@ -646,7 +662,7 @@ async function main() {
 
   await group('state.json', () => log(tailOf(paths.state, OWN_LOG_LINES)));
   await group(`engine.log（エンジンの標準エラー出力）`, () => log(tailOf(paths.log, OWN_LOG_LINES)));
-  if (ownLog !== null) await group(`エンジンが自分で書くログ（${ownLog}）`, () => log(tailOf(ownLog, OWN_LOG_LINES)));
+  if (ownLog !== null) await group(`確かめの起動で、エンジンが自分で書いたログ（${ownLog}）`, () => log(tailOf(ownLog, OWN_LOG_LINES)));
   await group(`エンジンが自分のデータを置く場所（${ownDataDir}）`, () => log(listFolder(ownDataDir, 3).join('\n')));
   await group(`データフォルダ（${dataDir}）`, () => log(listFolder(dataDir, 3).join('\n')));
   log(`測った値：${JSON.stringify(result)}`);

@@ -8,6 +8,9 @@
  *   Windows  Get-Process の WorkingSet64 と PeakWorkingSet64（そのプロセスが起動してからの最大）、Get-NetTCPConnection の Established。
  *            PowerShell を 1 つ起動したままにして、1 秒ごとに 1 行の JSON を出させる（毎回起動すると、起動の重さで測る値がぶれるため）
  * 自分の PC の中（127.0.0.1、::1）との通信は、外への通信先に数えない。
+ * 記録は、取り始めた時刻の段に数える（Windows の PowerShell の出力は遅れて届くので、届いた時刻では数えない）。
+ * PC の空きメモリは、Windows は os.freemem()、Mac は vm_stat の free・inactive・speculative の合計
+ * （Mac の os.freemem() は、使い回せるメモリ（inactive など）を空きに数えないため）。
  */
 'use strict';
 
@@ -29,6 +32,7 @@ const WINDOWS_SCRIPT = `
 $root = $env:REAL_ENGINE_ROOT
 $once = $env:REAL_ENGINE_ONCE -eq '1'
 while ($true) {
+  $at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   $procs = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object {
     $p = $null
     try { $p = $_.Path } catch {}
@@ -43,7 +47,7 @@ while ($true) {
       Where-Object { $ids -contains $_.OwningProcess } |
       ForEach-Object { "$($_.RemoteAddress)|$($_.RemotePort)" })
   }
-  [Console]::Out.WriteLine((@{ processes = $procs; remotes = $remotes } | ConvertTo-Json -Compress -Depth 4))
+  [Console]::Out.WriteLine((@{ at = $at; processes = $procs; remotes = $remotes } | ConvertTo-Json -Compress -Depth 4))
   [Console]::Out.Flush()
   if ($once) { break }
   Start-Sleep -Milliseconds ${INTERVAL_MS}
@@ -96,16 +100,51 @@ function spawnWindowsScript(root, once) {
   });
 }
 
-/** Windows の PowerShell の 1 行を読む（{ processes, remotes }）。読めなければ null */
+/** Windows の PowerShell の 1 行を読む（{ at, processes, remotes }）。読めなければ null */
 function parseWindowsLine(line) {
   try {
     const data = JSON.parse(line);
     const processes = (Array.isArray(data.processes) ? data.processes : [data.processes]).filter(Boolean);
     const remotes = (Array.isArray(data.remotes) ? data.remotes : [data.remotes]).filter(Boolean);
-    return { processes, remotes };
+    return { at: Number(data.at) || Date.now(), processes, remotes };
   } catch {
     return null;
   }
+}
+
+/** Mac：使えるメモリ（vm_stat の free・inactive・speculative のページの合計）。読めなければ null */
+async function macAvailableMemory() {
+  const { stdout } = await execFile('vm_stat');
+  const pageSize = Number(/page size of (\d+) bytes/.exec(stdout)?.[1]);
+  const pages = (name) => Number(new RegExp(`Pages ${name}:\\s+(\\d+)`).exec(stdout)?.[1] ?? Number.NaN);
+  const total = (pages('free') + pages('inactive') + pages('speculative')) * pageSize;
+  return Number.isFinite(total) ? total : null;
+}
+
+/**
+ * Windows：DNS のキャッシュの、アドレスから名前への対応（エンジンがつないだ相手の名前を引くため）。Mac では空。
+ * CNAME をたどった名前も、行き着いたアドレスに付ける
+ */
+async function dnsNames() {
+  const names = new Map();
+  if (process.platform !== 'win32') return names;
+  let stdout;
+  try {
+    ({ stdout } = await execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', 'Get-DnsClientCache | ForEach-Object { "$($_.Entry)|$($_.Name)|$($_.Data)" }'],
+      { maxBuffer: MAX_BUFFER, windowsHide: true },
+    ));
+  } catch {
+    return names;
+  }
+  for (const line of stdout.split(/\r?\n/)) {
+    const [entry, name, data] = line.trim().split('|');
+    if (!data) continue;
+    if (!names.has(data)) names.set(data, new Set());
+    for (const value of [entry, name]) if (value) names.get(data).add(value);
+  }
+  return new Map([...names].map(([address, entries]) => [address, [...entries]]));
 }
 
 /** 今、データフォルダの下の実行ファイルで動いているプロセス（{ pid, bytes, peakBytes, command }）。止まったかを確かめるときに使う */
@@ -129,10 +168,11 @@ function emptyPhase() {
 class Watcher {
   #root;
   #volumes;
-  #phase = 'before';
+  /** 段の移り変わり（{ at, name } の並び。時刻の順） */
+  #timeline = [{ at: 0, name: 'before' }];
   #phases = new Map();
   #disk = {};
-  #minFreeMemory = os.freemem();
+  #minAvailableMemory = null;
   #timer = null;
   #child = null;
   #macBusy = false;
@@ -158,14 +198,24 @@ class Watcher {
       const lines = readline.createInterface({ input: this.#child.stdout });
       lines.on('line', (line) => {
         const sample = parseWindowsLine(line);
-        if (sample !== null) this.#record(sample.processes, sample.remotes);
+        if (sample !== null) this.#record(sample.at, sample.processes, sample.remotes);
       });
     }
   }
 
   /** ここからの記録を、name の段に数える */
   phase(name) {
-    this.#phase = name;
+    this.#timeline.push({ at: Date.now(), name });
+  }
+
+  /** 今のエンジンのプロセスのメモリを 1 回取る（段の終わりに、記録の間隔より短い段の値も取るため） */
+  async snapshot() {
+    const processes = await listEngineProcesses(this.#root);
+    return {
+      processes: processes.length,
+      bytes: processes.reduce((sum, proc) => sum + (Number(proc.bytes) || 0), 0),
+      peakBytes: processes.reduce((sum, proc) => sum + (Number(proc.peakBytes) || 0), 0) || null,
+    };
   }
 
   /** 記録をやめ、ディスクの空きの「後」を取る */
@@ -187,16 +237,18 @@ class Watcher {
         remotes: [...phase.remotes].sort(),
       };
     }
-    return { phases, disk: this.#disk, totalMemory: os.totalmem(), minFreeMemory: this.#minFreeMemory };
+    return { phases, disk: this.#disk, totalMemory: os.totalmem(), minAvailableMemory: this.#minAvailableMemory };
   }
 
-  #current() {
-    if (!this.#phases.has(this.#phase)) this.#phases.set(this.#phase, emptyPhase());
-    return this.#phases.get(this.#phase);
+  /** at の時刻の段の記録 */
+  #phaseAt(at) {
+    const name = this.#timeline.findLast((entry) => entry.at <= at).name;
+    if (!this.#phases.has(name)) this.#phases.set(name, emptyPhase());
+    return this.#phases.get(name);
   }
 
-  #record(processes, remotes) {
-    const phase = this.#current();
+  #record(at, processes, remotes) {
+    const phase = this.#phaseAt(at);
     phase.samples += 1;
     phase.maxProcesses = Math.max(phase.maxProcesses, processes.length);
     phase.maxBytes = Math.max(phase.maxBytes, processes.reduce((sum, proc) => sum + (Number(proc.bytes) || 0), 0));
@@ -212,17 +264,28 @@ class Watcher {
       const free = freeSpace(disk.dir);
       if (free !== null) disk.min = Math.min(disk.min ?? free, free);
     }
-    this.#minFreeMemory = Math.min(this.#minFreeMemory, os.freemem());
-    if (process.platform === 'win32' || this.#macBusy) return;
+    if (process.platform === 'win32') {
+      this.#noteAvailableMemory(os.freemem());
+      return;
+    }
     // 前の記録が終わっていなければ、重ねて動かさない
+    if (this.#macBusy) return;
     this.#macBusy = true;
+    const at = Date.now();
     macProcesses(this.#root)
-      .then(async (processes) => this.#record(processes, await macRemotes(processes.map((proc) => proc.pid))))
+      .then(async (processes) => this.#record(at, processes, await macRemotes(processes.map((proc) => proc.pid))))
+      .then(() => macAvailableMemory())
+      .then((available) => this.#noteAvailableMemory(available))
       .catch(() => {})
       .finally(() => {
         this.#macBusy = false;
       });
   }
+
+  #noteAvailableMemory(available) {
+    if (available === null) return;
+    this.#minAvailableMemory = Math.min(this.#minAvailableMemory ?? available, available);
+  }
 }
 
-module.exports = { Watcher, listEngineProcesses };
+module.exports = { Watcher, listEngineProcesses, dnsNames };
