@@ -3,8 +3,10 @@
 # 確かめるのは、エンジンの表（scripts/engines/catalog.js）の 2 つのエンジンの、表の版。中身は .github/scripts/real-engine/check.js。
 # 本物の配布物（VOICEVOX ENGINE は約 1.9 GB）を毎回落とす。AivisSpeech Engine は、起動のたびに AivisHub へ起動の知らせを送り、
 # 初めての起動で、初期の声を AivisHub から、文章の解析に使うモデルを Hugging Face から落とす（エンジンの表の sends と firstRun）。
+# 実行環境からこれらを送り、落とすことと、cache を使わないことは、2026-12-05 に持ち主と決めた（issue #50）。
 #
-# main の保護の必須のチェックには入れていない（catalog.js を変えた PR でだけ動くため）。
+# main の保護の必須のチェックには入れていない。catalog.js を変えた PR でだけ動くので、必須にすると、catalog.js を変えない PR が
+# このチェックを待ったまま（Expected のまま）merge できなくなるため。
 name: real-engine
 
 on:
@@ -32,7 +34,8 @@ jobs:
   real-engine:
     name: real-engine (${{ matrix.os }}, ${{ matrix.engine }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    # 2026-12-05 に測ったときは、一番長いジョブ（Rosetta の AivisSpeech Engine）で 3 分 45 秒だった
+    timeout-minutes: 20
     strategy:
       # どれかが落ちても、ほかは最後まで流す（どの OS のどのエンジンで落ちたかを 1 回で分かるようにする）
       fail-fast: false
@@ -46,8 +49,10 @@ jobs:
           - os: windows
             runner: windows-latest
             arch: x64
-          # Mac の Intel 向けの配布物（darwin-x64）を、Apple シリコンの実行環境で、x64 の Node から Rosetta で動かして確かめる
-          # （測るために足した。残すかは issue #50 で決める）
+          # Mac の Intel 向けの配布物（darwin-x64）を、Apple シリコンの実行環境で、x64 の Node から Rosetta で動かして確かめる。
+          # GitHub の用意する Mac は Apple シリコンなので、ほかのジョブは arm64 の配布物しか確かめないが、Intel の Mac を使う人は
+          # この配布物を落とす。壊れた配布物や起動できない版は、Rosetta でも見つけられる（Intel の CPU でだけ起きる不具合は見つけられない）
+          # （2026-12-05 に持ち主と決めた）
           - os: mac-x64
             runner: macos-latest
             arch: x64
