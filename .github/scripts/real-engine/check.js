@@ -2,7 +2,10 @@
 /**
  * 本物のエンジンを、setup の install と同じ流れで落として入れ、起動して読ませて確かめる（issue #50。.github/workflows/real-engine.yml が動かす）
  *
- *   node .github/scripts/real-engine/check.js （エンジン名）
+ *   node .github/scripts/real-engine/check.js （エンジン名） [（Node の CPU の種類。arm64 か x64）]
+ *
+ * CPU の種類を付けたときは、この Node の CPU の種類（process.arch）が違えば、何もせずに失敗にする。落とす配布物は process.arch で決まる
+ * （scripts/engines/installer.js の assetFor()）ので、Rosetta で x64 の配布物を確かめるジョブが、arm64 の配布物を確かめてしまわないようにする。
  *
  * 流れ（通らなかったときに、どの段で止まったかが分かるよう、段ごとにログを分け、失敗には段の名前を付ける）:
  *   1. 入れる：フック（scripts/setup.js）に「（名前） install」を渡す。フックが前提を確かめ、入れる処理（scripts/setup-worker.js）を
@@ -412,8 +415,9 @@ async function timed(times, phase, fn) {
 
 async function main() {
   const engine = findEngine(process.argv[2]);
-  if (engine === null) {
-    console.error('使い方：node .github/scripts/real-engine/check.js （aivisspeech か voicevox）');
+  const expectedArch = process.argv[3];
+  if (engine === null || (expectedArch !== undefined && !['arm64', 'x64'].includes(expectedArch))) {
+    console.error('使い方：node .github/scripts/real-engine/check.js （aivisspeech か voicevox） [（arm64 か x64）]');
     process.exitCode = 2;
     return;
   }
@@ -430,6 +434,10 @@ async function main() {
   let failure = null;
   let launched = null;
   try {
+    if (expectedArch !== undefined && process.arch !== expectedArch) {
+      throw new CheckError(PHASES.hook, `Node の CPU の種類が ${expectedArch} でなく ${process.arch}（確かめる配布物が違う）`);
+    }
+
     // 1. 入れる
     Object.assign(times, await group(`${PHASES.hook}〜${PHASES.start}`, () => install(engine, dataDir, paths)));
 

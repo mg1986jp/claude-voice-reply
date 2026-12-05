@@ -74,5 +74,6 @@ jobs:
           architecture: ${{ matrix.arch }}
           # 依存がなく、キャッシュするものがない
           package-manager-cache: false
-      # 落とす、照らす、展開する、起動する、確かめる、読ませる、止める。測った値は、ログの終わりとジョブの概要に出す
-      - run: node .github/scripts/real-engine/check.js ${{ matrix.engine }}
+      # 落とす、照らす、展開する、起動する、確かめる、読ませる、止める。段ごとにかかった時間は、ログの終わりとジョブの概要に出す。
+      # CPU の種類を渡し、Node がその種類でなければ失敗にする（Rosetta のジョブで、arm64 の配布物を確かめてしまわないため）
+      - run: node .github/scripts/real-engine/check.js ${{ matrix.engine }} ${{ matrix.arch }}
