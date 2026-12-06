@@ -327,10 +327,18 @@ describe('表と README の書き換え（rewrite.js）', () => {
     const root = AIVIS.assets[platform].root;
     const cases = [
       { source: CATALOG_SOURCE, name: 'no-such-engine', message: /no-such-engine の始まりが 1 か所だけない/ },
-      { source: CATALOG_SOURCE.replace(`root: '${root}',\n`, `root: '${root}', // 注\n`), name: AIVIS.name, message: new RegExp(`${platform} の files が、今の書き方で見つからない`) },
+      { source: CATALOG_SOURCE.replace(`root: '${root}',`, `root: '${root}', // 注`), name: AIVIS.name, message: new RegExp(`${platform} の files が、今の書き方で見つからない`) },
       { source: CATALOG_SOURCE.replace(`version: '${AIVIS.version}',`, `version: '${AIVIS.version}',\n    // version: '${AIVIS.version}',`), name: AIVIS.name, message: /の版（version: .*）が 2 か所ある/ },
     ];
     for (const { source, name, message } of cases) assert.throws(() => rewriteCatalog(source, name, update), message);
+  });
+
+  test('改行が CRLF の表（Windows の git が取り出したもの）でも書き換え、改行は CRLF のまま返す', () => {
+    const lf = CATALOG_SOURCE.replaceAll('\r\n', '\n');
+    const update = updateFor(AIVIS, newerVersion(AIVIS.version));
+    const fromLf = rewriteCatalog(lf, AIVIS.name, update);
+    assert.ok(!fromLf.includes('\r'));
+    assert.equal(rewriteCatalog(lf.replaceAll('\n', '\r\n'), AIVIS.name, update), fromLf.replaceAll('\n', '\r\n'));
   });
 
   test('書き換えたあとで読み込んだ表が、書き換えたかった値と合わなければ失敗にする', () => {
@@ -795,11 +803,14 @@ describe('入り口（check-updates.js）', () => {
     for (const value of ['-1', '1.5', '七', ' 7']) assert.throws(() => parseWaitDays(value), /0 以上の整数でない/, value);
   });
 
-  test('差分は git diff の形で出し、同じなら空', () => {
+  test('差分は git diff の形で出し、同じなら空（改行は LF にそろえて比べる）', () => {
     const diff = diffOf('dir/file.txt', 'a\nb\n', 'a\nc\n');
     assert.match(diff, /^diff --git a\/dir\/file\.txt b\/dir\/file\.txt\n/);
     assert.ok(diff.includes('--- a/dir/file.txt\n+++ b/dir/file.txt\n'));
     assert.ok(diff.includes('-b\n+c\n'));
     assert.equal(diffOf('same.txt', 'x\n', 'x\n'), '');
+    // 改行が CRLF でも、LF にそろえて比べる（行の終わりに CR を出さない。改行だけが違うなら空）
+    assert.equal(diffOf('dir/file.txt', 'a\r\nb\r\n', 'a\r\nc\r\n'), diff);
+    assert.equal(diffOf('same.txt', 'x\r\n', 'x\n'), '');
   });
 });

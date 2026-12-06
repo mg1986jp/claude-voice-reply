@@ -54,13 +54,16 @@ function parseWaitDays(value) {
   return Number(value);
 }
 
-/** 書き換える前と後の差分（git diff の形）。前と後を一時フォルダに書いて、git diff --no-index で比べる */
+/**
+ * 書き換える前と後の差分（git diff の形）。前と後を一時フォルダに書いて、git diff --no-index で比べる。
+ * 見せるための差分なので、改行は LF にそろえてから比べる（Windows の git が CRLF にして取り出したときに、行の終わりに CR を出さないため）
+ */
 function diffOf(file, before, after) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-update-diff-'));
   try {
     for (const [side, content] of [['a', before], ['b', after]]) {
       fs.mkdirSync(path.dirname(path.join(dir, side, file)), { recursive: true });
-      fs.writeFileSync(path.join(dir, side, file), content);
+      fs.writeFileSync(path.join(dir, side, file), content.replaceAll('\r\n', '\n'));
     }
     const result = childProcess.spawnSync('git', ['diff', '--no-index', '--no-color', '--no-prefix', '--', `a/${file}`, `b/${file}`], { cwd: dir, encoding: 'utf8' });
     if (result.error || (result.status !== 0 && result.status !== 1)) throw new Error(`git diff が失敗した：${result.error?.message ?? result.stderr}`);

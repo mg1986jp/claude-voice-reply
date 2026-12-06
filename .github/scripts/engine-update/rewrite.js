@@ -73,9 +73,13 @@ function verifyCatalog(before, after, name, update) {
 
 /**
  * catalog.js の、エンジン name の版・配布物・sizes.download を書き換えた文字を返す。
- * update は { version, files: { （OS と CPU）: [{ name, size, sha256 }] }, download }。表のすべての OS と CPU の files があること
+ * update は { version, files: { （OS と CPU）: [{ name, size, sha256 }] }, download }。表のすべての OS と CPU の files があること。
+ * 改行は、LF にそろえてから書き換え、返すときに元の改行に戻す。Windows の git（core.autocrlf）が CRLF にして取り出した表でも、
+ * 改行を含む目印で探せるようにするため（CRLF が 1 つでもあれば、すべての改行を CRLF にして返す）
  */
-function rewriteCatalog(source, name, update) {
+function rewriteCatalog(original, name, update) {
+  const eol = original.includes('\r\n') ? '\r\n' : '\n';
+  const source = original.replaceAll('\r\n', '\n');
   const { start, end } = engineBlock(source, name);
   const before = loadCatalog(source);
   const engine = before.ENGINES.find((e) => e.name === name);
@@ -89,7 +93,7 @@ function rewriteCatalog(source, name, update) {
   }
   const rewritten = source.slice(0, start) + block + source.slice(end);
   verifyCatalog(before, loadCatalog(rewritten), name, update);
-  return rewritten;
+  return rewritten.replaceAll('\n', eol);
 }
 
 /** README の、エンジンの版の表の行と、手で起動するコマンドの例（Mac と Windows）の版を書き換えた文字を返す */
