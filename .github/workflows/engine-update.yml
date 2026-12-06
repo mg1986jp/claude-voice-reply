@@ -92,27 +92,26 @@ jobs:
         if: github.event_name == 'push'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.APP_ID }}
+          client-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
       - name: App のトークンで読めるリポジトリの確かめ（確かめのあいだだけ）
         if: github.event_name == 'push'
-        run: |
-          gh api /installation/repositories --jq '"App のトークンで入れるリポジトリ：\(.total_count) 個（\([.repositories[].full_name] | join("、"))）"'
-          gh api "/repos/$GITHUB_REPOSITORY" --jq '"このリポジトリへの App のトークンの権限：push=\(.permissions.push)、pull=\(.permissions.pull)、admin=\(.permissions.admin)"'
+        run: gh api /installation/repositories --jq '"App のトークンで入れるリポジトリ：\(.total_count) 個（\([.repositories[].full_name] | join("、"))）"'
         env:
           GH_TOKEN: ${{ steps.app-token-check.outputs.token }}
       # App のトークンは、PR を作るときだけ作る。権限は、ブランチとコミットを作る contents: write と、PR を作って閉じる pull-requests: write に絞る。
       # 1 つのエンジンで決められなくても（decide が失敗しても）、もう 1 つのエンジンの PR は作る（ジョブは失敗のまま終わる）。
-      # app-id は action の README では legacy（推奨は client-id）だが、GitHub の運用の決まり（.github の docs/setup/github/settings/github-app.md）
-      # どおり、App ID を入れた Secrets の APP_ID を渡す
+      # 入力の名前は client-id にする（v3.4.0 では app-id が廃止予定で、使うと警告が出る）。値は、GitHub の運用の決まり
+      # （.github の docs/setup/github/settings/github-app.md）どおり、App ID を入れた Secrets の APP_ID を渡す
+      # （GitHub App として名乗る JWT の発行元には、App ID と Client ID のどちらも使える）
       - id: app-token
         name: App のトークンを作る（PR を作るときだけ）
         if: ${{ !cancelled() && env.APPLY == 'true' && steps.decide.outputs.pr == 'true' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.APP_ID }}
+          client-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
