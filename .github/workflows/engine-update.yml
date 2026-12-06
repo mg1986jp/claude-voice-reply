@@ -34,6 +34,10 @@ on:
         description: '出てから待つ日数'
         type: string
         default: '7'
+  # 確かめのあいだだけ（PR を作るときに消す）：このブランチへの push で、試しとして動かす（push では APPLY が false なので、作る段は動かない）
+  push:
+    branches:
+      - feature/engine-update
 
 # GITHUB_TOKEN は、リポジトリを読むのと、知らせの issue（とラベル）を作るだけにする（ほかの権限は、書かないことで none になる）。
 # PR は App のトークンで作るので、GITHUB_TOKEN には contents: write も pull-requests: write も付けない
@@ -75,6 +79,30 @@ jobs:
           BASE_BRANCH: ${{ github.ref_name }}
           # 決まった時刻のときは空（スクリプトが 7 日にする）
           WAIT_DAYS: ${{ inputs.wait-days }}
+      # 確かめのあいだだけ（PR を作るときに消す）：待つ日数を 0 にした試し
+      - name: 試し（待つ日数 0。確かめのあいだだけ）
+        if: github.event_name == 'push'
+        run: node .github/scripts/engine-update/check-updates.js decide --plan "$RUNNER_TEMP/engine-update-plan-wait0.json" --wait-days 0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_BRANCH: ${{ github.ref_name }}
+      # 確かめのあいだだけ（PR を作るときに消す）：App のトークンを作れて、このリポジトリだけに入れることを、読むだけで確かめる
+      - id: app-token-check
+        name: App のトークンを作れるかの確かめ（確かめのあいだだけ）
+        if: github.event_name == 'push'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: App のトークンで読めるリポジトリの確かめ（確かめのあいだだけ）
+        if: github.event_name == 'push'
+        run: |
+          gh api /installation/repositories --jq '"App のトークンで入れるリポジトリ：\(.total_count) 個（\([.repositories[].full_name] | join("、"))）"'
+          gh api "/repos/$GITHUB_REPOSITORY" --jq '"このリポジトリへの App のトークンの権限：push=\(.permissions.push)、pull=\(.permissions.pull)、admin=\(.permissions.admin)"'
+        env:
+          GH_TOKEN: ${{ steps.app-token-check.outputs.token }}
       # App のトークンは、PR を作るときだけ作る。権限は、ブランチとコミットを作る contents: write と、PR を作って閉じる pull-requests: write に絞る。
       # 1 つのエンジンで決められなくても（decide が失敗しても）、もう 1 つのエンジンの PR は作る（ジョブは失敗のまま終わる）。
       # app-id は action の README では legacy（推奨は client-id）だが、GitHub の運用の決まり（.github の docs/setup/github/settings/github-app.md）
