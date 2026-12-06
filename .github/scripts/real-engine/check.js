@@ -12,7 +12,9 @@
  *      切り離して起動する。入れる処理は、落とす、sha256 で照らす、展開する、起動して /version・/engine_manifest・/speakers を確かめる、
  *      止める、を行う（scripts/engines/installer.js）。state.json の step が変わったところで、段の時間を区切る
  *   2-1. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか
- *   2-2. 展開したもの（エンジンのフォルダ）の大きさと一番長いパスを測り、表の sizes.extracted・freeSpace・longestPath を超えていないか
+ *   2-2. 展開したもの（エンジンのフォルダ）の大きさと一番長いパスを測り、展開後の大きさが表の sizes.extracted を、
+ *        入れている途中に一番多く使う量（この PC の配布物の大きさの合計 ＋ 展開後の大きさ）が表の freeSpace を、
+ *        一番長いパスが表の longestPath を、超えていないか
  *   3. 起動する：scripts/engines/launched-engine.js で起動し、/version が応答するまで待つ
  *   4. 確かめる：/version が表の版か、/engine_manifest の uuid が表の uuid か（scripts/engines/probe.js も）、/speakers に表の初期の声があるか。
  *      /speakers の人数とスタイル数を数え、表の voices の文と違えば ::warning を出す（失敗にはしない）
@@ -24,7 +26,7 @@
  * 鳴らす代わりに WAV を受け取る。エンジンへの要求は、fetch を包んで、行き先（パスだけ。読む文章は出さない）、応答、かかった時間をログに出す
  * （preload() と speak() は、失敗の理由を返さないため）。
  * データフォルダ（CLAUDE_PLUGIN_DATA）は、実行環境の一時フォルダ（RUNNER_TEMP）の下にする。
- * 段ごとにかかった時間と、測った値（展開後の大きさ、一番長いパス、人数とスタイル数）は、ログの終わりと、ジョブの概要（GITHUB_STEP_SUMMARY）に出す。通らなかったときは、state.json、engine.log
+ * 段ごとにかかった時間と、測った値（展開後の大きさ、入れている途中に要る空き、一番長いパス、人数とスタイル数）は、ログの終わりと、ジョブの概要（GITHUB_STEP_SUMMARY）に出す。通らなかったときは、state.json、engine.log
  * （エンジンの標準エラー出力）、エンジンが自分で書くログ（表の logFiles）もログに出す。
  *
  * このファイルは scripts/ の外に置くので、カバレッジ（npm run test:coverage は scripts/ の下だけを数える）には入らない。
@@ -56,7 +58,7 @@ wavPlayer.createWavPlayer = () => ({
 
 const { findEngine } = require('../../../scripts/engines/catalog');
 const { enginePaths, readState } = require('../../../scripts/engines/engine-files');
-const { formatGb } = require('../../../scripts/engines/installer');
+const { assetFor, formatGb } = require('../../../scripts/engines/installer');
 const { LaunchedEngine } = require('../../../scripts/engines/launched-engine');
 const { PortState, engineUrl, probeEngine } = require('../../../scripts/engines/probe');
 const engineVoice = require('../../../scripts/voices/engine-voice');
@@ -372,28 +374,43 @@ function byteText(bytes) {
   return `${bytes.toLocaleString('en-US')} バイト`;
 }
 
+/** 入れている途中に要る空き（measure() が measured.space に書くもの）を、「配布物 ＋ 展開後 ＝ 合計」の文にする */
+function spaceText({ archiveBytes, extractedBytes, peakBytes }) {
+  const part = (bytes) => `${formatGb(bytes)}（${byteText(bytes)}）`;
+  return `配布物 ${part(archiveBytes)} ＋ 展開後 ${part(extractedBytes)} ＝ ${part(peakBytes)}`;
+}
+
 /**
  * 2-2. 展開したもの（エンジンのフォルダ）の大きさと一番長いパスを測り、measured に書く。
- * 表の sizes.extracted・freeSpace・longestPath を超えていれば、超えたものをすべて書いて失敗にする
+ * 展開後の大きさが表の sizes.extracted を、入れている途中に一番多く使う量が表の freeSpace を、一番長いパスが表の longestPath を
+ * 超えていれば、超えたものをすべて書いて失敗にする。
+ * 入れている途中に一番多く使うのは、展開し終えたところ（落とした配布物と、展開したものが、両方ある。配布物は、展開が終わってから消す）。
+ * 配布物の大きさは、この PC が落とす配布物（installer.js の assetFor()。Rosetta のジョブは x64 の配布物）の、表の大きさの合計
  */
 function measure(engine, paths, measured) {
   const extracted = parseGb(engine.sizes.extracted);
   if (extracted === null) throw new CheckError(PHASES.measure, `表の sizes.extracted（${engine.sizes.extracted}）が「約 （数） GB」の形でなく、比べられない`);
   const { bytes, longest } = measureFolder(paths.install);
   const rounded = Number((bytes / GB).toFixed(extracted.decimals));
+  const archiveBytes = assetFor(engine, process.platform, process.arch).files.reduce((sum, file) => sum + file.size, 0);
+  const peakBytes = archiveBytes + bytes;
   const overExtracted = rounded > extracted.gb;
-  const overFreeSpace = bytes > engine.freeSpace;
+  const overFreeSpace = peakBytes > engine.freeSpace;
   const overPath = longest.length > engine.longestPath;
-  measured.size = { bytes, over: overExtracted || overFreeSpace };
+  measured.size = { bytes, over: overExtracted };
+  measured.space = { archiveBytes, extractedBytes: bytes, peakBytes, over: overFreeSpace };
   measured.path = { length: longest.length, over: overPath };
   const over = [];
   if (overExtracted) {
     over.push(`展開後の大きさが ${rounded} GB（表と同じ小数 ${extracted.decimals} 桁に丸めた値。${byteText(bytes)}）で、表の sizes.extracted（${engine.sizes.extracted}）を超える`);
   }
-  if (overFreeSpace) over.push(`展開後の大きさが ${byteText(bytes)}で、表の freeSpace（${byteText(engine.freeSpace)}）を超える`);
+  if (overFreeSpace) {
+    over.push(`入れている途中に要る空き（${spaceText(measured.space)}）が、表の freeSpace（${formatGb(engine.freeSpace)}。${byteText(engine.freeSpace)}）を超える`);
+  }
   if (overPath) over.push(`一番長いパスが ${longest.length} 文字（${longest}）で、表の longestPath（${engine.longestPath} 文字）を超える`);
   const diskUsage = readState(paths)?.diskUsage;
-  log(`展開後の大きさ：${formatGb(bytes)}（${byteText(bytes)}。入れる処理が state.json に書いた diskUsage は ${diskUsage === undefined ? 'なし' : byteText(diskUsage)}）。表の sizes.extracted は ${engine.sizes.extracted}、freeSpace は ${formatGb(engine.freeSpace)}`);
+  log(`展開後の大きさ：${formatGb(bytes)}（${byteText(bytes)}。入れる処理が state.json に書いた diskUsage は ${diskUsage === undefined ? 'なし' : byteText(diskUsage)}）。表の sizes.extracted は ${engine.sizes.extracted}`);
+  log(`入れている途中に要る空き：${spaceText(measured.space)}。表の freeSpace は ${formatGb(engine.freeSpace)}`);
   log(`一番長いパス：${longest.length} 文字（${longest}）。表の longestPath は ${engine.longestPath} 文字`);
   if (over.length > 0) throw new CheckError(PHASES.measure, `展開したものが表の値を超える：${over.join('。')}`);
 }
@@ -494,19 +511,15 @@ function checkWav() {
   if (problems.length > 0) throw new CheckError(PHASES.synthesis, `WAV の形が違う：${problems.join('、')}`);
 }
 
-/** 測った値（展開後の大きさ、一番長いパス、人数とスタイル数）を、表の値と比べた結果と一緒に、[項目, 測った値, 表の値, 比べた結果] の行にする */
+/** 測った値（展開後の大きさ、入れている途中に要る空き、一番長いパス、人数とスタイル数）を、表の値と比べた結果と一緒に、[項目, 測った値, 表の値, 比べた結果] の行にする */
 function measuredRows(engine, measured) {
   const NOT_YET = '（測る前に止まった）';
   const overText = (over) => (over ? '超える（失敗）' : '超えない');
   const sameText = { true: '同じ', false: '違う（警告）', null: '比べない（表に人数も名前もない）' };
-  const { size, path: longest, voices } = measured;
+  const { size, space, path: longest, voices } = measured;
   return [
-    [
-      '展開後の大きさ',
-      size === undefined ? NOT_YET : `${formatGb(size.bytes)}（${byteText(size.bytes)}）`,
-      `sizes.extracted ${engine.sizes.extracted}、freeSpace ${formatGb(engine.freeSpace)}`,
-      size === undefined ? '' : overText(size.over),
-    ],
+    ['展開後の大きさ', size === undefined ? NOT_YET : `${formatGb(size.bytes)}（${byteText(size.bytes)}）`, `sizes.extracted ${engine.sizes.extracted}`, size === undefined ? '' : overText(size.over)],
+    ['入れている途中に要る空き', space === undefined ? NOT_YET : spaceText(space), `freeSpace ${formatGb(engine.freeSpace)}`, space === undefined ? '' : overText(space.over)],
     ['一番長いパス', longest === undefined ? NOT_YET : `${longest.length} 文字`, `longestPath ${engine.longestPath} 文字`, longest === undefined ? '' : overText(longest.over)],
     [
       '声（/speakers）',
