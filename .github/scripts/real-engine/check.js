@@ -337,8 +337,8 @@ async function install(engine, dataDir, paths) {
 }
 
 /**
- * 表の「約 0.88 GB」の形の大きさを、GB の数と、小数の桁数にする（{ gb, decimals }）。この形でなければ null。
- * 「約」なので、測った値を同じ桁に丸めて比べる（約 0.88 GB なら、0.875 GB 以上 0.885 GB 未満は超えていないとする）
+ * 表の「約 0.22 GB」の形の大きさを、GB の数と、小数の桁数にする（{ gb, decimals }）。この形でなければ null。
+ * 「約」なので、測った値を同じ桁に丸めて比べる（約 0.22 GB なら、0.225 GB 未満は超えていないとし、約 2.3 GB なら、2.35 GB 未満は超えていないとする）
  */
 function parseGb(text) {
   const match = /^約 (\d+)(?:\.(\d+))? GB$/.exec(text ?? '');

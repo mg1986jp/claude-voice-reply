@@ -146,7 +146,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 
 - **確かめること**：`catalog.js` の2つのエンジンの表の版を、次の7つの段で確かめる（中身は `.github/scripts/real-engine/check.js`）
   1. 入れる：フック（`setup.js`）に「（名前） install」を渡し、setup と同じ流れで、落とす、sha256 で照らす、展開する、起動して確かめる、止める（`engines/installer.js`）
-  2. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか（2-1）。展開したもの（エンジンのフォルダ）の大きさと一番長いパスを測り、表の `sizes.extracted`・`freeSpace`・`longestPath` を超えていないか（2-2。`sizes.extracted` は「約 0.88 GB」の形なので、測った大きさを同じ桁に丸めて比べる）
+  2. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか（2-1）。展開したもの（エンジンのフォルダ）の大きさと一番長いパスを測り、表の `sizes.extracted`・`freeSpace`・`longestPath` を超えていないか（2-2。`sizes.extracted` は「約 2.3 GB」の形なので、測った大きさを同じ桁に丸めて比べる）
   3. 起動する（`engines/launched-engine.js`）
   4. `/version` が表の版か、`/engine_manifest` の uuid が表の uuid か、`/speakers` に表の初期の声（`voice.defaultStyleId`）があるか。`/speakers` の人数とスタイル数を数え、表の `voices` の文と違えば `::warning` を出す（失敗にはしない）。比べる値は `voices` の文の「（数） 人・（数） スタイル」か「初期の声（名前、名前）」から読むので、`voices` を書き換えるときは、この形を残す（どちらの形もなければ比べない）
   5. `/initialize_speaker` が通るか（`engine-voice.js` の `preload()`）
