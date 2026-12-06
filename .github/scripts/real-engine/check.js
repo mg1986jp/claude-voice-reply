@@ -347,7 +347,9 @@ function parseGb(text) {
 
 /**
  * フォルダの中をたどり（シンボリックリンクはたどらない）、ファイルの大きさの合計（installer.js の folderSize() と同じ数え方）と、
- * 一番長いパス（フォルダのあとの区切りから数える。表の longestPath と同じ数え方）を返す（{ bytes, longest }）
+ * 一番長いパス（フォルダのあとの区切りから数える。表の longestPath と同じ数え方）を返す（{ bytes, longest }）。
+ * path.relative() の答えには、フォルダのあとの区切りが入らないので、頭に付けてから数える（installer.js は、
+ * 展開する場所の長さに longestPath を足して上限と比べるので、longestPath はこの区切りを含む）
  */
 function measureFolder(root) {
   let bytes = 0;
@@ -355,7 +357,7 @@ function measureFolder(root) {
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const entryPath = path.join(dir, entry.name);
-      const relative = path.relative(root, entryPath);
+      const relative = path.sep + path.relative(root, entryPath);
       if (relative.length > longest.length) longest = relative;
       if (entry.isDirectory()) walk(entryPath);
       else bytes += fs.lstatSync(entryPath).size;
