@@ -21,7 +21,8 @@
  *   longestPath   エンジンのフォルダの中の一番長いパスの文字数（エンジンのフォルダのあとの区切りから数える）。
  *                 パスの長さに上限がある OS（Windows）で、置き場所が長すぎないかを、落とす前に確かめる
  *   freeSpace     入れるのに要るディスクの空き（バイト）。落とす前に確かめる。測った値（入れている途中に要る空き）に余裕を持たせたもの
- *   sizes         説明に出す大きさ（2026-12-02〜03 に測った値。画面のほかの大きさ（installer.js の formatGb()）と同じく、10 の 9 乗バイトを 1 GB と数える）。download は配布物、extracted は展開後、firstRun は初めての起動でさらに落とす量（ないときは null）
+ *   sizes         説明に出す大きさ（2026-12-02〜03 に測った値。画面のほかの大きさ（installer.js の formatGb()）と同じく、10 の 9 乗バイトを 1 GB と数える）。download は配布物、extracted は展開後、firstRun は初めての起動でさらに落とす量（ないときは null）。
+ *                 extracted は、OS ごとに測った値のうち一番大きいものに合わせる（.github/scripts/real-engine/check.js が、表の値を超えないかを確かめる）
  *   memory        説明に出す、動かしている間のメモリ（2026-12-02〜03 に測った値）
  *   dataDirs      OS ごとの、エンジンが自分のデータを置く場所（エンジンの既定のまま。このプラグインは場所を変えない）。説明と README に出すだけ
  *   logFiles      OS ごとの、エンジンが自分で書くログの場所。起動に失敗したときの文に、engine.log と並べて出す。
@@ -104,7 +105,8 @@ const ENGINES = [
     },
     longestPath: 118,
     freeSpace: 3 * GB,
-    sizes: { download: '約 0.22 GB', extracted: '約 0.88 GB', firstRun: '約 1.3 GB' },
+    // extracted は、2026-12-06 に .github/scripts/real-engine/check.js で測った値（Windows が 0.90 GB、Mac が 0.88 GB）
+    sizes: { download: '約 0.22 GB', extracted: '約 0.9 GB', firstRun: '約 1.3 GB' },
     memory: '約 1.3〜2.7 GB',
     dataDirs: {
       darwin: '~/Library/Application Support/AivisSpeech-Engine',

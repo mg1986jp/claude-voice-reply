@@ -111,7 +111,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 ```
 
 - 要るのは Node.js だけ。テストは Node の標準の機能（`node:test` と `node:assert`）だけで書いていて、`package.json` に依存がないので、`npm install` は要らない。
-- `npm test` は、Node.js 22.8 以上で流す。`npm test` と `npm run test:coverage` は `test/run.js` を呼び、`test/run.js` が `node --test` を起動する。`test/run.js` は、`--` のあとのオプションをテストのファイルの指定（`test/*.test.js`）より前に並べ、ファイルの指定は展開せずに渡して Node に展開させる（Node が展開するのは 21 から）。シェルを通さずに起動するので、Mac と Windows で同じに動く。
+- `npm test` は、Node.js 24 以上で流す。テストで使う `RegExp.escape` が、24 で入ったため。`npm test` と `npm run test:coverage` は `test/run.js` を呼び、`test/run.js` が `node --test` を起動する。`test/run.js` は、`--` のあとのオプションをテストのファイルの指定（`test/*.test.js`）より前に並べ、ファイルの指定は展開せずに渡して Node に展開させる（Node が展開するのは 21 から）。シェルを通さずに起動するので、Mac と Windows で同じに動く。
 - `package.json` のスクリプトは、テストのファイルの指定で終わらせない。npm は `--` のあとの引数をスクリプトの最後に付け足し、Node はファイルの指定より後ろにあるものをオプションとして読まないので、付け足したオプションが何も言われずに無視される（issue #21）。
 - ファイルの指定なしの `node --test` は使わない。Node は、場所の指定がないと `test/` の下の `.js` をすべて拾い、`test/fixtures/` の偽物のスクリプトまでテストとして流して失敗する。
 - `npm run test:coverage` は、Node.js 26.7 以上で流す。テストが一度も読み込まないファイルも表に出すオプション（`--test-coverage-include-all`）が、26.7.0 で入ったため。
@@ -146,9 +146,9 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 
 - **確かめること**：`catalog.js` の2つのエンジンの表の版を、次の7つの段で確かめる（中身は `.github/scripts/real-engine/check.js`）
   1. 入れる：フック（`setup.js`）に「（名前） install」を渡し、setup と同じ流れで、落とす、sha256 で照らす、展開する、起動して確かめる、止める（`engines/installer.js`）
-  2. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか
+  2. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか（2-1）。展開したもの（エンジンのフォルダ）の大きさと一番長いパスを測り、展開後の大きさが表の `sizes.extracted` を、入れている途中に一番多く使う量（その OS の配布物の大きさの合計 ＋ 展開後の大きさ）が表の `freeSpace` を、一番長いパスが表の `longestPath` を超えていないか（2-2。`sizes.extracted` は「約 2.3 GB」の形なので、測った大きさを同じ桁に丸めて比べる）
   3. 起動する（`engines/launched-engine.js`）
-  4. `/version` が表の版か、`/engine_manifest` の uuid が表の uuid か、`/speakers` に表の初期の声（`voice.defaultStyleId`）があるか
+  4. `/version` が表の版か、`/engine_manifest` の uuid が表の uuid か、`/speakers` に表の初期の声（`voice.defaultStyleId`）があるか。`/speakers` の人数とスタイル数を数え、表の `voices` の文と違えば `::warning` を出す（失敗にはしない）。比べる値は `voices` の文の「（数） 人・（数） スタイル」か「初期の声（名前、名前）」から読むので、`voices` を書き換えるときは、この形を残す（どちらの形もなければ比べない）
   5. `/initialize_speaker` が通るか（`engine-voice.js` の `preload()`）
   6. 初期の声で1文を読ませ（`engine-voice.js` の `speak()`）、WAV の形（PCM・16ビット、サンプリング周波数とチャンネルが `/audio_query` の答えと同じか、長さ）を確かめる。音は鳴らさない（差し替えるのは `lib/wav-player.js` の `createWavPlayer` だけ）
   7. 止めて、プロセスとポートが残っていないか
@@ -159,5 +159,5 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - **外に送るもの**：AivisSpeech Engine は、起動のたびに AivisHub へ起動の知らせ（インストールの番号と、OS・CPU・GPU・メモリなどの実行環境の情報）を送り、初めての起動で、初期の声（約 0.51 GB）を AivisHub から、文章の解析に使うモデル（約 0.8 GB）を Hugging Face から落とす。1つのジョブで2回起動する（入れる処理の確かめと、3の段）。実行環境からこれらを送り、落としてよいことは、2026-12-05 に持ち主と決めた
 - **cache は使わない**：エンジンの版を上げる PR では、配布物もモデルも新しいので、cache は当たらないため（2026-12-05 に持ち主と決めた）
 - **かかる時間**：2026-12-05 に測ったときは、ジョブ1つが1分〜4分だった（一番長いのは、Rosetta の AivisSpeech Engine で3分45秒。時間の多くは、VOICEVOX ENGINE の約 1.9 GB を落とすところ）。ジョブの上限は20分
-- **通らなかったとき**：ログの `::error` の見出しに、通らなかった段の名前が出る。ログの終わりに、`state.json`、`engine.log`、エンジンが自分で書くログ（表の `logFiles`）も出す。段ごとにかかった時間は、ジョブの概要に出る
+- **通らなかったとき**：ログの `::error` の見出しに、通らなかった段の名前が出る。ログの終わりに、`state.json`、`engine.log`、エンジンが自分で書くログ（表の `logFiles`）も出す。段ごとにかかった時間と、測った値（展開後の大きさ、入れている途中に要る空き、一番長いパス、人数とスタイル数）は、ログの終わりとジョブの概要に出る
 - **スクリプトの場所**：`.github/scripts/real-engine/` に置く。`npm run test:coverage` は `scripts/` の下だけを数えるので、カバレッジ100%の決まりには入らない（プラグインのコードを読み込んで使うだけで、フックからは呼ばないため）

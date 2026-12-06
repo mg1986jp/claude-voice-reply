@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { runScript } = require('./fixtures/run-hook');
 const { makeDataDir, installEngine } = require('./fixtures/keeper-env');
+const h = require('./helpers');
 const { ENGINES } = require('../scripts/engines/catalog');
 
 const ENGINE_KEEPER = path.join(__dirname, '..', 'scripts', 'engine-keeper.js');
@@ -61,7 +62,7 @@ test('見張り役には、表の版が入っていれば表の版を、プラ�
   // [説明, 入れたことにする版]
   const cases = [
     ['表の版', VOICEVOX.version],
-    ['古い版', '0.26.1'],
+    ['古い版', h.olderVersion(VOICEVOX.version)],
   ];
   for (const [label, version] of cases) {
     const dataDir = makeDataDir(t);

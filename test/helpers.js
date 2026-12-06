@@ -155,6 +155,18 @@ function lockIdentity(workDir) {
   return `${stat.ino}:${stat.birthtimeNs}`;
 }
 
+/**
+ * エンジンの表の版より古い版（テストで、わざと古い版を作るときに使う）。steps は何段古くするか（1 なら 1 段、2 ならさらに古い版）。
+ * 表の版から作るので、表の版を上げても、表の版と違い、表の版より古い関係が保たれる（テストの中に版を書くと、表の版を上げたときに落ちる。issue #54）。
+ * 2 つ目の数を steps だけ減らし、3 つ目の数を 0 にする（1.3.0 → 1.2.0、1.1.0）。2 つ目の数が足りなければ 1 つ目の数から借りる（2.0.0 → 1.999.0）
+ */
+function olderVersion(version, steps = 1) {
+  const [major, minor] = version.split('.').map(Number);
+  const total = major * 1000 + minor - steps;
+  assert.ok(total >= 0, `${version} より ${steps} 段古い版を作れない`);
+  return `${Math.floor(total / 1000)}.${total % 1000}.0`;
+}
+
 /** condition() が true になるまで待つ。timeoutMs を過ぎても true にならなければ失敗にする */
 async function waitFor(condition, timeoutMs, label) {
   const end = Date.now() + timeoutMs;
@@ -175,5 +187,5 @@ function track(promise) {
 
 module.exports = {
   makeWorkDir, lockDir, stateFile, latestFile, touchedFile, placeFile, readState, writeState, writeRawState, plantLock, plantEmptyLock, lockIdentity,
-  waitFor, track, hookFs, throws, passThrough, fsError, lookup, sleep, envWithoutVoiceReply, clearVoiceReplyEnv, prepareState,
+  waitFor, track, hookFs, throws, passThrough, fsError, lookup, sleep, envWithoutVoiceReply, clearVoiceReplyEnv, prepareState, olderVersion,
 };

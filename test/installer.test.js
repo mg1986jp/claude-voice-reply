@@ -27,6 +27,8 @@ const { WIN_TAR } = require('../scripts/lib/windows');
 const { findProblems, install, assetFor, formatGb } = require('../scripts/engines/installer');
 
 const [AIVISSPEECH] = ENGINES;
+// わざと作る古い版（表の版から作る。表の版を上げても、表の版より古い関係が保たれる）
+const OLD = h.olderVersion(AIVISSPEECH.version);
 const ENGINE_ORIGIN = `http://127.0.0.1:${AIVISSPEECH.port}`;
 const VOICEVOX_UUID = '074fc39e-678b-4c13-8916-ffca8d505d1d';
 const GB = 1000 ** 3;
@@ -124,7 +126,7 @@ function stateWithoutTimes(paths) {
 /** 失敗したときの state.json（時刻を除く） */
 const failedState = (ctx, step, error, extra = {}) => ({
   engine: 'aivisspeech',
-  version: '1.3.0',
+  version: AIVISSPEECH.version,
   port: AIVISSPEECH.port,
   status: 'failed',
   step,
@@ -172,9 +174,12 @@ test('assetFor は、この PC 向けの配布物を返し、ない組み合わ�
 test('findProblems は、入れる前に足りないことを、何が足りないかと、どうすればよいかの文で返す。足りていれば空', () => {
   const ok = { platform: 'darwin', arch: 'x64', release: 22, freeBytes: 3 * GB, canExtract: true };
   const macPaths = enginePaths('/data', AIVISSPEECH, 'darwin');
-  // 置き場所の一番長いパス = データフォルダ + 「/engines/aivisspeech/1.3.0.partial/Windows-x64」（46 文字） + 表の longestPath（118 文字）
+  // 置き場所の一番長いパス = データフォルダ + 「/engines/aivisspeech/（表の版）.partial/Windows-x64」 + 表の longestPath。
+  // 版の文字数と longestPath は表で変わるので、ちょうど上限（259 文字）になるデータフォルダの長さを、表の値から求める
   const winDir = (length) => `C:${'x'.repeat(length - 2)}`;
   const winPaths = (length) => enginePaths(winDir(length), AIVISSPEECH, 'win32');
+  const winTail = path.join(winPaths(100).partial, AIVISSPEECH.assets['win32-x64'].root).length - 100;
+  const fitLength = 259 - winTail - AIVISSPEECH.longestPath;
   const winOk = { ...ok, platform: 'win32', release: 10 };
   const TAR_MESSAGE = (tar) =>
     `${tar} で 7z を展開できない（展開に要る bsdtar と liblzma がない）。OS を新しくするか、エンジンを自分で入れて起動する（README の「setup を使わずに入れる」を参照）。`;
@@ -182,14 +187,14 @@ test('findProblems は、入れる前に足りないことを、何が足りな�
   const cases = [
     ['足りている', macPaths, ok, []],
     ['配布物がない（ほかは確かめない）', macPaths, { ...ok, arch: 'ia32', release: 10, freeBytes: null, canExtract: false }, ['この PC（Mac、ia32）向けの AivisSpeech Engine の配布物はない（あるのは darwin-arm64、darwin-x64、win32-x64）。']],
-    ['OS が古い', macPaths, { ...ok, release: 21 }, ['AivisSpeech Engine 1.3.0 は macOS 13 以降で動く。OS を新しくしてから、もう一度入れる。']],
+    ['OS が古い', macPaths, { ...ok, release: 21 }, [`AivisSpeech Engine ${AIVISSPEECH.version} は macOS 13 以降で動く。OS を新しくしてから、もう一度入れる。`]],
     ['空きを確かめられない', macPaths, { ...ok, freeBytes: null }, ['ディスクの空きを確かめられなかった。Node.js が 18.15 より古いときは確かめられないので、新しくしてから、もう一度入れる。']],
     ['空きが足りない', macPaths, { ...ok, freeBytes: 2.5 * GB }, ['ディスクの空きが足りない（今の空きは 2.5 GB、要るのは 3 GB 以上）。空きを作ってから、もう一度入れる。']],
     ['tar で 7z を展開できない', macPaths, { ...ok, canExtract: false }, [TAR_MESSAGE('/usr/bin/tar')]],
-    ['Windows で、パスがちょうど上限', winPaths(95), winOk, []],
+    ['Windows で、パスがちょうど上限', winPaths(fitLength), winOk, []],
     [
       'Windows で、パスが上限を超える',
-      winPaths(96),
+      winPaths(fitLength + 1),
       winOk,
       ['置き場所のパスが長すぎる（一番長いところで 260 文字になり、上限の 259 文字を超える）。エンジンを自分で短いパスの場所に入れて起動する（README の「setup を使わずに入れる」を参照）。'],
     ],
@@ -198,7 +203,7 @@ test('findProblems は、入れる前に足りないことを、何が足りな�
       macPaths,
       { ...ok, release: 21, freeBytes: 1 * GB, canExtract: false },
       [
-        'AivisSpeech Engine 1.3.0 は macOS 13 以降で動く。OS を新しくしてから、もう一度入れる。',
+        `AivisSpeech Engine ${AIVISSPEECH.version} は macOS 13 以降で動く。OS を新しくしてから、もう一度入れる。`,
         'ディスクの空きが足りない（今の空きは 1 GB、要るのは 3 GB 以上）。空きを作ってから、もう一度入れる。',
         TAR_MESSAGE('/usr/bin/tar'),
       ],
@@ -221,7 +226,7 @@ test('install は、分かれた配布物を順に落としてつなぎ、照ら
   const total = PARTS[0][1].length + PARTS[1][1].length;
   assert.deepEqual(stateWithoutTimes(paths), {
     engine: 'aivisspeech',
-    version: '1.3.0',
+    version: AIVISSPEECH.version,
     port: AIVISSPEECH.port,
     status: 'done',
     step: 'start',
@@ -241,7 +246,7 @@ test('install は、分かれた配布物を順に落としてつなぎ、照ら
   assert.equal(typeof engine.options.stdio[2], 'number', '標準エラー出力は engine.log に書く');
   assert.deepEqual(engine.kills, ['SIGTERM'], '確かめたら止める');
   assert.deepEqual(ctx.server.requests.map((request) => request.path), ['/version', '/engine_manifest', '/version', '/speakers']);
-  assert.deepEqual(leftovers(ctx), ['1.3.0', 'engine.log', 'state.json'], '途中のファイルは消す');
+  assert.deepEqual(leftovers(ctx), [AIVISSPEECH.version, 'engine.log', 'state.json'], '途中のファイルは消す');
   assert.deepEqual(fs.readdirSync(paths.install).sort(), ['lib', 'run', 'run.exe'], '前のエンジンのフォルダの中身は残さない');
   assert.equal(isInstalled(paths, ctx.engine), true);
 });
@@ -253,7 +258,7 @@ test('install は、前の実行が、展開したフォルダの名前を変え
   fs.mkdirSync(paths.install, { recursive: true });
   fs.writeFileSync(paths.executable, 'old');
   fs.writeFileSync(path.join(paths.install, 'old.txt'), 'old');
-  fs.writeFileSync(paths.state, JSON.stringify({ engine: 'aivisspeech', version: '1.3.0', status: 'installing', step: 'start' }));
+  fs.writeFileSync(paths.state, JSON.stringify({ engine: 'aivisspeech', version: AIVISSPEECH.version, status: 'installing', step: 'start' }));
   assert.equal(isInstalled(paths, ctx.engine), false, '確かめ終えていないエンジンは、入っていないとする');
 
   await ctx.run();
@@ -272,7 +277,7 @@ test('install は、Windows では System32 の tar で展開し、run.exe を�
 });
 
 test('install は、起動する前にエンジンがほかで動き始めていたら、起動せずにそのエンジンを確かめ、止めない。版が違っても失敗にしない', async (t) => {
-  const ctx = await setUp(t, { running: { version: '1.2.0' } });
+  const ctx = await setUp(t, { running: { version: OLD } });
   assert.deepEqual(await ctx.run(), DEFAULT_SPEAKERS, '動いていたエンジンの声の一覧を返す');
   const state = readState(ctx.paths);
   assert.deepEqual([state.status, state.launched, state.voices], ['done', false, 1]);
@@ -297,7 +302,7 @@ test('install は、展開し終えてから起動する前に beforeStart を�
 });
 
 test('install は、mustLaunch のとき、起動する直前にエンジンがほかで動き始めていたら、そのエンジンを確かめずに失敗にし、展開したエンジンのフォルダを消す', async (t) => {
-  const ctx = await setUp(t, { running: { version: '1.3.0' } });
+  const ctx = await setUp(t, { running: { version: AIVISSPEECH.version } });
   assert.equal(await install(ctx.engine, ctx.paths, { platform: 'darwin', arch: 'x64' }, { mustLaunch: true }), null);
   assert.deepEqual(
     stateWithoutTimes(ctx.paths),
@@ -323,8 +328,8 @@ test('install は、起動したエンジンの確かめで失敗したら、エ
     ['uuid が違う', { uuid: VOICEVOX_UUID }, 'ポート 10101 で応答したのは AivisSpeech Engine ではなかった（/engine_manifest の uuid が違う）。'],
     [
       '版が違う',
-      { version: '1.2.0' },
-      'ポート 10101 で応答した AivisSpeech Engine の版が "1.2.0" で、入れた 1.3.0 と違った。ほかで動いている AivisSpeech Engine（アプリなど）があれば止めてから、もう一度入れる。',
+      { version: OLD },
+      `ポート 10101 で応答した AivisSpeech Engine の版が "${OLD}" で、入れた ${AIVISSPEECH.version} と違った。ほかで動いている AivisSpeech Engine（アプリなど）があれば止めてから、もう一度入れる。`,
     ],
     // 1 回目は、応答するまで待つときの問い合わせ
     ['版を取れない', { plan: { '/version': { 2: fail(500) } } }, '版（/version）を取れなかった（HTTP 500）。'],
@@ -622,13 +627,13 @@ test('install は、失敗したときの片付けで、1 つを消せなくて�
       '名前を変えたあと、配布物を消せない（エンジンのフォルダは消す）',
       { archive: { 2: h.throws('EBUSY'), 3: h.throws('EBUSY') } },
       'EBUSY: injected by test',
-      ['1.3.0.download', 'state.json'],
+      [`${AIVISSPEECH.version}.download`, 'state.json'],
     ],
     [
       '配布物も、エンジンのフォルダも消せない',
       { archive: { 2: h.throws('EBUSY'), 3: h.throws('EBUSY') }, install: { 2: h.throws('EPERM') } },
       'EBUSY: injected by test、EPERM: injected by test',
-      ['1.3.0', '1.3.0.download', 'state.json'],
+      [AIVISSPEECH.version, `${AIVISSPEECH.version}.download`, 'state.json'],
     ],
   ];
   for (const [label, plan, cleanupError, left] of cases) {

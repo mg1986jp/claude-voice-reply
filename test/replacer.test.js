@@ -43,6 +43,11 @@ const text = require('../scripts/engines/setup-text');
 const replacer = require('../scripts/engines/replacer');
 
 const [AIVISSPEECH, VOICEVOX] = ENGINES;
+// わざと作る古い版（表の版から作る。表の版を上げても、表の版より古い関係が保たれる）
+const OLD = h.olderVersion(AIVISSPEECH.version);
+// 古い版と表の版の間の版（前の版への入れ替えの記録に使う）
+const BETWEEN = OLD.replace(/\.0$/, '.5');
+const VOICEVOX_OLD = h.olderVersion(VOICEVOX.version);
 /** テストを流している OS（見張り役の待ち受けの場所を、本物と同じにするため） */
 const PLATFORM = h.lookup({ '\\': 'win32' }, path.sep, 'darwin');
 const MACHINE = { platform: PLATFORM, arch: 'x64' };
@@ -121,7 +126,7 @@ async function tickUntil(t, condition, label) {
  *   freeBytes  ディスクの空き
  *   speakers   新しい版の偽のエンジンが返す声の一覧（初期値は fake-engine.js のもの）
  */
-async function setUp(t, { base = AIVISSPEECH, old = '1.2.0', freeBytes = 500e9, speakers } = {}) {
+async function setUp(t, { base = AIVISSPEECH, old = OLD, freeBytes = 500e9, speakers } = {}) {
   const engine = testEngine(base);
   const dataDir = makeDataDir(t);
   const paths = files.enginePaths(dataDir, engine, PLATFORM);
@@ -232,17 +237,17 @@ test('retryAt は、失敗したあとは続けて失敗した回数に応じて
 test('replaceNeeded は、古い版が入っていれば true（入れ替えの処理が動いているとき、やり直せる時刻の前は false）。表の版が入っていれば、古い版のフォルダを消し直すときだけ true', async (t) => {
   const now = Date.now();
   const failedTwice = (version) => ({ version, status: 'failed', failures: 2, finishedAt: new Date(now).toISOString() });
-  const blocked = { version: '1.3.0', status: 'blocked', finishedAt: new Date(now).toISOString() };
-  const leftover = { version: '1.3.0', status: 'done', oldRemoveError: 'EBUSY' };
+  const blocked = { version: AIVISSPEECH.version, status: 'blocked', finishedAt: new Date(now).toISOString() };
+  const leftover = { version: AIVISSPEECH.version, status: 'done', oldRemoveError: 'EBUSY' };
   const lock = (ctx) => fs.writeFileSync(ctx.paths.replaceLock, `${process.pid}`);
   const none = () => {};
   // [説明, 表の版も入れるか, 用意（ctx を受け取る）, 入れ替えの状態, 比べる時刻, 起動するか]
   const cases = [
     ['古い版が入っている', false, none, null, now, true],
     ['古い版、入れ替えの処理が動いている', false, lock, null, now, false],
-    ['古い版、2 回続けて失敗した直後', false, none, failedTwice('1.3.0'), now, false],
-    ['古い版、2 回続けて失敗して 1 時間たった', false, none, failedTwice('1.3.0'), now + HOUR, true],
-    ['古い版、ほかの版への入れ替えに失敗した記録', false, none, failedTwice('1.2.5'), now, true],
+    ['古い版、2 回続けて失敗した直後', false, none, failedTwice(AIVISSPEECH.version), now, false],
+    ['古い版、2 回続けて失敗して 1 時間たった', false, none, failedTwice(AIVISSPEECH.version), now + HOUR, true],
+    ['古い版、ほかの版への入れ替えに失敗した記録', false, none, failedTwice(BETWEEN), now, true],
     ['古い版、前提が足りなかった直後', false, none, blocked, now, false],
     ['古い版、前提が足りなくて 10 分たった', false, none, blocked, now + 10 * MINUTE, true],
     ['表の版が入っている', true, none, null, now, false],
@@ -274,7 +279,7 @@ test('replaceNeededWhileRunning は、state.json の版と表の版だけを比�
     ['入れ替えの処理が動いている', (ctx) => fs.writeFileSync(ctx.paths.replaceLock, `${process.pid}`), false],
     [
       'やり直せる時刻の前',
-      (ctx) => files.writeState(files.replacePaths(ctx.paths), { version: '1.3.0', status: 'failed', failures: 3, finishedAt: new Date(now).toISOString() }),
+      (ctx) => files.writeState(files.replacePaths(ctx.paths), { version: AIVISSPEECH.version, status: 'failed', failures: 3, finishedAt: new Date(now).toISOString() }),
       false,
     ],
   ];
@@ -294,19 +299,19 @@ test('replace は、新しい版を入れて確かめ、state.json を表の版�
   await ctx.run();
 
   const state = files.readState(ctx.paths);
-  assert.deepEqual([state.status, state.version, state.installDir, state.launched, state.voice], ['done', '1.3.0', ctx.paths.install, true, { result: 'already-chosen' }], '入れ終えたときの声の記録は引き継ぐ');
+  assert.deepEqual([state.status, state.version, state.installDir, state.launched, state.voice], ['done', AIVISSPEECH.version, ctx.paths.install, true, { result: 'already-chosen' }], '入れ終えたときの声の記録は引き継ぐ');
   assert.equal(files.isInstalled(ctx.paths, ctx.engine), true);
   const { status, version, from, oldInstallDir, failures, voice, oldRemoveError } = ctx.replaceState();
   assert.deepEqual({ status, version, from, oldInstallDir, failures, voice, oldRemoveError }, {
     status: 'done',
-    version: '1.3.0',
-    from: '1.2.0',
+    version: AIVISSPEECH.version,
+    from: OLD,
     oldInstallDir: ctx.oldPaths.install,
     failures: 0,
     voice: null,
     oldRemoveError: null,
   });
-  assert.deepEqual(fs.readdirSync(ctx.paths.base).sort(), ['1.3.0', 'engine.log', 'notes.txt', 'replace.json', 'state.json'], '古い版のフォルダを消し、印は残さない');
+  assert.deepEqual(fs.readdirSync(ctx.paths.base).sort(), [AIVISSPEECH.version, 'engine.log', 'notes.txt', 'replace.json', 'state.json'], '古い版のフォルダを消し、印は残さない');
   assert.deepEqual(ctx.launched().map((child) => child.kills), [['SIGTERM']], '新しい版を起動して確かめ、止める');
   assert.ok(removed.includes(ctx.oldPaths.install), '古い版のフォルダを消した');
   assert.deepEqual(removed.filter((target) => !target.startsWith(`${ctx.paths.base}${path.sep}`)), [], '消したのは engines/aivisspeech/ の下だけ');
@@ -323,7 +328,7 @@ test('replace は、選んだ声（current-voice.json）を書き換えず、新
     ],
   };
   const voice = (fields) => ({ engine: 'voicevox', speakerUuid: 'zundamon-uuid', speakerName: 'ずんだもん', ...fields });
-  const changedLine = (from) => `  選んだ声の${from}は 0.26.2 にないので、ずんだもん（ノーマル）で読む`;
+  const changedLine = (from) => `  選んだ声の${from}は ${VOICEVOX.version} にないので、ずんだもん（ノーマル）で読む`;
   // [説明, current-voice.json の中身（null なら置かない）, 新しい版の声の一覧, replace.json の voice, 一覧に出る声の行]
   const cases = [
     ['スタイルが新しい版にもある', voice({ styleId: 22, styleName: 'ささやき' }), [zundamon], { result: 'kept' }, []],
@@ -346,7 +351,7 @@ test('replace は、選んだ声（current-voice.json）を書き換えず、新
     ['新しい版に、読み上げに使える声がない', voice({ styleId: 22, styleName: 'ささやき' }), [{ ...zundamon, styles: [{ name: '歌', id: 9, type: 'sing' }] }], null, []],
   ];
   for (const [label, saved, speakers, expected, lines] of cases) {
-    const ctx = await setUp(t, { base: VOICEVOX, old: '0.26.1', speakers });
+    const ctx = await setUp(t, { base: VOICEVOX, old: VOICEVOX_OLD, speakers });
     const voiceFile = path.join(ctx.dataDir, 'current-voice.json');
     fs.writeFileSync(voiceFile, JSON.stringify(saved));
     await ctx.run();
@@ -361,7 +366,7 @@ test('replace は、ディスクの空きが足りないなど前提が足りな
   const ctx = await setUp(t, { freeBytes: 1e9 });
   await ctx.run();
   const { status, version, from, oldInstallDir, problems, finishedAt } = ctx.replaceState();
-  assert.deepEqual({ status, version, from, oldInstallDir }, { status: 'blocked', version: '1.3.0', from: '1.2.0', oldInstallDir: ctx.oldPaths.install });
+  assert.deepEqual({ status, version, from, oldInstallDir }, { status: 'blocked', version: AIVISSPEECH.version, from: OLD, oldInstallDir: ctx.oldPaths.install });
   assert.equal(problems.length, 1);
   assert.match(problems[0], /^ディスクの空きが足りない（今の空きは 1 GB、要るのは 3 GB 以上）。/);
   assert.deepEqual(ctx.github.requests, [], '落とさない');
@@ -385,10 +390,10 @@ test('replace は、失敗したら古い版を残して古い版で起動でき
   for (const [failures, wait] of rounds) {
     await ctx.run();
     const replaced = ctx.replaceState();
-    assert.deepEqual([replaced.status, replaced.step, replaced.from, replaced.failures], ['failed', 'download', '1.2.0', failures], `${failures} 回目`);
+    assert.deepEqual([replaced.status, replaced.step, replaced.from, replaced.failures], ['failed', 'download', OLD, failures], `${failures} 回目`);
     assert.match(replaced.error, /^fake\.7z\.001 を落とせなかった（HTTP 503）。/);
     assert.deepEqual(files.readState(ctx.paths), ctx.oldState, `${failures} 回目: state.json は古い版のまま`);
-    assert.deepEqual(fs.readdirSync(ctx.paths.base).sort(), ['1.2.0', 'replace.json', 'state.json'], `${failures} 回目: 新しい版のファイルと印は残さない`);
+    assert.deepEqual(fs.readdirSync(ctx.paths.base).sort(), [OLD, 'replace.json', 'state.json'], `${failures} 回目: 新しい版のファイルと印は残さない`);
     assert.deepEqual(files.runnableEngine(ctx.engine, ctx.paths), { engine: ctx.oldEngine, paths: ctx.oldPaths }, `${failures} 回目: 古い版で起動する`);
     assert.equal(canAutoStart(ctx.engine, ctx.paths, {}), true, `${failures} 回目: 見張り役は古い版を自動で起動できる`);
     const finishedAt = Date.parse(replaced.finishedAt);
@@ -402,10 +407,10 @@ test('replace は、失敗したら古い版を残して古い版で起動でき
 
 test('replace は、前の版への入れ替えに失敗した記録があっても、表の版への入れ替えの失敗は 1 回目から数える', async (t) => {
   const ctx = await setUp(t);
-  files.writeState(files.replacePaths(ctx.paths), { version: '1.2.5', status: 'failed', failures: 3, finishedAt: new Date().toISOString() });
+  files.writeState(files.replacePaths(ctx.paths), { version: BETWEEN, status: 'failed', failures: 3, finishedAt: new Date().toISOString() });
   ctx.plan[releasePath(ctx.engine)] = github.fail(503);
   await ctx.run();
-  assert.deepEqual([ctx.replaceState().version, ctx.replaceState().failures], ['1.3.0', 1]);
+  assert.deepEqual([ctx.replaceState().version, ctx.replaceState().failures], [AIVISSPEECH.version, 1]);
   files.writeState(files.replacePaths(ctx.paths), { ...ctx.replaceState(), failures: 'x' });
   await ctx.run();
   assert.equal(ctx.replaceState().failures, 1, '回数が読めないときは 0 回として数える');
@@ -425,7 +430,7 @@ test('replace は、古い版のフォルダを消せなかったら理由を書
   assert.equal(fs.existsSync(ctx.oldPaths.install), true);
   assert.equal(replacer.replaceNeeded(ctx.engine, ctx.paths), true, '消し直す');
   const list = text.listText([viewFromFiles(ctx)], LIST_MACHINE).split('\n');
-  assert.ok(list.includes(`  1.2.0 のフォルダ（${ctx.oldPaths.install}）を消せなかった（EBUSY: injected by test）。次に読み上げで使うときに、消し直す`), '一覧に出す');
+  assert.ok(list.includes(`  ${OLD} のフォルダ（${ctx.oldPaths.install}）を消せなかった（EBUSY: injected by test）。次に読み上げで使うときに、消し直す`), '一覧に出す');
   await ctx.run();
   assert.equal(fs.existsSync(ctx.oldPaths.install), false);
   assert.equal(ctx.replaceState().oldRemoveError, null);
@@ -468,7 +473,7 @@ test('replace は、表の版が入っているとき、古い版のフォルダ
     plantCurrent(ctx);
     fs.mkdirSync(outside(ctx));
     await prepare(ctx);
-    const replaceState = { version: '1.3.0', status: 'done', from: '1.2.0', oldInstallDir: ctx.oldPaths.install, oldRemoveError: 'EBUSY', ...fields(ctx) };
+    const replaceState = { version: AIVISSPEECH.version, status: 'done', from: OLD, oldInstallDir: ctx.oldPaths.install, oldRemoveError: 'EBUSY', ...fields(ctx) };
     files.writeState(files.replacePaths(ctx.paths), replaceState);
     await ctx.run();
     assert.equal(fs.existsSync(ctx.oldPaths.install), !removes, `${label}: 古い版のフォルダ`);
@@ -491,7 +496,7 @@ test('replace は、何も入っていなければ何もしない。ほかの入
 test('replace は、新しい版を起動して確かめる前に、古い版の見張り役がいなくなり、ポートが空き、install.lock を取れるまで待つ。待っている間も古い版を起動でき、2 つ目の入れ替えは何もしない', async (t) => {
   const ctx = await setUp(t);
   const keeper = await listenAsKeeper(t, ctx.paths);
-  const oldEngine = await startFakeEngine(t, { uuid: ctx.engine.uuid, version: '1.2.0' });
+  const oldEngine = await startFakeEngine(t, { uuid: ctx.engine.uuid, version: OLD });
   // install.lock を取れたときに、古い版がちょうど起動したことにする（取ってから確かめ直すと、ポートで動いている）
   const startOldOnLock = { armed: false };
   const ARM = { true: () => (ctx.routes[ctx.origin] = oldEngine.url), false: () => {} };
@@ -536,6 +541,6 @@ test('replace は、新しい版を起動して確かめる前に、古い版の
   delete ctx.routes[ctx.origin];
   await tickUntil(t, () => running.settled, '空いたら、新しい版を起動して確かめる');
   assert.equal(ctx.launched().length, 1);
-  assert.deepEqual([ctx.replaceState().status, files.readState(ctx.paths).version], ['done', '1.3.0']);
+  assert.deepEqual([ctx.replaceState().status, files.readState(ctx.paths).version], ['done', AIVISSPEECH.version]);
   assert.deepEqual([fs.existsSync(ctx.paths.lock), fs.existsSync(ctx.paths.replaceLock), fs.existsSync(ctx.oldPaths.install)], [false, false, false]);
 });

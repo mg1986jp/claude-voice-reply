@@ -8,6 +8,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const h = require('./helpers');
 const { ENGINES } = require('../scripts/engines/catalog');
 const { enginePaths } = require('../scripts/engines/engine-files');
 const { assetFor } = require('../scripts/engines/installer');
@@ -15,6 +16,12 @@ const { PortState } = require('../scripts/engines/probe');
 const text = require('../scripts/engines/setup-text');
 
 const [AIVISSPEECH, VOICEVOX] = ENGINES;
+// わざと作る古い版（表の版から作る。表の版を上げても、表の版より古い関係が保たれる）
+const OLD = h.olderVersion(AIVISSPEECH.version);
+// 古い版と表の版の間の版（前の版への入れ替えの記録に使う）
+const BETWEEN = OLD.replace(/\.0$/, '.5');
+// Intel の Mac が落とす配布物の名前（分かれているときは、説明の文と同じく「、」でつなぐ）
+const MAC_X64_FILES = AIVISSPEECH.assets['darwin-x64'].files.map((file) => file.name).join('、');
 const MAC = { platform: 'darwin', platformName: 'Mac', arch: 'x64', freeBytes: 7688.4e9, totalMemory: 64 * 1024 ** 3 };
 const WINDOWS = { platform: 'win32', platformName: 'Windows', arch: 'x64', freeBytes: null, totalMemory: 15.6 * 1024 ** 3 };
 
@@ -77,7 +84,7 @@ test('一覧は、この PC のことと、エンジンごとの状態、要る�
       '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る',
       AIVIS_DESCRIBE,
       AIVIS_INSTALL,
-      'VOICEVOX ENGINE（0.26.2 を入れた・動いていない）',
+      `VOICEVOX ENGINE（${VOICEVOX.version} を入れた・動いていない）`,
       '  macOS 15 以降、ディスクの空き 5 GB 以上、メモリ 約 1 GB 弱。外には何も送らない',
       autoStartNote(10),
       '  選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
@@ -128,20 +135,20 @@ test('一覧は、エンジンの状態ごとに、状態のことばと、次�
       '入っていて、動いている',
       viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.RUNNING }),
       MAC,
-      ['AivisSpeech Engine（1.3.0 を入れた・動いている）', requirement, MANUAL_RUNNING, AIVIS_AFTER, AIVIS_DESCRIBE],
+      [`AivisSpeech Engine（${AIVISSPEECH.version} を入れた・動いている）`, requirement, MANUAL_RUNNING, AIVIS_AFTER, AIVIS_DESCRIBE],
     ],
     [
       '入っていて、止まっている（手で起動するコマンドを出す）',
       installedNone,
       MAC,
-      ['AivisSpeech Engine（1.3.0 を入れた・動いていない）', requirement, autoStartNote(30), AIVIS_AFTER, AIVIS_DESCRIBE, ...macStartLines(installedNone)],
+      [`AivisSpeech Engine（${AIVISSPEECH.version} を入れた・動いていない）`, requirement, autoStartNote(30), AIVIS_AFTER, AIVIS_DESCRIBE, ...macStartLines(installedNone)],
     ],
     [
       '入っていて、止まっていて、今の設定では自動で起動しない（URL を変えているなど）',
       viewOf(AIVISSPEECH, MAC, { installed: true, autoStart: false }),
       MAC,
       [
-        'AivisSpeech Engine（1.3.0 を入れた・動いていない）',
+        `AivisSpeech Engine（${AIVISSPEECH.version} を入れた・動いていない）`,
         requirement,
         '  今の設定では自動で起動しない（VOICE_REPLY_AIVIS_URL を初期値から変えているか、Mac で見張り役のソケットのパスが長すぎるため）。このエンジンを使うときは、手で起動する',
         AIVIS_AFTER,
@@ -154,7 +161,7 @@ test('一覧は、エンジンの状態ごとに、状態のことばと、次�
       installedOther,
       MAC,
       [
-        'AivisSpeech Engine（1.3.0 を入れた・ポート 10101 をほかのものが使っている）',
+        `AivisSpeech Engine（${AIVISSPEECH.version} を入れた・ポート 10101 をほかのものが使っている）`,
         requirement,
         autoStartNote(30),
         AIVIS_AFTER,
@@ -203,19 +210,19 @@ test('一覧は、見張り役が動かしているエンジンでは、見張�
   for (const [state, note] of cases) {
     // 見張り役は、起動したときの環境変数で決めた 5 分を使っている（setup を打ったタブの値は 30 分）
     const view = viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.RUNNING, keeper: { state, idleMinutes: 5 } });
-    assert.deepEqual(listBlock(view), [`AivisSpeech Engine（1.3.0 を入れた・${note}）`, requirement, keeperLine(5), AIVIS_AFTER, AIVIS_DESCRIBE], state);
+    assert.deepEqual(listBlock(view), [`AivisSpeech Engine（${AIVISSPEECH.version} を入れた・${note}）`, requirement, keeperLine(5), AIVIS_AFTER, AIVIS_DESCRIBE], state);
   }
 });
 
 test('進み具合は、見張り役が動いていなくて、前回の自動の起動がうまくいかなかったときだけ、そのときの時刻と理由を出す', () => {
   const state = {
     status: 'done',
-    version: '1.3.0',
+    version: AIVISSPEECH.version,
     port: 10101,
     startedAt: localIso(10, 4, 25),
     finishedAt: localIso(10, 5, 3),
     launched: true,
-    installDir: '/data/engines/aivisspeech/1.3.0',
+    installDir: `/data/engines/aivisspeech/${AIVISSPEECH.version}`,
     diskUsage: 877105636,
     voices: 2,
     sends: AIVISSPEECH.sends.summary,
@@ -248,11 +255,11 @@ test('説明は、何を、どこに、どれだけ落とすか、外に送る�
   assert.equal(
     text.describeText(view, MAC),
     [
-      'AivisSpeech Engine 1.3.0（入っていない）',
-      '  落とすもの：GitHub の Aivis-Project/AivisSpeech-Engine の 1.3.0 のリリースから、AivisSpeech-Engine-macOS-x64-1.3.0.7z.001（約 0.22 GB）。' +
+      `AivisSpeech Engine ${AIVISSPEECH.version}（入っていない）`,
+      `  落とすもの：GitHub の Aivis-Project/AivisSpeech-Engine の ${AIVISSPEECH.version} のリリースから、${MAC_X64_FILES}（${AIVISSPEECH.sizes.download}）。` +
         '落としたら、このプラグインに書いてある sha256 と照らす',
-      `  置く場所：${view.paths.install}（展開後 約 0.88 GB）。展開が終わったら、落とした配布物は消す`,
-      '  初めての起動：エンジンのデータがまだないときは、さらに 約 1.3 GB を落とす。初期の声（まお、コハク）を AivisHub から、文章の解析に使うモデルを Hugging Face から落とす。初めての起動は 1〜2 分ほどかかる',
+      `  置く場所：${view.paths.install}（展開後 ${AIVISSPEECH.sizes.extracted}）。展開が終わったら、落とした配布物は消す`,
+      `  初めての起動：エンジンのデータがまだないときは、さらに ${AIVISSPEECH.sizes.firstRun} を落とす。初期の声（まお、コハク）を AivisHub から、文章の解析に使うモデルを Hugging Face から落とす。初めての起動は 1〜2 分ほどかかる`,
       '  エンジンのデータ：~/Library/Application Support/AivisSpeech-Engine（エンジンが決める場所。このプラグインをアンインストールしても残る）',
       '  声：初めての起動で、初期の声（まお、コハク）が入る。あとから AivisHub の声を足せる',
       '  要るもの：macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB',
@@ -270,7 +277,7 @@ test('説明は、何を、どこに、どれだけ落とすか、外に送る�
 test('説明は、配布物がなければ落とすものと置く場所を出さず、初めての起動で落とすものがなければその行を出さない', () => {
   const ia32 = { ...WINDOWS, arch: 'ia32' };
   const lines = text.describeText(viewOf(VOICEVOX, ia32), ia32).split('\n');
-  assert.equal(lines[0], 'VOICEVOX ENGINE 0.26.2（この PC（Windows、ia32）向けの配布物がない）');
+  assert.equal(lines[0], `VOICEVOX ENGINE ${VOICEVOX.version}（この PC（Windows、ia32）向けの配布物がない）`);
   assert.equal(lines[1], '  エンジンのデータ：%LOCALAPPDATA%\\voicevox-engine\\voicevox-engine（エンジンが決める場所。このプラグインをアンインストールしても残る）');
   assert.equal(lines.at(-1), '', '次に打つコマンドはない（「詳しく見る」は、説明の中では出さない）');
 });
@@ -291,12 +298,12 @@ test('進み具合は、入れ終わったエンジンの結果（かかった�
     installed: true,
     state: {
       status: 'done',
-      version: '1.3.0',
+      version: AIVISSPEECH.version,
       port: 10101,
       startedAt: localIso(10, 4, 25),
       finishedAt: localIso(10, 5, 3),
       launched: true,
-      installDir: '/data/engines/aivisspeech/1.3.0',
+      installDir: `/data/engines/aivisspeech/${AIVISSPEECH.version}`,
       diskUsage: 877105636,
       voices: 2,
       sends: AIVISSPEECH.sends.summary,
@@ -305,9 +312,9 @@ test('進み具合は、入れ終わったエンジンの結果（かかった�
   assert.equal(
     text.statusText([view], MAC),
     [
-      'AivisSpeech Engine：1.3.0 を入れた',
+      `AivisSpeech Engine：${AIVISSPEECH.version} を入れた`,
       '  12月3日 10:05 に終わった（かかった時間 38 秒）',
-      '  置き場所：/data/engines/aivisspeech/1.3.0（0.88 GB）。ほかに、エンジンのデータを ~/Library/Application Support/AivisSpeech-Engine に置く',
+      `  置き場所：/data/engines/aivisspeech/${AIVISSPEECH.version}（0.88 GB）。ほかに、エンジンのデータを ~/Library/Application Support/AivisSpeech-Engine に置く`,
       '  ポート 10101 で起動して確かめ、確かめたら止めた。声は 2 人。いまは動いていない',
       '  外に送るもの：起動のたびに AivisHub へ起動の知らせを送る',
       autoStartNote(30),
@@ -341,12 +348,12 @@ test('入っているエンジンには、入れ終えたときに読み上げ�
   for (const [label, voice, lines] of cases) {
     const state = {
       status: 'done',
-      version: '0.26.2',
+      version: VOICEVOX.version,
       port: 50021,
       startedAt: localIso(10, 4, 25),
       finishedAt: localIso(10, 6, 5),
       launched: true,
-      installDir: '/data/engines/voicevox/0.26.2',
+      installDir: `/data/engines/voicevox/${VOICEVOX.version}`,
       diskUsage: 2.1e9,
       voices: 44,
       sends: VOICEVOX.sends.summary,
@@ -367,17 +374,17 @@ test('入っているエンジンには、入れ終えたときに読み上げ�
 test('進み具合は、エンジンごとの様子を、空の行で分けて出す', () => {
   const done = {
     status: 'done',
-    version: '0.26.2',
+    version: VOICEVOX.version,
     port: 50021,
     startedAt: localIso(9, 39, 0),
     finishedAt: localIso(9, 40, 53),
     launched: false,
-    installDir: '/data/engines/voicevox/0.26.2',
+    installDir: `/data/engines/voicevox/${VOICEVOX.version}`,
     diskUsage: 2272988878,
     voices: 44,
     sends: '外には何も送らない',
   };
-  const failed = (cleanupError) => ({ status: 'failed', version: '1.3.0', step: 'download', startedAt: localIso(9, 0, 0), finishedAt: localIso(9, 0, 5), error: '落とせなかった。', cleanupError });
+  const failed = (cleanupError) => ({ status: 'failed', version: AIVISSPEECH.version, step: 'download', startedAt: localIso(9, 0, 0), finishedAt: localIso(9, 0, 5), error: '落とせなかった。', cleanupError });
   const aivis = (fields) => viewOf(AIVISSPEECH, MAC, fields);
   // [説明, 様子, 進み具合の行]
   const cases = [
@@ -387,9 +394,9 @@ test('進み具合は、エンジンごとの様子を、空の行で分けて�
       'すでに動いていたものを確かめた（1 分より長くかかった）',
       viewOf(VOICEVOX, MAC, { installed: true, port: PortState.RUNNING, state: done }),
       [
-        'VOICEVOX ENGINE：0.26.2 を入れた',
+        `VOICEVOX ENGINE：${VOICEVOX.version} を入れた`,
         '  12月3日 9:40 に終わった（かかった時間 1 分 53 秒）',
-        '  置き場所：/data/engines/voicevox/0.26.2（2.27 GB）。ほかに、エンジンのデータを ~/Library/Application Support/voicevox-engine に置く',
+        `  置き場所：/data/engines/voicevox/${VOICEVOX.version}（2.27 GB）。ほかに、エンジンのデータを ~/Library/Application Support/voicevox-engine に置く`,
         '  ポート 50021 ですでに動いていたものを確かめた（止めていない）。声は 44 人。いまは動いている',
         '  外に送るもの：外には何も送らない',
         MANUAL_RUNNING,
@@ -414,7 +421,7 @@ test('進み具合は、エンジンごとの様子を、空の行で分けて�
         'AivisSpeech Engine：入れられなかった（落とす段で失敗した）',
         '  12月3日 9:00 に終わった（かかった時間 5 秒）',
         '  理由：落とせなかった。',
-        `  途中のファイルを消せなかった（EBUSY: resource busy）。${aivis({}).paths.base} の中の、1.3.0 で始まるフォルダとファイルを消してから、もう一度入れる`,
+        `  途中のファイルを消せなかった（EBUSY: resource busy）。${aivis({}).paths.base} の中の、${AIVISSPEECH.version} で始まるフォルダとファイルを消してから、もう一度入れる`,
         '  もう一度入れる：/voice-reply:setup aivisspeech install',
       ],
     ],
@@ -437,14 +444,14 @@ test('入れ始め、入っている、入れている途中、動いている�
       '入れ始めた',
       text.installStartedText(VOICEVOX),
       [
-        'VOICEVOX ENGINE 0.26.2 を入れ始めた。フックから切り離したプロセスで、落とす（約 1.9 GB）、照らす、展開する、起動して確かめる、止める、の順に進める。',
+        `VOICEVOX ENGINE ${VOICEVOX.version} を入れ始めた。フックから切り離したプロセスで、落とす（${VOICEVOX.sizes.download}）、照らす、展開する、起動して確かめる、止める、の順に進める。`,
         '  進み具合：/voice-reply:setup status',
       ],
     ],
     [
       'もう入っている',
       text.installedText(installed, MAC),
-      ['AivisSpeech Engine 1.3.0 は、もう入っている。何も落とさず、起動もしなかった。', autoStartNote(30), AIVIS_AFTER, ...macStartLines(installed)],
+      [`AivisSpeech Engine ${AIVISSPEECH.version} は、もう入っている。何も落とさず、起動もしなかった。`, autoStartNote(30), AIVIS_AFTER, ...macStartLines(installed)],
     ],
     ['入れている途中', text.alreadyInstallingText(AIVISSPEECH), ['AivisSpeech Engine は、いま入れている途中。', '  進み具合：/voice-reply:setup status']],
     ['もう動いている', text.foundRunningText(viewOf(AIVISSPEECH, MAC)), ['AivisSpeech Engine は、もうポート 10101 で動いている。それを使うので、何も入れなかった。', AIVIS_AFTER]],
@@ -484,19 +491,19 @@ test('入れ始め、入っている、入れている途中、動いている�
   for (const [label, actual, expected] of cases) assert.equal(actual, expected.join('\n'), label);
 });
 
-/** 入れ替え（engines/replacer.js）の文のテストで使う、古い版（1.2.0）の AivisSpeech Engine */
-const OLD_AIVIS = { ...AIVISSPEECH, version: '1.2.0' };
+/** 入れ替え（engines/replacer.js）の文のテストで使う、古い版の AivisSpeech Engine */
+const OLD_AIVIS = { ...AIVISSPEECH, version: OLD };
 const OLD_PATHS = enginePaths('/data', OLD_AIVIS, 'darwin');
 /** 古い版が入っている AivisSpeech Engine の様子（fields で変える） */
 const outdatedView = (fields = {}) => viewOf(AIVISSPEECH, MAC, { current: { engine: OLD_AIVIS, paths: OLD_PATHS }, ...fields });
-const REPLACE_LATER = '  このプラグインの版では 1.3.0 を使う。読み上げで使うときに、裏で自動で入れ替える（入れ替えている間は 1.2.0 で読む）';
+const REPLACE_LATER = `  このプラグインの版では ${AIVISSPEECH.version} を使う。読み上げで使うときに、裏で自動で入れ替える（入れ替えている間は ${OLD} で読む）`;
 const REPLACE_NOW = '  今すぐ入れ替える：/voice-reply:setup aivisspeech install';
-const REPLACING_NOTE = '  入れ替えている間も、1.2.0 で読む（1.3.0 を起動して確かめる間（数十秒から数分）だけは、エンジンの声を使えず、OS の声で読む）';
+const REPLACING_NOTE = `  入れ替えている間も、${OLD} で読む（${AIVISSPEECH.version} を起動して確かめる間（数十秒から数分）だけは、エンジンの声を使えず、OS の声で読む）`;
 const PROGRESS = '  進み具合：/voice-reply:setup status';
 const WAITING_LABEL = '新しい版を落として展開した。古い版が止まるのを待っている（止まったら、起動して確かめる）';
 /** 手で起動した古い版が動いているときの、入れ替えの行（利用者が起動したエンジンには触らない） */
 const MANUAL_NO_REPLACE = [
-  '  手で起動したエンジンが動いている間は、自動では入れ替えない（このプラグインの版では 1.3.0 を使う）。止めてから、次のコマンドで入れ替えられる',
+  `  手で起動したエンジンが動いている間は、自動では入れ替えない（このプラグインの版では ${AIVISSPEECH.version} を使う）。止めてから、次のコマンドで入れ替えられる`,
   '  止めてから入れ替える：/voice-reply:setup aivisspeech install',
 ];
 /** 一覧の、伝えること（表の afterInstall）と「詳しく見る」の間の行（声のことと、入れ替えのこと） */
@@ -507,7 +514,7 @@ function notesOf(view) {
 
 test('一覧は、古い版が入っているときは、入っている版と、読み上げで使うときに入れ替えること、今すぐ入れ替えるコマンドを出す。手で起動するコマンドは古い版のもの', () => {
   assert.deepEqual(listBlock(outdatedView()), [
-    'AivisSpeech Engine（1.2.0 を入れた・動いていない）',
+    `AivisSpeech Engine（${OLD} を入れた・動いていない）`,
     '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る',
     autoStartNote(30),
     AIVIS_AFTER,
@@ -522,17 +529,17 @@ test('一覧は、古い版が入っているときは、入っている版と�
 test('一覧は、古い版が入っているとき、入れ替えの様子（前提が足りない、失敗した、入れ替えている途中）ごとに、伝えることを変える', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 3, 9, 0, 0) });
   const problem = 'ディスクの空きが足りない（今の空きは 2 GB、要るのは 3 GB 以上）。空きを作ってから、もう一度入れる。';
-  const blocked = { version: '1.3.0', status: 'blocked', problems: [problem] };
-  const failed = { version: '1.3.0', status: 'failed', error: 'fake.7z.001 を落とせなかった（HTTP 503）。' };
+  const blocked = { version: AIVISSPEECH.version, status: 'blocked', problems: [problem] };
+  const failed = { version: AIVISSPEECH.version, status: 'failed', error: 'fake.7z.001 を落とせなかった（HTTP 503）。' };
   const future = new Date(2026, 11, 3, 10, 0, 0).getTime();
   const past = new Date(2026, 11, 3, 8, 0, 0).getTime();
-  const blockedLine = (when) => `  このプラグインの版では 1.3.0 を使うが、入れ替えられない。1.2.0 で読み続け、${when}読み上げで使うときに、また確かめる`;
-  const failedLine = (when) => `  1.3.0 に入れ替えられなかった。1.2.0 で読み続け、${when}読み上げで使うときに、やり直す`;
+  const blockedLine = (when) => `  このプラグインの版では ${AIVISSPEECH.version} を使うが、入れ替えられない。${OLD} で読み続け、${when}読み上げで使うときに、また確かめる`;
+  const failedLine = (when) => `  ${AIVISSPEECH.version} に入れ替えられなかった。${OLD} で読み続け、${when}読み上げで使うときに、やり直す`;
   const reason = '    理由：fake.7z.001 を落とせなかった（HTTP 503）。';
   // [説明, 様子に足すもの, 伝えることの行]
   const cases = [
-    ['前の版への入れ替えの記録は見ない', { replace: { ...failed, version: '1.2.5' } }, [REPLACE_LATER, REPLACE_NOW]],
-    ['入れ替えている途中の記録が残っている（処理は止まっている）', { replace: { version: '1.3.0', status: 'installing' } }, [REPLACE_LATER, REPLACE_NOW]],
+    ['前の版への入れ替えの記録は見ない', { replace: { ...failed, version: BETWEEN } }, [REPLACE_LATER, REPLACE_NOW]],
+    ['入れ替えている途中の記録が残っている（処理は止まっている）', { replace: { version: AIVISSPEECH.version, status: 'installing' } }, [REPLACE_LATER, REPLACE_NOW]],
     ['前提が足りない', { replace: blocked, replaceRetryAt: past }, [blockedLine('次に'), `    - ${problem}`]],
     ['前提が足りない（確かめ直すまで間をあけている）', { replace: blocked, replaceRetryAt: future }, [blockedLine('12月3日 10:00 より後に'), `    - ${problem}`]],
     ['前提が足りない（理由が読めない）', { replace: { ...blocked, problems: 'x' } }, [blockedLine('次に')]],
@@ -547,10 +554,10 @@ test('一覧の状態のことばは、入れ替えている途中なら、入�
   const label = (view) => listBlock(view)[0];
   // [説明, 様子, 状態のことば]
   const cases = [
-    ['落としている', outdatedView({ replacing: true, replace: { step: 'download', downloaded: 0.5e9, total: 1e9 } }), 'AivisSpeech Engine（1.2.0 を入れた・1.3.0 に入れ替えている途中・落としている 0.5 GB / 1 GB（50%））'],
-    ['展開している', outdatedView({ replacing: true, replace: { step: 'extract' } }), 'AivisSpeech Engine（1.2.0 を入れた・1.3.0 に入れ替えている途中・展開している）'],
-    ['古い版が止まるのを待っている', outdatedView({ replacing: true, replace: { step: 'waiting' } }), `AivisSpeech Engine（1.2.0 を入れた・1.3.0 に入れ替えている途中・${WAITING_LABEL}）`],
-    ['古い版のフォルダを消しているだけ', viewOf(AIVISSPEECH, MAC, { installed: true, replacing: true }), 'AivisSpeech Engine（1.3.0 を入れた・動いていない）'],
+    ['落としている', outdatedView({ replacing: true, replace: { step: 'download', downloaded: 0.5e9, total: 1e9 } }), `AivisSpeech Engine（${OLD} を入れた・${AIVISSPEECH.version} に入れ替えている途中・落としている 0.5 GB / 1 GB（50%））`],
+    ['展開している', outdatedView({ replacing: true, replace: { step: 'extract' } }), `AivisSpeech Engine（${OLD} を入れた・${AIVISSPEECH.version} に入れ替えている途中・展開している）`],
+    ['古い版が止まるのを待っている', outdatedView({ replacing: true, replace: { step: 'waiting' } }), `AivisSpeech Engine（${OLD} を入れた・${AIVISSPEECH.version} に入れ替えている途中・${WAITING_LABEL}）`],
+    ['古い版のフォルダを消しているだけ', viewOf(AIVISSPEECH, MAC, { installed: true, replacing: true }), `AivisSpeech Engine（${AIVISSPEECH.version} を入れた・動いていない）`],
     ['何も入っていない', viewOf(AIVISSPEECH, MAC, { replacing: true }), listBlock(viewOf(AIVISSPEECH, MAC))[0]],
   ];
   for (const [name, view, expected] of cases) assert.equal(label(view), expected, name);
@@ -568,7 +575,7 @@ test('一覧は、入れ替えで新しい版を起動して確かめている�
 
 test('install の「もう動いている」の文は、古い版が入っているときだけ、止めてからもう一度 install を打てば表の版に入れ替えることを出す', () => {
   const head = 'AivisSpeech Engine は、もうポート 10101 で動いている。それを使うので、何も入れなかった。';
-  const stopThenReplace = '  止めてから、もう一度 install を打てば 1.3.0 に入れ替える';
+  const stopThenReplace = `  止めてから、もう一度 install を打てば ${AIVISSPEECH.version} に入れ替える`;
   assert.equal(text.foundRunningText(outdatedView({ port: PortState.RUNNING })), [head, stopThenReplace, AIVIS_AFTER].join('\n'), '古い版が入っている');
   const notOutdated = text.foundRunningText(viewOf(AIVISSPEECH, MAC, { port: PortState.RUNNING })).split('\n');
   assert.deepEqual(notOutdated, [head, AIVIS_AFTER], '何も入っていない');
@@ -581,11 +588,11 @@ test('一覧は、古い版を見張り役が動かしているときは、読�
 });
 
 test('一覧と status は、古い版が入っていても自動では入れ替えないとき（URL を変えている、ほかのものがポートを使っている、今の設定では自動で起動しない）は、自動で入れ替えるとは出さず、入れ替えない理由を出す（前提が足りない・失敗したの記録があっても、また確かめる・やり直すとは出さない）', () => {
-  const failed = { version: '1.3.0', status: 'failed', error: '落とせなかった。' };
+  const failed = { version: AIVISSPEECH.version, status: 'failed', error: '落とせなかった。' };
   const keeper = { state: 'ready', working: 0, idleMinutes: 30 };
-  const customUrl = ['  このプラグインの版では 1.3.0 を使うが、VOICE_REPLY_AIVIS_URL を初期値から変えているので、入れ替えない（1.2.0 のまま）'];
-  const other = ['  ポート 10101 をほかのものが使っている間は、自動では入れ替えない（このプラグインの版では 1.3.0 を使う）'];
-  const noAutoStart = ['  今の設定では自動で起動しないので、自動では入れ替えない（このプラグインの版では 1.3.0 を使う）', REPLACE_NOW];
+  const customUrl = [`  このプラグインの版では ${AIVISSPEECH.version} を使うが、VOICE_REPLY_AIVIS_URL を初期値から変えているので、入れ替えない（${OLD} のまま）`];
+  const other = [`  ポート 10101 をほかのものが使っている間は、自動では入れ替えない（このプラグインの版では ${AIVISSPEECH.version} を使う）`];
+  const noAutoStart = [`  今の設定では自動で起動しないので、自動では入れ替えない（このプラグインの版では ${AIVISSPEECH.version} を使う）`, REPLACE_NOW];
   // [説明, 様子に足すもの, 入れ替えの行]
   const cases = [
     ['URL を変えている', { customUrl: true, autoStart: false }, customUrl],
@@ -608,8 +615,8 @@ test('一覧と status は、古い版が入っていても自動では入れ替
 });
 
 test('一覧は、手で起動した古い版が動いているときは、自動では入れ替えないことと、止めてから入れ替えるコマンドを出す（前提が足りない・失敗したの記録があっても、また確かめる・やり直すとは出さない）', () => {
-  const blocked = { version: '1.3.0', status: 'blocked', problems: ['ディスクの空きが足りない。'] };
-  const failed = { version: '1.3.0', status: 'failed', error: '落とせなかった。' };
+  const blocked = { version: AIVISSPEECH.version, status: 'blocked', problems: ['ディスクの空きが足りない。'] };
+  const failed = { version: AIVISSPEECH.version, status: 'failed', error: '落とせなかった。' };
   // [説明, 様子に足すもの]
   const cases = [
     ['記録がない', {}],
@@ -624,23 +631,23 @@ test('一覧は、手で起動した古い版が動いているときは、自�
 });
 
 test('一覧は、入れ替えたあと、いつ、どの版から入れ替えたかと、選んだ声を選び直したときはその声、古い版のフォルダを消せなかったときはその理由を出す', () => {
-  const done = { version: '1.3.0', status: 'done', from: '1.2.0', oldInstallDir: OLD_PATHS.install, finishedAt: localIso(9, 5, 0), voice: { result: 'kept' }, oldRemoveError: null };
-  const replaced = '  12月3日 9:05 に 1.2.0 から 1.3.0 に入れ替えた';
+  const done = { version: AIVISSPEECH.version, status: 'done', from: OLD, oldInstallDir: OLD_PATHS.install, finishedAt: localIso(9, 5, 0), voice: { result: 'kept' }, oldRemoveError: null };
+  const replaced = `  12月3日 9:05 に ${OLD} から ${AIVISSPEECH.version} に入れ替えた`;
   const changed = { result: 'changed', from: 'まお（あまあま）', to: 'まお（ノーマル）' };
   const view = (replace) => viewOf(AIVISSPEECH, MAC, { installed: true, replace });
   // [説明, 入れ替えの状態, 伝えることの行]
   const cases = [
     ['選んだ声がそのまま使える', done, [replaced]],
-    ['選んだ声のスタイルがない', { ...done, voice: changed }, [replaced, '  選んだ声のまお（あまあま）は 1.3.0 にないので、まお（ノーマル）で読む']],
+    ['選んだ声のスタイルがない', { ...done, voice: changed }, [replaced, `  選んだ声のまお（あまあま）は ${AIVISSPEECH.version} にないので、まお（ノーマル）で読む`]],
     ['選んだ声がこのエンジンの声でない', { ...done, voice: null }, [replaced]],
     [
       '古い版のフォルダを消せなかった',
       { ...done, oldRemoveError: 'EBUSY: resource busy or locked' },
-      [replaced, `  1.2.0 のフォルダ（${OLD_PATHS.install}）を消せなかった（EBUSY: resource busy or locked）。次に読み上げで使うときに、消し直す`],
+      [replaced, `  ${OLD} のフォルダ（${OLD_PATHS.install}）を消せなかった（EBUSY: resource busy or locked）。次に読み上げで使うときに、消し直す`],
     ],
     ['入れ替えの記録がない', null, []],
     ['入れ替えに失敗した記録', { ...done, status: 'failed' }, []],
-    ['前の版への入れ替えの記録', { ...done, version: '1.2.0' }, []],
+    ['前の版への入れ替えの記録', { ...done, version: OLD }, []],
     ['入れ替える前の版が読めない', { ...done, from: null }, []],
   ];
   for (const [label, replace, expected] of cases) assert.deepEqual(notesOf(view(replace)), expected, label);
@@ -651,7 +658,7 @@ test('進み具合は、入れ替えている途中なら、入っている版�
   assert.equal(
     text.statusText([view], MAC),
     [
-      'AivisSpeech Engine：1.2.0 を入れた・1.3.0 に入れ替えている途中・起動して、応答を待っている（初めての起動は数分かかることがある）',
+      `AivisSpeech Engine：${OLD} を入れた・${AIVISSPEECH.version} に入れ替えている途中・起動して、応答を待っている（初めての起動は数分かかることがある）`,
       REPLACING_NOTE,
       '  もう一度見る：/voice-reply:setup status',
     ].join('\n'),
@@ -662,20 +669,20 @@ test('入れ替え始めたとき、すでに入れ替えている途中のと�
   assert.equal(
     text.replaceStartedText(outdatedView()),
     [
-      `AivisSpeech Engine を 1.2.0 から 1.3.0 に入れ替え始めた。フックから切り離したプロセスで、落とす（${AIVISSPEECH.sizes.download}）、照らす、展開する、1.2.0 が止まるのを待つ、起動して確かめる、止める、の順に進める。確かめ終わったら、1.2.0 のフォルダを消す。`,
+      `AivisSpeech Engine を ${OLD} から ${AIVISSPEECH.version} に入れ替え始めた。フックから切り離したプロセスで、落とす（${AIVISSPEECH.sizes.download}）、照らす、展開する、${OLD} が止まるのを待つ、起動して確かめる、止める、の順に進める。確かめ終わったら、${OLD} のフォルダを消す。`,
       REPLACING_NOTE,
       PROGRESS,
     ].join('\n'),
   );
-  assert.equal(text.alreadyReplacingText(outdatedView({ replace: { step: 'waiting' } })), [`AivisSpeech Engine は、いま 1.3.0 に入れ替えている途中（${WAITING_LABEL}）。`, PROGRESS].join('\n'));
-  assert.equal(text.alreadyReplacingText(outdatedView()), ['AivisSpeech Engine は、いま 1.3.0 に入れ替えている途中（落としている）。', PROGRESS].join('\n'), '記録がまだない');
+  assert.equal(text.alreadyReplacingText(outdatedView({ replace: { step: 'waiting' } })), [`AivisSpeech Engine は、いま ${AIVISSPEECH.version} に入れ替えている途中（${WAITING_LABEL}）。`, PROGRESS].join('\n'));
+  assert.equal(text.alreadyReplacingText(outdatedView()), [`AivisSpeech Engine は、いま ${AIVISSPEECH.version} に入れ替えている途中（落としている）。`, PROGRESS].join('\n'), '記録がまだない');
 });
 
 test('URL を変えているので古い版を入れ替えないときの文は、変えている環境変数と、入れ替えなかったことと、入れ替えるときにすることを出す', () => {
   assert.equal(
     text.customUrlText(outdatedView()),
     [
-      'AivisSpeech Engine は、VOICE_REPLY_AIVIS_URL を初期値から変えているので、1.2.0 から 1.3.0 に入れ替えなかった（URL を変えているエンジンには触らない）。何も落としていない。',
+      `AivisSpeech Engine は、VOICE_REPLY_AIVIS_URL を初期値から変えているので、${OLD} から ${AIVISSPEECH.version} に入れ替えなかった（URL を変えているエンジンには触らない）。何も落としていない。`,
       '  入れ替えるときは、VOICE_REPLY_AIVIS_URL を外してから、もう一度入れる',
       '  入れる：/voice-reply:setup aivisspeech install',
     ].join('\n'),

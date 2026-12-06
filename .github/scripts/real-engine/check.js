@@ -11,9 +11,13 @@
  *   1. 入れる：フック（scripts/setup.js）に「（名前） install」を渡す。フックが前提を確かめ、入れる処理（scripts/setup-worker.js）を
  *      切り離して起動する。入れる処理は、落とす、sha256 で照らす、展開する、起動して /version・/engine_manifest・/speakers を確かめる、
  *      止める、を行う（scripts/engines/installer.js）。state.json の step が変わったところで、段の時間を区切る
- *   2. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか
+ *   2-1. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか
+ *   2-2. 展開したもの（エンジンのフォルダ）の大きさと一番長いパスを測り、展開後の大きさが表の sizes.extracted を、
+ *        入れている途中に一番多く使う量（この PC の配布物の大きさの合計 ＋ 展開後の大きさ）が表の freeSpace を、
+ *        一番長いパスが表の longestPath を、超えていないか
  *   3. 起動する：scripts/engines/launched-engine.js で起動し、/version が応答するまで待つ
- *   4. 確かめる：/version が表の版か、/engine_manifest の uuid が表の uuid か（scripts/engines/probe.js も）、/speakers に表の初期の声があるか
+ *   4. 確かめる：/version が表の版か、/engine_manifest の uuid が表の uuid か（scripts/engines/probe.js も）、/speakers に表の初期の声があるか。
+ *      /speakers の人数とスタイル数を数え、表の voices の文と違えば ::warning を出す（失敗にはしない）
  *   5. 前もって読み込む：/initialize_speaker（scripts/voices/engine-voice.js の preload()）
  *   6. 読ませる：初期の声で 1 文を読む（engine-voice.js の speak()。/speakers → /audio_query → /synthesis）。音は鳴らさず、WAV の形を確かめる
  *   7. 止める：launched-engine.js の stop()。プロセスとポートが残っていないか
@@ -22,7 +26,7 @@
  * 鳴らす代わりに WAV を受け取る。エンジンへの要求は、fetch を包んで、行き先（パスだけ。読む文章は出さない）、応答、かかった時間をログに出す
  * （preload() と speak() は、失敗の理由を返さないため）。
  * データフォルダ（CLAUDE_PLUGIN_DATA）は、実行環境の一時フォルダ（RUNNER_TEMP）の下にする。
- * 段ごとにかかった時間は、ログの終わりと、ジョブの概要（GITHUB_STEP_SUMMARY）に出す。通らなかったときは、state.json、engine.log
+ * 段ごとにかかった時間と、測った値（展開後の大きさ、入れている途中に要る空き、一番長いパス、人数とスタイル数）は、ログの終わりと、ジョブの概要（GITHUB_STEP_SUMMARY）に出す。通らなかったときは、state.json、engine.log
  * （エンジンの標準エラー出力）、エンジンが自分で書くログ（表の logFiles）もログに出す。
  *
  * このファイルは scripts/ の外に置くので、カバレッジ（npm run test:coverage は scripts/ の下だけを数える）には入らない。
@@ -54,6 +58,7 @@ wavPlayer.createWavPlayer = () => ({
 
 const { findEngine } = require('../../../scripts/engines/catalog');
 const { enginePaths, readState } = require('../../../scripts/engines/engine-files');
+const { assetFor, formatGb } = require('../../../scripts/engines/installer');
 const { LaunchedEngine } = require('../../../scripts/engines/launched-engine');
 const { PortState, engineUrl, probeEngine } = require('../../../scripts/engines/probe');
 const engineVoice = require('../../../scripts/voices/engine-voice');
@@ -80,6 +85,8 @@ const SENTENCE = '本物のエンジンで、読み上げを確かめていま�
 const WAV_SECONDS_RANGE = [1, 20];
 /** 通らなかったときにログに出す、ログの終わりの行数 */
 const LOG_LINES = 400;
+/** 1 GB のバイト数（表の sizes と、installer.js の formatGb() と同じく、10 の 9 乗バイト） */
+const GB = 1000 ** 3;
 
 /** 段の名前（ログ、概要、失敗の見出しに出す） */
 const PHASES = {
@@ -87,7 +94,8 @@ const PHASES = {
   download: '1-1 落とす（sha256 で照らす）',
   extract: '1-2 展開する',
   start: '1-3 入れる処理の起動と確かめと停止',
-  installed: '2 入れる処理が止めたあと',
+  installed: '2-1 入れる処理が止めたあと',
+  measure: '2-2 展開したものを測る',
   launch: '3 起動する',
   verify: '4 確かめる',
   preload: '5 前もって読み込む',
@@ -330,6 +338,83 @@ async function install(engine, dataDir, paths) {
   };
 }
 
+/**
+ * 表の「約 0.22 GB」の形の大きさを、GB の数と、小数の桁数にする（{ gb, decimals }）。この形でなければ null。
+ * 「約」なので、測った値を同じ桁に丸めて比べる（約 0.22 GB なら、0.225 GB 未満は超えていないとし、約 2.3 GB なら、2.35 GB 未満は超えていないとする）
+ */
+function parseGb(text) {
+  const match = /^約 (\d+)(?:\.(\d+))? GB$/.exec(text ?? '');
+  return match === null ? null : { gb: Number(`${match[1]}.${match[2] ?? '0'}`), decimals: (match[2] ?? '').length };
+}
+
+/**
+ * フォルダの中をたどり（シンボリックリンクはたどらない）、ファイルの大きさの合計（installer.js の folderSize() と同じ数え方）と、
+ * 一番長いパス（フォルダのあとの区切りから数える。表の longestPath と同じ数え方）を返す（{ bytes, longest }）。
+ * path.relative() の答えには、フォルダのあとの区切りが入らないので、頭に付けてから数える（installer.js は、
+ * 展開する場所の長さに longestPath を足して上限と比べるので、longestPath はこの区切りを含む）
+ */
+function measureFolder(root) {
+  let bytes = 0;
+  let longest = '';
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const entryPath = path.join(dir, entry.name);
+      const relative = path.sep + path.relative(root, entryPath);
+      if (relative.length > longest.length) longest = relative;
+      if (entry.isDirectory()) walk(entryPath);
+      else bytes += fs.lstatSync(entryPath).size;
+    }
+  };
+  walk(root);
+  return { bytes, longest };
+}
+
+/** バイト数を、桁区切りの文字にする */
+function byteText(bytes) {
+  return `${bytes.toLocaleString('en-US')} バイト`;
+}
+
+/** 入れている途中に要る空き（measure() が measured.space に書くもの）を、「配布物 ＋ 展開後 ＝ 合計」の文にする */
+function spaceText({ archiveBytes, extractedBytes, peakBytes }) {
+  const part = (bytes) => `${formatGb(bytes)}（${byteText(bytes)}）`;
+  return `配布物 ${part(archiveBytes)} ＋ 展開後 ${part(extractedBytes)} ＝ ${part(peakBytes)}`;
+}
+
+/**
+ * 2-2. 展開したもの（エンジンのフォルダ）の大きさと一番長いパスを測り、measured に書く。
+ * 展開後の大きさが表の sizes.extracted を、入れている途中に一番多く使う量が表の freeSpace を、一番長いパスが表の longestPath を
+ * 超えていれば、超えたものをすべて書いて失敗にする。
+ * 入れている途中に一番多く使うのは、展開し終えたところ（落とした配布物と、展開したものが、両方ある。配布物は、展開が終わってから消す）。
+ * 配布物の大きさは、この PC が落とす配布物（installer.js の assetFor()。Rosetta のジョブは x64 の配布物）の、表の大きさの合計
+ */
+function measure(engine, paths, measured) {
+  const extracted = parseGb(engine.sizes.extracted);
+  if (extracted === null) throw new CheckError(PHASES.measure, `表の sizes.extracted（${engine.sizes.extracted}）が「約 （数） GB」の形でなく、比べられない`);
+  const { bytes, longest } = measureFolder(paths.install);
+  const rounded = Number((bytes / GB).toFixed(extracted.decimals));
+  const archiveBytes = assetFor(engine, process.platform, process.arch).files.reduce((sum, file) => sum + file.size, 0);
+  const peakBytes = archiveBytes + bytes;
+  const overExtracted = rounded > extracted.gb;
+  const overFreeSpace = peakBytes > engine.freeSpace;
+  const overPath = longest.length > engine.longestPath;
+  measured.size = { bytes, over: overExtracted };
+  measured.space = { archiveBytes, extractedBytes: bytes, peakBytes, over: overFreeSpace };
+  measured.path = { length: longest.length, over: overPath };
+  const over = [];
+  if (overExtracted) {
+    over.push(`展開後の大きさが ${rounded} GB（表と同じ小数 ${extracted.decimals} 桁に丸めた値。${byteText(bytes)}）で、表の sizes.extracted（${engine.sizes.extracted}）を超える`);
+  }
+  if (overFreeSpace) {
+    over.push(`入れている途中に要る空き（${spaceText(measured.space)}）が、表の freeSpace（${formatGb(engine.freeSpace)}。${byteText(engine.freeSpace)}）を超える`);
+  }
+  if (overPath) over.push(`一番長いパスが ${longest.length} 文字（${longest}）で、表の longestPath（${engine.longestPath} 文字）を超える`);
+  const diskUsage = readState(paths)?.diskUsage;
+  log(`展開後の大きさ：${formatGb(bytes)}（${byteText(bytes)}。入れる処理が state.json に書いた diskUsage は ${diskUsage === undefined ? 'なし' : byteText(diskUsage)}）。表の sizes.extracted は ${engine.sizes.extracted}`);
+  log(`入れている途中に要る空き：${spaceText(measured.space)}。表の freeSpace は ${formatGb(engine.freeSpace)}`);
+  log(`一番長いパス：${longest.length} 文字（${longest}）。表の longestPath は ${engine.longestPath} 文字`);
+  if (over.length > 0) throw new CheckError(PHASES.measure, `展開したものが表の値を超える：${over.join('。')}`);
+}
+
 /** 3. 起動して、/version が応答するまで待つ */
 async function launch(engine, paths) {
   const launched = new LaunchedEngine(engine, paths);
@@ -348,8 +433,46 @@ async function launch(engine, paths) {
   throw new CheckError(PHASES.launch, `${START_TIMEOUT_MS / 60000} 分たっても /version が応答しなかった`);
 }
 
+/**
+ * 表の voices の文から、/speakers と比べる値を読む。
+ * 「（数） 人・（数） スタイル」があれば { speakers, styles }（VOICEVOX ENGINE。声が初めから入っている）、
+ * 「初期の声（名前、名前）」があれば { names }（AivisSpeech Engine。初めての起動で初期の声が入る）、どちらもなければ null
+ */
+function expectedVoices(engine) {
+  const counts = /(\d+) 人・(\d+) スタイル/.exec(engine.voices);
+  if (counts !== null) return { speakers: Number(counts[1]), styles: Number(counts[2]), text: `${counts[1]} 人・${counts[2]} スタイル` };
+  const names = /初期の声（([^）]+)）/.exec(engine.voices);
+  if (names !== null) {
+    const list = names[1].split('、');
+    return { names: list, text: `初期の声（${names[1]}）＝ ${list.length} 人` };
+  }
+  return null;
+}
+
+/** /speakers の人数とスタイル数を数えて measured に書き、表の voices の文と違えば ::warning を出す（失敗にはしない） */
+function countVoices(engine, speakers, measured) {
+  const styles = speakers.reduce((sum, speaker) => sum + (Array.isArray(speaker.styles) ? speaker.styles.length : 0), 0);
+  const names = speakers.map((speaker) => speaker.name);
+  const expected = expectedVoices(engine);
+  const actual = `${speakers.length} 人・${styles} スタイル`;
+  let same = null;
+  if (expected?.names !== undefined) {
+    same = [...names].sort().join('、') === [...expected.names].sort().join('、');
+    if (!same) log(`::warning title=${PHASES.verify}::/speakers の声が ${names.join('、')}（${actual}）で、表の voices（${expected.text}）と違う`);
+  } else if (expected !== null) {
+    same = speakers.length === expected.speakers && styles === expected.styles;
+    if (!same) log(`::warning title=${PHASES.verify}::/speakers が ${actual}で、表の voices（${expected.text}）と違う`);
+  } else {
+    log('表の voices に、比べられる人数や名前が書いていないので、比べない');
+  }
+  // 概要に名前を出すのは、表と名前で比べるエンジンだけにする（VOICEVOX ENGINE は 40 人を超え、概要の表が読みにくくなる。ログには全員を出す）
+  measured.voices = { speakers: speakers.length, styles, names: expected?.names === undefined ? null : names, same };
+  log(`/speakers の声：${actual}（${names.join('、')}）。表の voices：${engine.voices}`);
+  return styles;
+}
+
 /** 4. /version、/engine_manifest、/speakers を確かめる */
-async function verify(engine) {
+async function verify(engine, measured) {
   const version = await getJson(engine, '/version', PHASES.verify);
   if (version !== engine.version) throw new CheckError(PHASES.verify, `/version が ${JSON.stringify(version)} で、表の ${engine.version} と違う`);
   const manifest = await getJson(engine, '/engine_manifest', PHASES.verify);
@@ -358,6 +481,7 @@ async function verify(engine) {
   if ((await probeEngine(engine)) !== PortState.RUNNING) throw new CheckError(PHASES.verify, 'probe.js の probeEngine() が、このエンジンと見分けなかった');
   const speakers = await getJson(engine, '/speakers', PHASES.verify);
   if (!Array.isArray(speakers) || speakers.length === 0) throw new CheckError(PHASES.verify, '/speakers が空');
+  const styles = countVoices(engine, speakers, measured);
   // 声を選んでいない人に setup が書く声（engine-voice.js の defaultVoice()）が、表の初期の声か
   const initial = engineVoice.defaultVoice(engine, speakers);
   if (initial?.styleId !== engine.voice.defaultStyleId) {
@@ -367,7 +491,6 @@ async function verify(engine) {
   if (initialName !== engine.voice.defaultVoice) {
     log(`::warning title=${PHASES.verify}::初期の声の名前が ${initialName} で、表の ${engine.voice.defaultVoice} と違う（スタイル ID は同じ）`);
   }
-  const styles = speakers.reduce((sum, speaker) => sum + (Array.isArray(speaker.styles) ? speaker.styles.length : 0), 0);
   log(`/version ${version}、/engine_manifest ${manifest.name}（${manifest.uuid}）、/speakers ${speakers.length} 人・${styles} スタイル、初期の声 ${initialName}`);
 }
 
@@ -388,8 +511,27 @@ function checkWav() {
   if (problems.length > 0) throw new CheckError(PHASES.synthesis, `WAV の形が違う：${problems.join('、')}`);
 }
 
-/** 段ごとにかかった時間を、ジョブの概要（GITHUB_STEP_SUMMARY）に書く */
-function writeSummary(title, failure, times) {
+/** 測った値（展開後の大きさ、入れている途中に要る空き、一番長いパス、人数とスタイル数）を、表の値と比べた結果と一緒に、[項目, 測った値, 表の値, 比べた結果] の行にする */
+function measuredRows(engine, measured) {
+  const NOT_YET = '（測る前に止まった）';
+  const overText = (over) => (over ? '超える（失敗）' : '超えない');
+  const sameText = { true: '同じ', false: '違う（警告）', null: '比べない（表に人数も名前もない）' };
+  const { size, space, path: longest, voices } = measured;
+  return [
+    ['展開後の大きさ', size === undefined ? NOT_YET : `${formatGb(size.bytes)}（${byteText(size.bytes)}）`, `sizes.extracted ${engine.sizes.extracted}`, size === undefined ? '' : overText(size.over)],
+    ['入れている途中に要る空き', space === undefined ? NOT_YET : spaceText(space), `freeSpace ${formatGb(engine.freeSpace)}`, space === undefined ? '' : overText(space.over)],
+    ['一番長いパス', longest === undefined ? NOT_YET : `${longest.length} 文字`, `longestPath ${engine.longestPath} 文字`, longest === undefined ? '' : overText(longest.over)],
+    [
+      '声（/speakers）',
+      voices === undefined ? NOT_YET : `${voices.speakers} 人・${voices.styles} スタイル${voices.names === null ? '' : `（${voices.names.join('、')}）`}`,
+      `voices ${expectedVoices(engine)?.text ?? 'に人数も名前もない'}`,
+      voices === undefined ? '' : sameText[String(voices.same)],
+    ],
+  ];
+}
+
+/** 段ごとにかかった時間と、測った値を、ジョブの概要（GITHUB_STEP_SUMMARY）に書く */
+function writeSummary(title, failure, times, engine, measured) {
   const file = process.env.GITHUB_STEP_SUMMARY;
   if (!file) return;
   const rows = Object.entries(PHASES).map(([key, name]) => `| ${name} | ${seconds(times[key]) ?? ''} |`);
@@ -400,6 +542,10 @@ function writeSummary(title, failure, times) {
     '| 段 | 秒 |',
     '| :- | -: |',
     ...rows,
+    '',
+    '| 測ったもの | 測った値 | 表の値 | 比べた結果 |',
+    '| :- | :- | :- | :- |',
+    ...measuredRows(engine, measured).map((cells) => `| ${cells.join(' | ')} |`),
     '',
   ];
   fs.appendFileSync(file, lines.join('\n'));
@@ -431,6 +577,7 @@ async function main() {
   log(`確かめるもの：${title}。データフォルダ：${dataDir}`);
 
   const times = {};
+  const measured = {};
   let failure = null;
   let launched = null;
   try {
@@ -441,11 +588,14 @@ async function main() {
     // 1. 入れる
     Object.assign(times, await group(`${PHASES.hook}〜${PHASES.start}`, () => install(engine, dataDir, paths)));
 
-    // 2. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか
+    // 2-1. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか
     await timed(times, 'installed', async () => {
       const ms = await waitUntilStopped(engine, dataDir, PHASES.installed);
       log(`エンジンのプロセスはなく、ポート ${engine.port} は空いている（${ms} ミリ秒待った）`);
     });
+
+    // 2-2. 展開したものの大きさと一番長いパスを測る（エンジンが止まって、フォルダの中が変わらなくなってから）
+    await timed(times, 'measure', async () => measure(engine, paths, measured));
 
     // 3. 起動する
     launched = await timed(times, 'launch', async () => {
@@ -455,7 +605,7 @@ async function main() {
     });
 
     // 4. 確かめる
-    await timed(times, 'verify', () => verify(engine));
+    await timed(times, 'verify', () => verify(engine, measured));
 
     // 5. 前もって読み込む（声を選んでいない人の声で。表の初期の声）
     const voice = engineVoice.create(engine, { CLAUDE_PLUGIN_DATA: dataDir }, null);
@@ -494,7 +644,8 @@ async function main() {
     if (ownLog !== null) await group(`エンジンが自分で書くログ（${ownLog}）`, () => log(tailOf(ownLog, LOG_LINES)));
   }
   log(`段ごとにかかった時間（秒）：${Object.entries(PHASES).map(([key, name]) => `${name} ${seconds(times[key]) ?? '-'}`).join('、')}`);
-  writeSummary(title, failure, times);
+  log(`測った値：${measuredRows(engine, measured).map(([name, value, table, result]) => `${name} ${value}（表 ${table}${result === '' ? '' : `。${result}`}）`).join('、')}`);
+  writeSummary(title, failure, times, engine, measured);
 }
 
 main();
