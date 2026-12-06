@@ -23,6 +23,10 @@ const WORKER = path.join(__dirname, '..', 'scripts', 'setup-worker.js');
 const FAKE_SETUP = path.join(__dirname, 'fixtures', 'fake-setup.js');
 
 const [AIVISSPEECH] = ENGINES;
+// わざと作る古い版（表の版から作る。表の版を上げても、表の版より古い関係が保たれる）
+const OLD = h.olderVersion(AIVISSPEECH.version);
+// 偽の PC（Intel の Mac）が落とす配布物の名前
+const [MAC_X64_FILE] = AIVISSPEECH.assets['darwin-x64'].files;
 
 /** 偽の PC（Intel の Mac）。fetch の行き先の表は空 */
 const pcConfig = async (workDir) => ({
@@ -59,7 +63,7 @@ test('入っていなければ、入れる処理を動かして結果を state.j
   const paths = pathsOf(dataDir);
   const state = readState(paths);
   assert.deepEqual([state.status, state.step], ['failed', 'download']);
-  assert.match(state.error, /^AivisSpeech-Engine-macOS-x64-1\.3\.0\.7z\.001 を落とせなかった（.+）。ネットワークを確かめてから、もう一度入れる。$/);
+  assert.match(state.error, new RegExp(`^${RegExp.escape(MAC_X64_FILE.name)} を落とせなかった（.+）。ネットワークを確かめてから、もう一度入れる。$`));
   assert.deepEqual(fs.readdirSync(paths.base), ['state.json'], '印と途中のファイルは残さない');
 });
 
@@ -74,16 +78,16 @@ function plantEngine(dataDir, state) {
 
 test('フックが確かめたあとに、ほかの処理が入れ終えていたら、何もせずに終わる', async (t) => {
   const dataDir = h.makeWorkDir(t);
-  const done = { status: 'done', version: '1.3.0', installDir: pathsOf(dataDir).install };
+  const done = { status: 'done', version: AIVISSPEECH.version, installDir: pathsOf(dataDir).install };
   const paths = plantEngine(dataDir, done);
   await runWorker(t, dataDir);
   assert.deepEqual(readState(paths), done, '状態を変えない');
-  assert.deepEqual(fs.readdirSync(paths.base).sort(), ['1.3.0', 'state.json'], '印を残さない');
+  assert.deepEqual(fs.readdirSync(paths.base).sort(), [AIVISSPEECH.version, 'state.json'], '印を残さない');
 });
 
 test('前の実行が、展開したフォルダの名前を変えたあと、確かめ終える前に止まっていたら、入れ直す', async (t) => {
   const dataDir = h.makeWorkDir(t);
-  const paths = plantEngine(dataDir, { status: 'installing', step: 'start', version: '1.3.0' });
+  const paths = plantEngine(dataDir, { status: 'installing', step: 'start', version: AIVISSPEECH.version });
   await runWorker(t, dataDir);
   const state = readState(paths);
   assert.deepEqual([state.status, state.step], ['failed', 'download'], '入れる処理を動かした（偽の PC では、落とすところで失敗する）');
@@ -106,7 +110,7 @@ test('入れている途中の印を作れないときは、そのことを stat
   fs.mkdirSync(paths.lock, { recursive: true });
   await runWorker(t, dataDir);
   const { startedAt, updatedAt, finishedAt, error, ...state } = readState(paths);
-  assert.deepEqual(state, { engine: 'aivisspeech', version: '1.3.0', port: 10101, status: 'failed', step: 'download' });
+  assert.deepEqual(state, { engine: 'aivisspeech', version: AIVISSPEECH.version, port: 10101, status: 'failed', step: 'download' });
   assert.match(error, /^入れている途中の印を作れなかった（.+）。データフォルダに書き込めるかを確かめてから、もう一度入れる。$/);
   assert.equal(startedAt, finishedAt);
   assert.equal(updatedAt, finishedAt);
@@ -127,15 +131,15 @@ test('データフォルダが渡されないとき、表にないエンジン�
 
 test('replace を付けると、入れ替えを行う（入れ替えの結果は replace.json に書き、古い版はそのまま残して、印を消す）', async (t) => {
   const dataDir = h.makeWorkDir(t);
-  const old = { ...AIVISSPEECH, version: '1.2.0' };
+  const old = { ...AIVISSPEECH, version: OLD };
   const oldPaths = enginePaths(dataDir, old, 'darwin');
   fs.mkdirSync(oldPaths.install, { recursive: true });
   fs.writeFileSync(oldPaths.executable, '');
-  const oldState = { status: 'done', version: '1.2.0', installDir: oldPaths.install };
+  const oldState = { status: 'done', version: OLD, installDir: oldPaths.install };
   fs.writeFileSync(oldPaths.state, JSON.stringify(oldState));
   await runWorker(t, dataDir, 'aivisspeech', { args: ['replace'], pc: { tarVersion: 'bsdtar 3.5.3 - libarchive 3.7.4 liblzma/5.4.3' } });
   const replaced = readState({ state: oldPaths.replaceState });
-  assert.deepEqual([replaced.status, replaced.step, replaced.version, replaced.from, replaced.failures], ['failed', 'download', '1.3.0', '1.2.0', 1], '偽の PC では、落とすところで失敗する');
+  assert.deepEqual([replaced.status, replaced.step, replaced.version, replaced.from, replaced.failures], ['failed', 'download', AIVISSPEECH.version, OLD, 1], '偽の PC では、落とすところで失敗する');
   assert.deepEqual(readState(oldPaths), oldState, 'state.json は古い版のまま');
-  assert.deepEqual(fs.readdirSync(oldPaths.base).sort(), ['1.2.0', 'replace.json', 'state.json'], '古い版を残し、印と途中のファイルは残さない');
+  assert.deepEqual(fs.readdirSync(oldPaths.base).sort(), [OLD, 'replace.json', 'state.json'], '古い版を残し、印と途中のファイルは残さない');
 });

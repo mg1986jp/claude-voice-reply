@@ -9,7 +9,7 @@
  *
  *   speakers  GET /speakers が返す一覧（初期値は まお／ノーマル だけ）
  *   uuid      GET /engine_manifest が返す uuid（初期値は AivisSpeech Engine の uuid）
- *   version   GET /version が返す版（初期値は '1.2.0'）
+ *   version   GET /version が返す版（初期値は、表の AivisSpeech Engine の版より 1 段古い版）
  *   plan      path ごとに「何回目の要求に、どう応えるか」の表。表にない回は、ふつうに応える
  *               { '/synthesis': { 2: fail(500) } }   2 回目だけ失敗を返す
  *               { '/version': { other: hold } }       いつも応えずに止めておく
@@ -28,7 +28,8 @@
 
 const http = require('node:http');
 const { once } = require('node:events');
-const { lookup } = require('../helpers');
+const { lookup, olderVersion } = require('../helpers');
+const { ENGINES: [AIVISSPEECH] } = require('../../scripts/engines/catalog');
 
 const DEFAULT_SPEAKERS = [{ name: 'まお', speaker_uuid: 'fake-mao', styles: [{ name: 'ノーマル', id: 888753760, type: 'talk' }] }];
 /** AivisSpeech Engine の /engine_manifest の uuid（scripts/engines/catalog.js と同じ値） */
@@ -73,7 +74,7 @@ async function readBody(req) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function startFakeEngine(t, { speakers = DEFAULT_SPEAKERS, plan = {}, uuid = AIVISSPEECH_UUID, version = '1.2.0' } = {}) {
+async function startFakeEngine(t, { speakers = DEFAULT_SPEAKERS, plan = {}, uuid = AIVISSPEECH_UUID, version = olderVersion(AIVISSPEECH.version) } = {}) {
   const counts = {};
   const engine = {
     url: '',

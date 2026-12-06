@@ -35,6 +35,8 @@ const client = require('../scripts/engines/keeper-client');
 
 const { StartResult } = client;
 const [AIVISSPEECH, VOICEVOX] = ENGINES;
+// わざと作る古い版（表の版から作る。表の版を上げても、表の版より古い関係が保たれる）
+const VOICEVOX_OLD = h.olderVersion(VOICEVOX.version);
 const KEEPER = path.join(__dirname, '..', 'scripts', 'engine-keeper.js');
 const WORKER = path.join(__dirname, '..', 'scripts', 'setup-worker.js');
 /** 本物の fetch（差し替えた fetch を重ねずに、本物の fetch に送るため） */
@@ -592,7 +594,7 @@ test('sweepOrphans() は、止めている間に新しい見張り役が記録�
  * 入れ替えの処理の起動のテストの用意: 古い版を入れたことにし（old が null なら表の版）、起動を頼まれたら成功したことにする。
  * 見張り役（engine-keeper.js）を起動したときだけ、偽の見張り役を answers で待ち受けさせる（入れ替えの処理（setup-worker.js）は待ち受けない）
  */
-async function setUpReplace(t, { old = '0.26.1', answers = {} } = {}) {
+async function setUpReplace(t, { old = VOICEVOX_OLD, answers = {} } = {}) {
   const ctx = await setUp(t, { install: [] });
   const installed = { true: VOICEVOX, false: { ...VOICEVOX, version: old } }[String(old === null)];
   ctx.oldPaths = installEngine(ctx.dataDir, installed);
@@ -669,7 +671,7 @@ test('見張り役がもう動いているとき、入れ替えの処理がも�
     ['やり直す時刻の前（2 回続けて失敗した 1 時間のうち）', (ctx) => fs.writeFileSync(ctx.oldPaths.replaceState, failed(new Date().toISOString())), {}, 0],
     ['やり直す時刻を過ぎた', (ctx) => fs.writeFileSync(ctx.oldPaths.replaceState, failed(new Date(Date.now() - 2 * 3600 * 1000).toISOString())), {}, 1],
     ['URL を変えている', () => {}, { VOICE_REPLY_VOICEVOX_URL: 'http://127.0.0.1:50099' }, 0],
-    ['state.json が、確かめ終えたことを示さない', (ctx) => fs.writeFileSync(ctx.oldPaths.state, JSON.stringify({ status: 'installing', version: '0.26.1' })), {}, 0],
+    ['state.json が、確かめ終えたことを示さない', (ctx) => fs.writeFileSync(ctx.oldPaths.state, JSON.stringify({ status: 'installing', version: VOICEVOX_OLD })), {}, 0],
   ];
   for (const [label, prepare, env, spawns] of cases) {
     const ctx = await setUpReplace(t);

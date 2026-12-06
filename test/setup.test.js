@@ -194,7 +194,7 @@ test('一覧は、エンジンのポートで動いているもの、入って�
 test('実行ファイルがあっても、確かめ終える前に止まったエンジンは、一覧で入っていないと出し、install で入れ直す', async (t) => {
   const dataDir = newDataDir(t);
   // 展開したフォルダの名前を変えたあと、確かめ終える前に、入れる処理が止まった（PC が落ちたなど）
-  const state = readState(plantEngine(dataDir, AIVISSPEECH, { status: 'installing', step: 'start', version: '1.3.0' }));
+  const state = readState(plantEngine(dataDir, AIVISSPEECH, { status: 'installing', step: 'start', version: AIVISSPEECH.version }));
   const list = await runSetup(t, { dataDir });
   const views = [viewOf(AIVISSPEECH, dataDir, { state }), viewOf(VOICEVOX, dataDir)];
   assert.equal(messageOf(list), text.listText(views, MACHINE));
@@ -273,17 +273,17 @@ test('install は、前提が足りないときは、何が足りないかと、
   }
 });
 
-/** 古い版（1.2.0）の AivisSpeech Engine */
-const OLD_AIVIS = { ...AIVISSPEECH, version: '1.2.0' };
+/** 古い版の AivisSpeech Engine（表の版から作る。表の版を上げても、表の版より古い関係が保たれる） */
+const OLD_AIVIS = { ...AIVISSPEECH, version: h.olderVersion(AIVISSPEECH.version) };
 /** 古い版を入れて確かめ終えたことにする（プラグインを更新して、表の版が上がったとき） */
-const plantOld = (dataDir) => plantEngine(dataDir, OLD_AIVIS, { status: 'done', version: '1.2.0', installDir: enginePaths(dataDir, OLD_AIVIS, 'darwin').install });
+const plantOld = (dataDir) => plantEngine(dataDir, OLD_AIVIS, { status: 'done', version: OLD_AIVIS.version, installDir: enginePaths(dataDir, OLD_AIVIS, 'darwin').install });
 /** 起動を頼まれた子プロセスの、コマンド、引数、作業中のフォルダ、切り離すか */
 const spawnedOf = (result) => result.spawned.map((child) => [child.command, child.args, child.options.cwd, child.options.detached]);
 
 test('一覧は、古い版が入っているときの入れ替えの様子（前提が足りない、失敗、やり直す時刻）を、データフォルダから集めて出す', async (t) => {
   const dataDir = newDataDir(t);
   const paths = plantOld(dataDir);
-  fs.writeFileSync(paths.replaceState, JSON.stringify({ version: '1.3.0', status: 'failed', error: '落とせなかった。', failures: 2, finishedAt: new Date().toISOString() }));
+  fs.writeFileSync(paths.replaceState, JSON.stringify({ version: AIVISSPEECH.version, status: 'failed', error: '落とせなかった。', failures: 2, finishedAt: new Date().toISOString() }));
   const result = await runSetup(t, { dataDir });
   const views = [viewOf(AIVISSPEECH, dataDir, { state: readState(paths) }), viewOf(VOICEVOX, dataDir)];
   assert.ok(views[0].replaceRetryAt > Date.now(), '2 回続けて失敗したので、やり直すまで間をあけている');
@@ -328,7 +328,7 @@ test('install は、古い版が入っていても、利用者が起動したエ
 test('install は、古い版が入っていても、入れ替えの処理を起動できなかったら、前提が足りなければ、すでに入れ替えている途中なら、そのことを伝える', async (t) => {
   // [説明, データフォルダを用意する関数, 偽の PC, 期待する文, 起動を頼んだ子プロセスの数]
   const cases = [
-    ['起動できない', plantOld, { spawnEvent: 'error' }, () => 'AivisSpeech Engine を 1.3.0 に入れ替える処理を起動できなかった。何も落としていない。', 1],
+    ['起動できない', plantOld, { spawnEvent: 'error' }, () => `AivisSpeech Engine を ${AIVISSPEECH.version} に入れ替える処理を起動できなかった。何も落としていない。`, 1],
     [
       '前提が足りない',
       plantOld,
