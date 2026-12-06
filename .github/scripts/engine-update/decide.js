@@ -1,0 +1,129 @@
+/**
+ * エンジンごとに「何もしない」「PR を作る」「知らせる（issue）」を決める（issue #51）。GitHub は読むだけで、何も作らない
+ *
+ * 決め方（エンジンごとに、この順に見る）:
+ *   1. 表の版より新しい候補の版（releases.js の pickLatest()）がなければ、何もしない
+ *   2. 候補の版が、出てから待つ日数たっていなければ、何もしない（それより古い版に戻って選ばない）
+ *   3. 配布物（asset-plan.js）とリリースノート（notes.js）を照らし、知らせる理由があれば、知らせる。
+ *      同じ版の知らせ（本文の印が同じ issue）が、開いているものにも閉じたものにもあれば、立てない
+ *   4. 知らせる理由がなければ、PR を作る。同じ版の PR（開いているものも閉じたものも）か、同じ版のブランチがあれば、作らない。
+ *      同じエンジンの古い版の自動の PR が開いていれば、新しい PR を作ったあとで閉じる（閉じる PR の番号を決めておく）
+ *
+ * 知らせる理由（PR を作らない）：配布物の名前の形が変わった、sha256 が取れない、配布物の大きさが大きく増えた、
+ * リリースノートにライセンスやクレジットに関わる言葉がある。配布物の分ける数だけが変わったときと、声が増えたときは、PR を作って本文に書く。
+ */
+'use strict';
+
+const { planAssets, downloadSizeText, PROBLEM } = require('./asset-plan');
+const { scanNotes } = require('./notes');
+const { pickLatest, oddTags, compareVersions, parseVersion, ageOf } = require('./releases');
+const { rewriteCatalog, rewriteReadme, staleSizeLines } = require('./rewrite');
+const text = require('./text');
+
+const { ACTION, REASON } = text;
+const CATALOG_PATH = 'scripts/engines/catalog.js';
+const README_PATH = 'README.md';
+
+/** 同じ版の知らせがあるかを確かめて、知らせる決めを作る */
+async function notifyDecision(found, { engine, release, problems, github, repo }) {
+  const marker = text.noticeMarker(engine.name, release.version);
+  const issues = await github.getAll(`/repos/${repo}/issues?state=all&labels=${text.LABEL}&per_page=100`);
+  const existing = issues.find((issue) => !issue.pull_request && (issue.body ?? '').includes(marker));
+  if (existing) return { ...found, release, action: ACTION.none, reason: REASON.notified, existing: { number: existing.number, state: existing.state } };
+  return {
+    ...found,
+    release,
+    action: ACTION.notify,
+    problems,
+    issue: {
+      title: text.issueTitle(engine, release.version, problems),
+      body: text.issueBody({ engine, release, version: release.version, problems }),
+    },
+  };
+}
+
+/** 同じエンジンの、開いている古い版の自動の PR の番号 */
+function olderPulls(pulls, { engine, version, repo }) {
+  const prefix = `${text.BRANCH_PREFIX}${engine.name}-`;
+  return pulls
+    .filter((pull) => pull.head?.repo?.full_name === repo && pull.head.ref.startsWith(prefix))
+    .filter((pull) => {
+      const pulledVersion = pull.head.ref.slice(prefix.length);
+      return parseVersion(pulledVersion) !== null && compareVersions(pulledVersion, version) < 0;
+    })
+    .map((pull) => pull.number);
+}
+
+/** 同じ版の PR とブランチがあるかを確かめて、PR を作る決め（書き換えた catalog.js と README を含む）を作る */
+async function prDecision(found, { engine, release, assets, notes, catalogSource, readme, github, repo, waitDays }) {
+  const version = release.version;
+  const branch = text.branchFor(engine.name, version);
+  const [owner] = repo.split('/');
+  const samePulls = await github.getAll(`/repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=100`);
+  if (samePulls.length > 0) {
+    return { ...found, release, action: ACTION.none, reason: REASON.prExists, existing: { number: samePulls[0].number, state: samePulls[0].state } };
+  }
+  if (await github.getOrNull(`/repos/${repo}/git/ref/heads/${branch}`)) {
+    return { ...found, release, action: ACTION.none, reason: REASON.branchExists, existing: { branch } };
+  }
+  const close = olderPulls(await github.getAll(`/repos/${repo}/pulls?state=open&per_page=100`), { engine, version, repo });
+
+  const update = { version, files: assets.files, download: downloadSizeText(engine.sizes.download, assets.files) };
+  const files = [
+    { path: CATALOG_PATH, content: rewriteCatalog(catalogSource, engine.name, update) },
+    { path: README_PATH, content: rewriteReadme(readme, engine, version) },
+  ];
+  const staleLines = staleSizeLines(readme, engine.sizes.download, update.download);
+  return {
+    ...found,
+    release,
+    action: ACTION.pr,
+    pr: {
+      branch,
+      title: text.prTitle(engine, version),
+      body: text.prBody({ engine, release, update, splits: assets.splits, voiceLines: notes.voiceLines, staleLines, waitDays }),
+      commitMessage: text.commitMessage(engine, version),
+      files,
+      close,
+    },
+  };
+}
+
+/** 1 つのエンジンについて決める */
+async function decideEngine({ engine, catalogSource, readme, github, repo, now, waitDays }) {
+  const releases = await github.getAll(`/repos/${engine.repository}/releases?per_page=100`);
+  const latest = pickLatest(releases);
+  const found = {
+    engine: engine.name,
+    displayName: engine.displayName,
+    current: engine.version,
+    latest: latest?.tag_name ?? null,
+    warnings: oddTags(releases, latest).map((tag) => `${engine.displayName} に、タグが 数字.数字.数字 でない正式なリリース（${tag}）があり、版として読んでいない`),
+  };
+  if (!latest || compareVersions(latest.tag_name, engine.version) <= 0) return { ...found, action: ACTION.none, reason: REASON.latest };
+
+  const age = ageOf(latest, now, waitDays);
+  const release = { version: latest.tag_name, url: latest.html_url, publishedAt: age.publishedAt, readyAt: age.readyAt, days: age.days };
+  if (!age.ready) return { ...found, release, action: ACTION.none, reason: REASON.waiting, waitDays };
+
+  const assets = await planAssets({ engine, release: latest, downloadText: github.downloadText });
+  const notes = scanNotes(latest.body);
+  const problems = [...assets.problems, ...notes.licenseLines.map((line) => ({ kind: PROBLEM.license, platform: null, detail: line }))];
+  if (problems.length > 0) return notifyDecision(found, { engine, release, problems, github, repo });
+  return prDecision(found, { engine, release, assets, notes, catalogSource, readme, github, repo, waitDays });
+}
+
+/** すべてのエンジンについて決める。1 つのエンジンで失敗しても、ほかのエンジンは決める（失敗したエンジンは ACTION.error） */
+async function decideAll({ engines, ...context }) {
+  const decisions = [];
+  for (const engine of engines) {
+    try {
+      decisions.push(await decideEngine({ engine, ...context }));
+    } catch (err) {
+      decisions.push({ engine: engine.name, displayName: engine.displayName, current: engine.version, latest: null, warnings: [], action: ACTION.error, message: err.message });
+    }
+  }
+  return decisions;
+}
+
+module.exports = { decideEngine, decideAll, CATALOG_PATH, README_PATH };
