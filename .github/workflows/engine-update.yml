@@ -1,0 +1,98 @@
+# エンジンの新しい版を、決まった時刻に見つけ、表を書き換えた PR を自動で作る（issue #51）
+#
+# 2 つのエンジン（scripts/engines/catalog.js の表）の公式の GitHub のリリースに、表の版より新しい版が出ていないかを確かめ、
+# 出てから 7 日たっていれば、catalog.js の版・配布物の名前と大きさと sha256・sizes.download と、README の版を書き換えた PR を作る。
+# 自動で取り込めないとき（配布物の名前の形が変わった、sha256 が取れない、大きさが大きく増えた、リリースノートにライセンスやクレジットに
+# 関わる言葉がある）は、PR を作らずに issue で知らせる。中身は .github/scripts/engine-update/、決め方は issue #51 の「決めたこと」
+# （2026-12-06 に持ち主と決めた）、使い方は .claude/CLAUDE.md の「エンジンの新しい版の見つけ方」。
+#
+# PR は GitHub App「mg1986jp-workflow-bot」のトークンで作る。GITHUB_TOKEN で作った PR では、確かめのワークフロー（test と real-engine）が
+# 承認待ちになり、workflow_dispatch で動かしても必須のチェックとして数えられないため。App の鍵（リポジトリの Secrets の APP_ID と
+# APP_PRIVATE_KEY）を使うのはこのワークフローだけで、PR で動く test と real-engine には渡さない。
+#
+# 公開リポジトリでは、60 日動きがないと、決まった時刻の実行を GitHub が止める（戻し方は .claude/CLAUDE.md）。
+# 決まった時刻の実行が失敗したときは、このファイルの cron を最後に変えた人に、GitHub が知らせる。
+name: engine-update
+
+on:
+  schedule:
+    # 毎週月曜の朝 5 時 17 分（日本時間）。
+    # 月曜にするのは、何かあっても週末に持ち越さないため（週の始めに PR か知らせが出て、その週のうちに見られる）。
+    # 17 分にするのは、GitHub の決まった時刻の実行は毎時 0 分に混み、遅れたり取りこぼされたりするため
+    # （GitHub の文書「Events that trigger workflows」の schedule。"High load times include the start of every hour."）。
+    # 時間帯は timezone に IANA の名前で書ける（書かなければ UTC。GitHub の文書「Workflow syntax」の on.schedule）。日本時間には夏時間がない
+    - cron: '17 5 * * 1'
+      timezone: 'Asia/Tokyo'
+  # 手で動かす（Actions の画面の「Run workflow」か、gh workflow run engine-update.yml）。手で動かせるのは、このファイルが main にあるときだけ
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: '試し（PR も issue も作らずに、決めた結果だけを出す）'
+        type: boolean
+        default: false
+      wait-days:
+        description: '出てから待つ日数'
+        type: string
+        default: '7'
+
+# GITHUB_TOKEN は、リポジトリを読むのと、知らせの issue（とラベル）を作るだけにする（ほかの権限は、書かないことで none になる）。
+# PR は App のトークンで作るので、GITHUB_TOKEN には contents: write も pull-requests: write も付けない
+permissions:
+  contents: read
+  issues: write
+
+# 同時に 2 つ動かさない（同じ版の PR を 2 つ作らないため）。作っている途中で止めないよう、前の実行は止めずに待つ
+concurrency:
+  group: engine-update
+  cancel-in-progress: false
+
+jobs:
+  engine-update:
+    runs-on: ubuntu-latest
+    # 2026-12-06 に試したときは、決める段が 3 秒、ジョブ全体が 15 秒だった（配布物は落とさない）
+    timeout-minutes: 10
+    env:
+      # 決めたとおりに作るのは、決まった時刻と、試しを外して main で手で動かしたときだけ（ほかのブランチで手で動かしたときは、試しと同じ）
+      APPLY: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry-run && github.ref_name == github.event.repository.default_branch) }}
+    steps:
+      # action は commit のハッシュで固定し、版はコメントに書く（test.yml と同じ版）
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # git の操作はしない（PR のコミットは API で作る）ので、トークンを残さない
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'
+          # 依存がなく、キャッシュするものがない
+          package-manager-cache: false
+      # エンジンごとに「何もしない」「PR を作る」「知らせる」を決める。GitHub は読むだけで、何も作らない（試しのときは、この段だけが動く）。
+      # PR を作るエンジンは、書き換える catalog.js と README の差分を、ログとジョブの概要に出す
+      - id: decide
+        name: 決める（GitHub は読むだけ）
+        run: node .github/scripts/engine-update/check-updates.js decide --plan "$RUNNER_TEMP/engine-update-plan.json" --wait-days "$WAIT_DAYS"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_BRANCH: ${{ github.ref_name }}
+          # 決まった時刻のときは空（スクリプトが 7 日にする）
+          WAIT_DAYS: ${{ inputs.wait-days }}
+      # App のトークンは、PR を作るときだけ作る。権限は、ブランチとコミットを作る contents: write と、PR を作って閉じる pull-requests: write に絞る。
+      # 1 つのエンジンで決められなくても（decide が失敗しても）、もう 1 つのエンジンの PR は作る（ジョブは失敗のまま終わる）。
+      # 入力の名前は client-id にする（v3.4.0 では app-id が廃止予定で、使うと警告が出る）。値は、GitHub の運用の決まり
+      # （.github の docs/setup/github/settings/github-app.md）どおり、App ID を入れた Secrets の APP_ID を渡す
+      # （GitHub App として名乗る JWT の発行元には、App ID と Client ID のどちらも使える）
+      - id: app-token
+        name: App のトークンを作る（PR を作るときだけ）
+        if: ${{ !cancelled() && env.APPLY == 'true' && steps.decide.outputs.pr == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # 決めたとおりに作る。知らせの issue とラベルは GITHUB_TOKEN で、PR は App のトークンで作る
+      - name: 作る（知らせの issue と PR）
+        if: ${{ !cancelled() && env.APPLY == 'true' && (steps.decide.outputs.pr == 'true' || steps.decide.outputs.issue == 'true') }}
+        run: node .github/scripts/engine-update/check-updates.js apply --plan "$RUNNER_TEMP/engine-update-plan.json"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
