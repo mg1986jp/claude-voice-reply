@@ -16,10 +16,6 @@ on:
       - scripts/engines/catalog.js
   # 手で動かす
   workflow_dispatch:
-  # 確かめのあいだだけ（issue #54。確かめが通ったら消す）
-  push:
-    branches:
-      - feature/catalog-independent-tests
 
 # GITHUB_TOKEN は、リポジトリを読むだけにする（ほかの権限は、書かないことで none になる）
 permissions:
