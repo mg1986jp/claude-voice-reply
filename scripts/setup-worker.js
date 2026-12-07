@@ -6,8 +6,9 @@
  *   node setup-worker.js （エンジン名） replace
  *
  * replace と付けたときは、入れ替え（プラグインの更新で表の版が上がったときに、入っている古い版を新しい版に入れ替える）を行う
- * （engines/replacer.js。見張り役がエンジンを起動する前に、engines/keeper-client.js が起動する。古い版が入っているときの
- * /voice-reply:setup （エンジン名） install でも起動する）。以下は、replace を付けないとき（install）の説明。
+ * （engines/replacer.js。表の版のほうが新しいときに、engines/keeper-client.js が起動する。表と違う版が入っているときの
+ * /voice-reply:setup （エンジン名） install でも起動し、そのときは、表の版より新しい版が入っていても、表の版に入れ直す（issue #58））。
+ * 以下は、replace を付けないとき（install）の説明。
  *
  * データフォルダは、フックから受け継いだ環境変数 CLAUDE_PLUGIN_DATA。入れる流れは engines/installer.js、
  * 進み具合と結果は、データフォルダの engines/（エンジン名）/state.json に書く（/voice-reply:setup status で見る）。

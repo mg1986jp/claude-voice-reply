@@ -7,23 +7,13 @@
  * - 出てからの日数は待たない。表の版より新しければ、次の実行ですぐ取り込む（決めたこと 3。2026-12-07 に書き換えた）。
  *   待つ日数は裏付けのない目安で、それより短い間隔で版が出続けると、ずっと取り込めなくなるため。壊れた版は、PR で動く
  *   本物のエンジンの確かめ（real-engine）で止まる
+ *
+ * 版の読み方と比べ方（parseVersion()、compareVersions()）は、プラグインの入れ替え（scripts/engines/replacer.js）と同じもの
+ * （scripts/engines/versions.js）を使う。表に書く版と、PC で入れ替えるかを決めるときの版の読み方を、1 つにしておくため
  */
 'use strict';
 
-const VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)$/;
-
-/** 版を数の並びにする。数字.数字.数字 でなければ null */
-function parseVersion(version) {
-  const match = VERSION_PATTERN.exec(version);
-  return match ? match.slice(1).map(Number) : null;
-}
-
-/** 版を比べる（a が新しければ正、同じなら 0、古ければ負）。どちらも 数字.数字.数字 であること */
-function compareVersions(a, b) {
-  const [x, y] = [parseVersion(a), parseVersion(b)];
-  if (!x || !y) throw new Error(`版（${a}、${b}）が 数字.数字.数字 の形でない`);
-  return x.map((part, i) => part - y[i]).find((diff) => diff !== 0) ?? 0;
-}
+const { parseVersion, compareVersions } = require('../../../scripts/engines/versions');
 
 /** 取り込む候補にできるリリース（下書きでも、プレリリースでもなく、タグが 数字.数字.数字） */
 function isStable(release) {

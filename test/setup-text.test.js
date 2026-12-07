@@ -630,6 +630,122 @@ test('一覧は、手で起動した古い版が動いているときは、自�
   }
 });
 
+/** 表の版より新しい版と、比べられない版（古いプラグインのタブから見た、新しいプラグインのタブが入れ替えた版。issue #58） */
+const NEWER = h.newerVersion(AIVISSPEECH.version);
+const UNPARSABLE = h.unparsableVersion(AIVISSPEECH.version);
+/** AivisSpeech Engine の version が入っているときの様子 */
+const installedView = (version, fields = {}) => {
+  const engine = { ...AIVISSPEECH, version };
+  return viewOf(AIVISSPEECH, MAC, { current: { engine, paths: enginePaths('/data', engine, 'darwin') }, ...fields });
+};
+const NEWER_LINES = [
+  `  入っている ${NEWER} は、このプラグインの版で使う ${AIVISSPEECH.version} より新しいので、自動では入れ替えない（${NEWER} で読む）。` +
+    'プラグインを更新する前から開いているタブなら、Claude Code を起動し直すと、新しいプラグインで動く',
+  `  ${AIVISSPEECH.version} に戻す（表の版に戻すときだけ）：/voice-reply:setup aivisspeech install`,
+];
+const UNPARSABLE_LINES = [
+  `  入っている ${UNPARSABLE} と、このプラグインの版で使う ${AIVISSPEECH.version} の、どちらが新しいか比べられないので、自動では入れ替えない（${UNPARSABLE} で読む）`,
+  `  ${AIVISSPEECH.version} に入れ直す：/voice-reply:setup aivisspeech install`,
+];
+
+test('一覧は、表の版より新しい版が入っているときは、入っている版と、自動では入れ替えないこと、起動し直せば新しいプラグインで動くこと、表の版に戻すコマンドを出す。手で起動するコマンドは入っている版のもの（issue #58）', () => {
+  const paths = enginePaths('/data', { ...AIVISSPEECH, version: NEWER }, 'darwin');
+  assert.deepEqual(listBlock(installedView(NEWER)), [
+    `AivisSpeech Engine（${NEWER} を入れた・動いていない）`,
+    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る',
+    autoStartNote(30),
+    AIVIS_AFTER,
+    ...NEWER_LINES,
+    AIVIS_DESCRIBE,
+    '  手で起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：',
+    `    '${paths.executable}' --port 10101 --disable_sentry`,
+  ]);
+});
+
+test('一覧と status は、表の版より新しい版か、比べられない版が入っているときは、入れ替えの記録があっても、見張り役が動かしていても、自動では入れ替えないことと、表の版に入れ直すコマンドを出す（自動で入れ替える・やり直す・また確かめる・今すぐ入れ替えるとは出さない。issue #58）', () => {
+  const finishedAt = localIso(8, 0, 0);
+  const failed = { version: AIVISSPEECH.version, status: 'failed', error: '落とせなかった。', failures: 2, finishedAt };
+  const blocked = { version: AIVISSPEECH.version, status: 'blocked', problems: ['ディスクの空きが足りない'], finishedAt };
+  const keeper = { state: 'ready', working: 0, idleMinutes: 30 };
+  // [説明, 入っている版, 様子に足すもの, 入れ替えの行]
+  const cases = [
+    ['新しい版', NEWER, {}, NEWER_LINES],
+    ['新しい版（表の版への入れ替えに失敗した記録がある）', NEWER, { replace: failed, replaceRetryAt: Date.parse(finishedAt) }, NEWER_LINES],
+    ['新しい版（前提が足りなかった記録がある）', NEWER, { replace: blocked }, NEWER_LINES],
+    ['新しい版（見張り役が動かしている）', NEWER, { port: PortState.RUNNING, keeper }, NEWER_LINES],
+    ['比べられない版', UNPARSABLE, {}, UNPARSABLE_LINES],
+    ['比べられない版（失敗した記録がある）', UNPARSABLE, { replace: failed }, UNPARSABLE_LINES],
+    ['比べられない版（見張り役が動かしている）', UNPARSABLE, { port: PortState.RUNNING, keeper }, UNPARSABLE_LINES],
+  ];
+  for (const [label, version, fields, expected] of cases) {
+    const view = installedView(version, fields);
+    const list = listBlock(view);
+    const status = text.statusText([view], MAC).split('\n');
+    assert.deepEqual(notesOf(view), expected, `${label}: 一覧`);
+    assert.deepEqual(status.filter((line) => expected.includes(line)), expected, `${label}: status`);
+    assert.equal([...list, ...status].some((line) => /自動で入れ替える|やり直す|また確かめる|今すぐ入れ替える/.test(line)), false, `${label}: 自動で入れ替えるなどとは出さない`);
+  }
+});
+
+test('一覧と status は、表の版より新しい版か、比べられない版が入っていても、自動では入れ替えない事情（URL を変えている、ほかのものがポートを使っている、手で起動したものが動いている、今の設定では自動で起動しない）があれば、事情を出し、入っている版で読むとは出さない（issue #58）', () => {
+  // [説明, 様子に足すもの, 事情の行（入っている版と、install のコマンドの見出しを受け取る）]
+  const install = (heading) => `  ${heading}：/voice-reply:setup aivisspeech install`;
+  const reasons = [
+    ['URL を変えている', { customUrl: true, autoStart: false }, (version) => [`  このプラグインの版では ${AIVISSPEECH.version} を使うが、VOICE_REPLY_AIVIS_URL を初期値から変えているので、入れ替えない（${version} のまま）`]],
+    ['ほかのものがポートを使っている', { port: PortState.OTHER }, () => [`  ポート 10101 をほかのものが使っている間は、自動では入れ替えない（このプラグインの版では ${AIVISSPEECH.version} を使う）`]],
+    ['手で起動したものが動いている', { port: PortState.RUNNING }, (version, headings) => [MANUAL_NO_REPLACE[0], install(headings.manual)]],
+    ['今の設定では自動で起動しない', { autoStart: false }, (version, headings) => [`  今の設定では自動で起動しないので、自動では入れ替えない（このプラグインの版では ${AIVISSPEECH.version} を使う）`, install(headings.noAutoStart)]],
+  ];
+  // [説明, 入っている版, install のコマンドの見出し（手で起動したものが動いているとき、自動で起動しないとき）]
+  // 表の版より古くない版では、事情がないときと同じく、表の版に戻す（入れ直す）ことが分かる見出しにする。古い版は今までどおり
+  const back = `${AIVISSPEECH.version} に戻す（表の版に戻すときだけ）`;
+  const again = `${AIVISSPEECH.version} に入れ直す`;
+  const versions = [
+    ['古い版', OLD, { manual: '止めてから入れ替える', noAutoStart: '今すぐ入れ替える' }],
+    ['新しい版', NEWER, { manual: `止めてから ${back}`, noAutoStart: back }],
+    ['比べられない版', UNPARSABLE, { manual: `止めてから ${again}`, noAutoStart: again }],
+  ];
+  for (const [versionLabel, version, headings] of versions) {
+    for (const [reasonLabel, fields, reasonLines] of reasons) {
+      const label = `${versionLabel}、${reasonLabel}`;
+      const expected = reasonLines(version, headings);
+      const view = installedView(version, fields);
+      const list = listBlock(view);
+      const status = text.statusText([view], MAC).split('\n');
+      assert.deepEqual(list.filter((line) => expected.includes(line)), expected, `${label}: 一覧`);
+      assert.deepEqual(status.filter((line) => expected.includes(line)), expected, `${label}: status`);
+      const readsInstalled = (line) => line.includes(`${version} で読む`) || /より新しいので|比べられないので/.test(line);
+      assert.deepEqual([...list, ...status].filter(readsInstalled), [], `${label}: 入っている版で読むとは出さない`);
+      const isInstall = (line) => line.endsWith('/voice-reply:setup aivisspeech install');
+      assert.deepEqual([...list, ...status].filter(isInstall), [...expected, ...expected].filter(isInstall), `${label}: install のコマンドは、一覧と status の事情の行のものだけ`);
+    }
+  }
+});
+
+test('install の「もう動いている」と「URL を変えている」の文は、表の版より古くない版が入っているときは、止めてから（URL を外してから）install を打つと、表の版に戻す（入れ直す）ことが分かるように出す（古い版のときの文は、上のテストで確かめる。issue #58）', () => {
+  // [説明, 入っている版, すること, install のコマンドの見出し]
+  const cases = [
+    ['新しい版', NEWER, `${AIVISSPEECH.version} に戻す`, `${AIVISSPEECH.version} に戻す（表の版に戻すときだけ）`],
+    ['比べられない版', UNPARSABLE, `${AIVISSPEECH.version} に入れ直す`, `${AIVISSPEECH.version} に入れ直す`],
+  ];
+  for (const [label, version, verb, heading] of cases) {
+    assert.equal(
+      text.foundRunningText(installedView(version, { port: PortState.RUNNING })),
+      ['AivisSpeech Engine は、もうポート 10101 で動いている。それを使うので、何も入れなかった。', `  止めてから、もう一度 install を打てば ${heading}`, AIVIS_AFTER].join('\n'),
+      `${label}: もう動いている`,
+    );
+    assert.equal(
+      text.customUrlText(installedView(version, { customUrl: true })),
+      [
+        `AivisSpeech Engine は、VOICE_REPLY_AIVIS_URL を初期値から変えているので、${version} から ${AIVISSPEECH.version} に入れ替えなかった（URL を変えているエンジンには触らない）。何も落としていない。`,
+        `  ${verb}ときは、VOICE_REPLY_AIVIS_URL を外してから、もう一度入れる`,
+        `  ${heading}：/voice-reply:setup aivisspeech install`,
+      ].join('\n'),
+      `${label}: URL を変えている`,
+    );
+  }
+});
+
 test('一覧は、入れ替えたあと、いつ、どの版から入れ替えたかと、選んだ声を選び直したときはその声、古い版のフォルダを消せなかったときはその理由を出す', () => {
   const done = { version: AIVISSPEECH.version, status: 'done', from: OLD, oldInstallDir: OLD_PATHS.install, finishedAt: localIso(9, 5, 0), voice: { result: 'kept' }, oldRemoveError: null };
   const replaced = `  12月3日 9:05 に ${OLD} から ${AIVISSPEECH.version} に入れ替えた`;
