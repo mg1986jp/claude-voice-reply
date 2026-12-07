@@ -75,13 +75,14 @@ jobs:
           BASE_BRANCH: ${{ github.ref_name }}
           # 決まった時刻のときは空（スクリプトが 7 日にする）
           WAIT_DAYS: ${{ inputs.wait-days }}
-      # App のトークンは、PR を作るときだけ作る。権限は、ブランチとコミットを作る contents: write と、PR を作って閉じる pull-requests: write に絞る。
+      # App のトークンは、PR を作るか、古い版の PR を閉じるときだけ作る（decide の出力 pr）。権限は、ブランチとコミットを作る contents: write と、
+      # PR を作って閉じる pull-requests: write に絞る。
       # 1 つのエンジンで決められなくても（decide が失敗しても）、もう 1 つのエンジンの PR は作る（ジョブは失敗のまま終わる）。
       # 入力の名前は client-id にする（v3.4.0 では app-id が廃止予定で、使うと警告が出る）。値は、GitHub の運用の決まり
       # （.github の docs/setup/github/settings/github-app.md）どおり、App ID を入れた Secrets の APP_ID を渡す
       # （GitHub App として名乗る JWT の発行元には、App ID と Client ID のどちらも使える）
       - id: app-token
-        name: App のトークンを作る（PR を作るときだけ）
+        name: App のトークンを作る（PR を作るか閉じるときだけ）
         if: ${{ !cancelled() && env.APPLY == 'true' && steps.decide.outputs.pr == 'true' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -89,7 +90,7 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
-      # 決めたとおりに作る。知らせの issue とラベルは GITHUB_TOKEN で、PR は App のトークンで作る
+      # 決めたとおりに作る。知らせの issue とラベルは GITHUB_TOKEN で、PR は App のトークンで作って閉じる
       - name: 作る（知らせの issue と PR）
         if: ${{ !cancelled() && env.APPLY == 'true' && (steps.decide.outputs.pr == 'true' || steps.decide.outputs.issue == 'true') }}
         run: node .github/scripts/engine-update/check-updates.js apply --plan "$RUNNER_TEMP/engine-update-plan.json"

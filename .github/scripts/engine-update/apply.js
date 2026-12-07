@@ -25,6 +25,7 @@ async function ensureLabel(github, repo) {
 
 /** 知らせの issue を立てる（GITHUB_TOKEN で） */
 async function openIssue(decision, { github, repo, log }) {
+  await ensureLabel(github, repo);
   const issue = await github.post(`/repos/${repo}/issues`, { title: decision.issue.title, body: decision.issue.body, labels: [LABEL] });
   log(`${decision.displayName}：知らせ #${issue.number} を立てた（${issue.html_url}）`);
   return { engine: decision.engine, action: ACTION.notify, number: issue.number, url: issue.html_url };
@@ -44,9 +45,20 @@ async function addLabel(number, { app, github, repo, log }) {
   }
 }
 
+/** 同じエンジンの古い版の自動の PR（numbers）に、新しい版の PR（number）を案内する文を書いて閉じる（App のトークンで） */
+async function closeOlderPulls(decision, number, numbers, { app, repo, log }) {
+  for (const old of numbers) {
+    await app.post(`/repos/${repo}/issues/${old}/comments`, { body: text.closeComment(decision.release.version, number) });
+    await app.patch(`/repos/${repo}/pulls/${old}`, { state: 'closed' });
+    log(`${decision.displayName}：古い版の PR #${old} を閉じた`);
+  }
+}
+
 /** 表を書き換えた PR を作り、同じエンジンの古い版の自動の PR を、新しい PR を案内して閉じる（App のトークンで） */
-async function openPullRequest(decision, { plan, app, github, repo, log }) {
+async function openPullRequest(decision, context) {
+  const { plan, app, github, repo, log } = context;
   const { pr } = decision;
+  await ensureLabel(github, repo);
   const baseCommit = await app.get(`/repos/${repo}/git/commits/${plan.baseSha}`);
   const tree = await app.post(`/repos/${repo}/git/trees`, {
     base_tree: baseCommit.tree.sha,
@@ -61,18 +73,22 @@ async function openPullRequest(decision, { plan, app, github, repo, log }) {
   const pull = await app.post(`/repos/${repo}/pulls`, { title: pr.title, head: pr.branch, base: plan.baseBranch, body: pr.body });
   await addLabel(pull.number, { app, github, repo, log });
   log(`${decision.displayName}：PR #${pull.number} を作った（${pull.html_url}）`);
-  for (const number of pr.close) {
-    await app.post(`/repos/${repo}/issues/${number}/comments`, { body: text.closeComment(decision.release.version, pull.number) });
-    await app.patch(`/repos/${repo}/pulls/${number}`, { state: 'closed' });
-    log(`${decision.displayName}：古い版の PR #${number} を閉じた`);
-  }
+  await closeOlderPulls(decision, pull.number, pr.close, context);
   return { engine: decision.engine, action: ACTION.pr, number: pull.number, url: pull.html_url, closed: pr.close };
 }
 
+/** 同じ版の PR はもうあり、前の実行で閉じられなかった古い版の自動の PR を、同じ版の PR を案内して閉じ直す（App のトークンで） */
+async function closeLeftPulls(decision, context) {
+  await closeOlderPulls(decision, decision.existing.number, decision.close, context);
+  return { engine: decision.engine, action: ACTION.close, number: decision.existing.number, closed: decision.close };
+}
+
 /** 決めたことごとの作り方 */
-const MAKERS = { [ACTION.pr]: openPullRequest, [ACTION.notify]: openIssue };
+const MAKERS = { [ACTION.pr]: openPullRequest, [ACTION.close]: closeLeftPulls, [ACTION.notify]: openIssue };
+/** App のトークンが要る決めたこと（PR を作るのと閉じるのには pull-requests: write が要る） */
+const NEEDS_APP = new Set([ACTION.pr, ACTION.close]);
 /** 失敗したときの文に入れる、していたこと */
-const DOING = { [ACTION.pr]: 'PR を作る', [ACTION.notify]: '知らせの issue を立てる' };
+const DOING = { [ACTION.pr]: 'PR を作る', [ACTION.close]: '古い版の PR を閉じる', [ACTION.notify]: '知らせの issue を立てる' };
 
 /**
  * plan（decide のあとで書いたもの）のとおりに作る。github は GITHUB_TOKEN、app は App のトークンで呼ぶもの（ないときは null）。
@@ -85,8 +101,7 @@ async function applyPlan({ plan, github, app, repo, log }) {
   const failures = [];
   for (const decision of plan.decisions.filter((d) => Object.hasOwn(MAKERS, d.action))) {
     try {
-      if (decision.action === ACTION.pr && !app) throw new Error('App のトークン（APP_TOKEN）がない');
-      await ensureLabel(github, repo);
+      if (NEEDS_APP.has(decision.action) && !app) throw new Error('App のトークン（APP_TOKEN）がない');
       results.push(await MAKERS[decision.action](decision, { plan, app, github, repo, log }));
     } catch (err) {
       failures.push({ engine: decision.engine, action: decision.action, message: err.message });

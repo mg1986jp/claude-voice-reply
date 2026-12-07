@@ -541,6 +541,18 @@ describe('決め方（decide.js）', () => {
     }
   });
 
+  test('同じ版の PR が開いていて、同じエンジンの古い版の自動の PR も開いたままなら、閉じ直すと決める（同じ版の PR が閉じていれば閉じない）', async (t) => {
+    const version = newerVersion(AIVIS.version);
+    const releasesFor = { aivisspeech: (engine, url) => [buildRelease(engine, version, url)] };
+    const { github } = await startGitHub(t, { releasesFor, pulls: [autoPull(4, AIVIS, AIVIS.version), autoPull(9, AIVIS, version)] });
+    const decision = await decide(AIVIS, github);
+    assert.equal(decision.action, text.ACTION.close);
+    assert.deepEqual([decision.existing, decision.close], [{ number: 9, state: 'open' }, [4]]);
+    assert.equal(text.summaryLine(decision), `AivisSpeech Engine：${version} の PR #9（開いている）はもうあるが、開いている古い版の PR #4 が残っているので、新しい PR を案内して閉じる`);
+    const { github: rejected } = await startGitHub(t, { releasesFor, pulls: [autoPull(4, AIVIS, AIVIS.version), autoPull(9, AIVIS, version, { state: 'closed' })] });
+    assert.deepEqual([(await decide(AIVIS, rejected)).action, (await decide(AIVIS, rejected)).reason], [text.ACTION.none, text.REASON.prExists]);
+  });
+
   test('同じ版のブランチだけが残っていれば（前の実行で PR を作るのに失敗したとき）、ブランチを作り直して PR を作ると決める', async (t) => {
     const version = newerVersion(AIVIS.version);
     const branch = text.branchFor('aivisspeech', version);
@@ -665,6 +677,38 @@ describe('作り方（apply.js）', () => {
     assert.deepEqual(api.state.refUpdates, [{ name: branch, sha: 'commit-2', force: true }]);
     assert.equal(api.state.pulls[0].head.ref, branch);
     assert.equal(api.requests.find((request) => request.method === 'PATCH' && request.path.includes('/git/refs/')).token, APP_TOKEN);
+  });
+
+  test('古い版の PR を閉じるのに失敗しても、次の実行で、開いている同じ版の PR を案内して閉じ直す（App のトークンで）', async (t) => {
+    const version = newerVersion(AIVIS.version);
+    const failures = { [`PATCH /repos/${REPO}/pulls/4`]: 502 };
+    const { api, github, app } = await startGitHub(t, {
+      releasesFor: { aivisspeech: (engine, url) => [buildRelease(engine, version, url)] },
+      pulls: [autoPull(4, AIVIS, AIVIS.version)],
+      labels: [text.LABEL],
+      failures,
+    });
+    const first = await applyPlan({ plan: await planFor(github), github, app, repo: REPO, log: () => {} });
+    assert.deepEqual(first.failures.map((f) => [f.engine, f.action]), [['aivisspeech', text.ACTION.pr]]);
+    assert.equal(api.state.pulls.find((p) => p.number === 4).state, 'open');
+
+    delete failures[`PATCH /repos/${REPO}/pulls/4`];
+    const plan = await planFor(github);
+    assert.equal(plan.decisions[0].action, text.ACTION.close);
+    const before = api.requests.length;
+    const log = logs();
+    const second = await applyPlan({ plan, github, app, repo: REPO, log });
+    assert.deepEqual(second, { results: [{ engine: 'aivisspeech', action: text.ACTION.close, number: 5, closed: [4] }], failures: [] });
+    assert.equal(api.state.pulls.find((p) => p.number === 4).state, 'closed');
+    assert.deepEqual(api.state.comments.at(-1), { number: 4, body: `新しい版（${version}）の PR #5 を作ったので、この PR を閉じる（engine-update のワークフロー）。` });
+    // 2 回目は、コメントと閉じるのだけ（ツリー、コミット、ブランチ、PR は作らない）。どちらも App のトークンで
+    assert.deepEqual(api.requests.slice(before).map((request) => [request.method, request.path, request.token]), [
+      ['POST', `/repos/${REPO}/issues/4/comments`, APP_TOKEN],
+      ['PATCH', `/repos/${REPO}/pulls/4`, APP_TOKEN],
+    ]);
+    assert.deepEqual(log.lines, ['AivisSpeech Engine：古い版の PR #4 を閉じた']);
+    const { failures: noToken } = await applyPlan({ plan, github, app: null, repo: REPO, log: () => {} });
+    assert.deepEqual(noToken, [{ engine: 'aivisspeech', action: text.ACTION.close, message: 'App のトークン（APP_TOKEN）がない' }]);
   });
 
   test('App のトークンで PR にラベルを付けられなければ GITHUB_TOKEN で付け直し、それも通らなければ ::warning を出して続ける', async (t) => {
@@ -797,6 +841,17 @@ describe('入り口（check-updates.js）', () => {
     assert.match(log.lines[1], /出てから 30 日たっていないので、何もしない/);
     assert.deepEqual(fs.readdirSync(dir).sort(), ['plan.json', 'summary']);
     assert.ok(fs.readFileSync(path.join(dir, 'summary'), 'utf8').startsWith('## エンジンの新しい版（待つ日数 30 日・このあと、決めたとおりに作る）'));
+  });
+
+  test('decide：古い版の PR を閉じ直すだけのときも、App のトークンが要ると出力に書く（pr=true）', async (t) => {
+    const dir = makeWorkDir(t);
+    const version = newerVersion(AIVIS.version);
+    const { api } = await startGitHub(t, { releasesFor: { aivisspeech: fresh }, pulls: [autoPull(4, AIVIS, AIVIS.version), autoPull(9, AIVIS, version)] });
+    const log = collect();
+    assert.equal(await main(['decide', '--plan', path.join(dir, 'plan.json')], envFor(api, dir), log), 0);
+    assert.ok(log.lines.includes(`AivisSpeech Engine：${version} の PR #9（開いている）はもうあるが、開いている古い版の PR #4 が残っているので、新しい PR を案内して閉じる`));
+    assert.equal(fs.readFileSync(path.join(dir, 'output'), 'utf8'), 'pr=true\nissue=false\n');
+    assert.ok(!log.lines.some((line) => line.startsWith('::group::')));
   });
 
   test('decide：決められなかったエンジンがあれば、::error を出し、出力を書いてから 1 を返す', async (t) => {

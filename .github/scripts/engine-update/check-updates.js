@@ -7,8 +7,8 @@
  *
  * decide：エンジンごとに「何もしない」「PR を作る」「知らせる」を決め（decide.js）、結果をログとジョブの概要に出し、決めたことを
  *         plan のファイルに書く。PR を作るエンジンは、書き換える catalog.js と README の差分も出す。GitHub は読むだけで、何も作らない
- *         （試しのときは、ワークフローがこの段だけを動かす）。ワークフローの出力（GITHUB_OUTPUT）に、PR を作るか（pr）と、
- *         知らせるか（issue）を true か false で書く
+ *         （試しのときは、ワークフローがこの段だけを動かす）。ワークフローの出力（GITHUB_OUTPUT）に、PR を作るか古い PR を閉じるか
+ *         （pr。App のトークンが要るか）と、知らせるか（issue）を true か false で書く
  * apply： plan のとおりに作る（apply.js）。失敗は ::error を出して残りを続け、1 つでも失敗があれば 1 を返す（ジョブを失敗にする）
  *
  * 環境変数：
@@ -16,7 +16,7 @@
  *   GITHUB_SHA          ワークフローが動いたコミット。PR のコミットの親にする（catalog.js と README は、このコミットのものを書き換える）
  *   BASE_BRANCH         PR を入れる先のブランチ（ワークフローが動いたブランチ）
  *   GITHUB_TOKEN        読むのと、知らせの issue とラベルを作るのに使う
- *   APP_TOKEN           PR を作るのに使う（apply で、PR を作るときだけ要る）
+ *   APP_TOKEN           PR を作るのと閉じるのに使う（apply で、PR を作るか閉じるときだけ要る）
  *   GITHUB_API_URL      GitHub の API の URL（GitHub Actions が入れる。ないときは https://api.github.com）
  *   GITHUB_OUTPUT、GITHUB_STEP_SUMMARY   GitHub Actions が入れる（ないときは書かない）
  *   APPLY               true のとき、decide のあとで apply が動く（ログに、試しかどうかを出すためだけに使う）
@@ -119,7 +119,7 @@ async function decideCommand(options, env, log) {
 
   fs.writeFileSync(planFile, `${JSON.stringify({ waitDays, repo, baseSha, baseBranch, decisions }, null, 2)}\n`);
   const has = (action) => decisions.some((decision) => decision.action === action);
-  if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `pr=${has(text.ACTION.pr)}\nissue=${has(text.ACTION.notify)}\n`);
+  if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `pr=${has(text.ACTION.pr) || has(text.ACTION.close)}\nissue=${has(text.ACTION.notify)}\n`);
   if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, summaryMarkdown({ decisions, diffs, waitDays, apply }));
   return has(text.ACTION.error) ? 1 : 0;
 }

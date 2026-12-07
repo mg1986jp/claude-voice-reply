@@ -16,8 +16,8 @@ const LABEL = 'engine-update';
 const LABEL_COLOR = '1d76db';
 const LABEL_DESCRIPTION = 'エンジンの新しい版を取り込む自動の PR と、取り込めないときの知らせ';
 
-/** 決めたこと */
-const ACTION = { none: 'none', pr: 'pr', notify: 'notify', error: 'error' };
+/** 決めたこと（close は、同じ版の PR はもうあり、古い版の自動の PR を閉じ直すだけのとき） */
+const ACTION = { none: 'none', pr: 'pr', close: 'close', notify: 'notify', error: 'error' };
 /** 何もしない理由 */
 const REASON = { latest: 'latest', waiting: 'waiting', prExists: 'pr-exists', notified: 'notified' };
 
@@ -55,6 +55,8 @@ function summaryLine(decision) {
       const branch = decision.pr.recreateBranch ? `ブランチ ${decision.pr.branch}。PR なしで残っていたブランチを作り直す` : `ブランチ ${decision.pr.branch}`;
       return `${name}：${current} から ${latest} に上げる PR を作る（${branch}）${close}`;
     },
+    [ACTION.close]: () =>
+      `${name}：${latest} の PR #${decision.existing.number}（開いている）はもうあるが、開いている古い版の PR ${decision.close.map((n) => `#${n}`).join('、')} が残っているので、新しい PR を案内して閉じる`,
     [ACTION.notify]: () => `${name}：${latest} は自動で取り込めないので、issue で知らせる（${problemKinds(decision.problems)}）`,
     [ACTION.error]: () => `${name}：決められなかった（${decision.message}）`,
   };

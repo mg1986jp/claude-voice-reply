@@ -7,6 +7,7 @@
  *   3. 配布物（asset-plan.js）とリリースノート（notes.js）を照らし、知らせる理由があれば、知らせる。
  *      同じ版の知らせ（本文の印が同じ issue）が、開いているものにも閉じたものにもあれば、立てない
  *   4. 知らせる理由がなければ、PR を作る。同じ版の PR（開いているものも閉じたものも）があれば、作らない。
+ *      ただし、同じ版の PR が開いていて、同じエンジンの古い版の自動の PR も開いたままなら（前の実行で閉じるのに失敗したとき）、閉じ直す。
  *      同じ版のブランチだけが残っていれば（前の実行で、ブランチを作ったあとに PR を作るのに失敗したとき）、ブランチを作り直して PR を作る。
  *      同じエンジンの古い版の自動の PR が開いていれば、新しい PR を作ったあとで閉じる（閉じる PR の番号を決めておく）
  *
@@ -62,6 +63,11 @@ async function prDecision(found, { engine, release, assets, notes, catalogSource
   const [owner] = repo.split('/');
   const samePulls = await github.getAll(`/repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=100`);
   if (samePulls.length > 0) {
+    // 同じ版の PR が開いているのに、同じエンジンの古い版の自動の PR が開いたままなのは、前の実行で、新しい PR を作ったあとに
+    // 古い PR を閉じるのに失敗したとき。開いている同じ版の PR を案内して、閉じ直す（同じ版の PR が閉じていれば、取り込まないと決めたので触らない）
+    const open = samePulls.find((pull) => pull.state === 'open');
+    const left = open ? olderPulls(await github.getAll(`/repos/${repo}/pulls?state=open&per_page=100`), { engine, version, repo }) : [];
+    if (left.length > 0) return { ...found, release, action: ACTION.close, existing: { number: open.number, state: open.state }, close: left };
     return { ...found, release, action: ACTION.none, reason: REASON.prExists, existing: { number: samePulls[0].number, state: samePulls[0].state } };
   }
   // 同じ版の PR がないのに、同じ版のブランチがあるのは、前の実行で、ブランチを作ったあとに PR を作るのに失敗したとき。
