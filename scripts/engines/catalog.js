@@ -61,16 +61,16 @@ const ENGINES = [
   {
     name: 'aivisspeech',
     displayName: 'AivisSpeech Engine',
-    version: '1.3.0',
+    version: '1.3.1',
     repository: 'Aivis-Project/AivisSpeech-Engine',
     assets: {
       'darwin-arm64': {
         root: 'macOS-arm64',
         files: [
           {
-            name: 'AivisSpeech-Engine-macOS-arm64-1.3.0.7z.001',
-            size: 219373480,
-            sha256: 'd5797a0ba5ef18d5670b38fd34d807169dfbdfdeb91ebc3aec20f7d518cdd0fd',
+            name: 'AivisSpeech-Engine-macOS-arm64-1.3.1.7z.001',
+            size: 222268450,
+            sha256: '467d0414defed2ddc3896f6ddb07f07420299a7e93edb2653ad20573cb36fb96',
           },
         ],
       },
@@ -78,9 +78,9 @@ const ENGINES = [
         root: 'macOS-x64',
         files: [
           {
-            name: 'AivisSpeech-Engine-macOS-x64-1.3.0.7z.001',
-            size: 221449240,
-            sha256: '8c94016ebbf4ba4d8f62a93efafee3c8bbdc2945f567c55ab8bd61a32ef3a200',
+            name: 'AivisSpeech-Engine-macOS-x64-1.3.1.7z.001',
+            size: 223309292,
+            sha256: 'f1de541bcd49759bcc8e56e37829af5465b33e835441e39f8043fe370b3c3c41',
           },
         ],
       },
@@ -88,9 +88,9 @@ const ENGINES = [
         root: 'Windows-x64',
         files: [
           {
-            name: 'AivisSpeech-Engine-Windows-x64-1.3.0.7z.001',
-            size: 231252842,
-            sha256: '26faa230328ef737078246b2902eb055b311f785fac33d6083cda9632857531e',
+            name: 'AivisSpeech-Engine-Windows-x64-1.3.1.7z.001',
+            size: 232904630,
+            sha256: '76fe463bb68910090b9310a24248fa8e927fadc298f84e3d83b011cfdcf7cd80',
           },
         ],
       },
@@ -106,7 +106,7 @@ const ENGINES = [
     longestPath: 118,
     freeSpace: 3 * GB,
     // extracted は、2026-12-06 に .github/scripts/real-engine/check.js で測った値（Windows が 0.90 GB、Mac が 0.88 GB）
-    sizes: { download: '約 0.22 GB', extracted: '約 0.9 GB', firstRun: '約 1.3 GB' },
+    sizes: { download: '約 0.23 GB', extracted: '約 0.9 GB', firstRun: '約 1.3 GB' },
     memory: '約 1.3〜2.7 GB',
     dataDirs: {
       darwin: '~/Library/Application Support/AivisSpeech-Engine',
