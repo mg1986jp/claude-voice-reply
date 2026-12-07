@@ -167,6 +167,18 @@ function olderVersion(version, steps = 1) {
   return `${Math.floor(total / 1000)}.${total % 1000}.0`;
 }
 
+/**
+ * エンジンの表の版より新しい版（engine-update が見つける新しい版や、新しいプラグインのタブが入れ替えた版を、わざと作るときに使う）。
+ * steps は何段新しくするか。olderVersion() と同じく表の版から作る（issue #54）。3 つ目の数を steps だけ増やす（1.3.1 → 1.3.2、1.3.3）
+ */
+function newerVersion(version, steps = 1) {
+  const [major, minor, patch] = version.split('.').map(Number);
+  return `${major}.${minor}.${patch + steps}`;
+}
+
+/** 数字.数字.数字 でない、比べられない版（version のプレリリースの形。フォルダの名前には使える） */
+const unparsableVersion = (version) => `${version}-dev`;
+
 /** condition() が true になるまで待つ。timeoutMs を過ぎても true にならなければ失敗にする */
 async function waitFor(condition, timeoutMs, label) {
   const end = Date.now() + timeoutMs;
@@ -188,4 +200,5 @@ function track(promise) {
 module.exports = {
   makeWorkDir, lockDir, stateFile, latestFile, touchedFile, placeFile, readState, writeState, writeRawState, plantLock, plantEmptyLock, lockIdentity,
   waitFor, track, hookFs, throws, passThrough, fsError, lookup, sleep, envWithoutVoiceReply, clearVoiceReplyEnv, prepareState, olderVersion,
+  newerVersion, unparsableVersion,
 };

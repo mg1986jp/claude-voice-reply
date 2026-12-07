@@ -663,6 +663,25 @@ test('beginWork() と holdEngine() は、表の版が入っていれば、見張
   assert.deepEqual(spawnedArgs(), [], 'もう動いている');
 });
 
+test('beginWork() と holdEngine() は、表の版より新しい版か、比べられない版が入っていれば、見張り役を起動する前も、もう動いているときも、入れ替えの処理を起動しない（古いプラグインのタブが、新しい版を古い版に戻さない。issue #58）', async (t) => {
+  const answers = { begin: ANSWER.reply('ready'), hold: ANSWER.send('ready') };
+  // [説明, 入っている版]
+  const cases = [
+    ['表の版より新しい版', h.newerVersion(VOICEVOX.version)],
+    ['比べられない版', h.unparsableVersion(VOICEVOX.version)],
+  ];
+  for (const [label, version] of cases) {
+    const before = await setUpReplace(t, { old: version, answers });
+    await client.beginWork(VOICEVOX, before.dataDir, {}, 'S1');
+    assert.deepEqual(spawnedArgs(), [[KEEPER, 'voicevox', 'S1']], `${label}: 起動する前（見張り役だけを起動する）`);
+    const running = await setUpReplace(t, { old: version });
+    await startFakeKeeper(t, running.dataDir, VOICEVOX, answers);
+    await client.beginWork(VOICEVOX, running.dataDir, {}, 'S1');
+    (await client.holdEngine(VOICEVOX, running.dataDir, {}, 'S1', 1)).close();
+    assert.deepEqual(spawnedArgs(), [], `${label}: もう動いている`);
+  }
+});
+
 test('見張り役がもう動いているとき、入れ替えの処理がもう動いている、やり直す時刻の前、URL を変えている、確かめ終えていないときは、入れ替えの処理を起動しない', async (t) => {
   const failed = (finishedAt) => JSON.stringify({ version: VOICEVOX.version, status: 'failed', failures: 2, finishedAt });
   // [説明, 用意（ctx を受け取る）, 環境変数, 入れ替えの処理を起動するか]

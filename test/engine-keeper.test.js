@@ -58,11 +58,13 @@ test('見張っている途中の思いがけない失敗（例外、reject）�
   }
 });
 
-test('見張り役には、表の版が入っていれば表の版を、プラグインの更新で表の版が上がり、入れ替え終わるまでは、入っている古い版を渡す', async (t) => {
+test('見張り役には、表の版が入っていれば表の版を、プラグインの更新で表の版が上がり、入れ替え終わるまでは、入っている古い版を渡す。表の版より新しい版か、比べられない版が入っていれば（古いプラグインのタブ。issue #58）、入っている版を渡す', async (t) => {
   // [説明, 入れたことにする版]
   const cases = [
     ['表の版', VOICEVOX.version],
     ['古い版', h.olderVersion(VOICEVOX.version)],
+    ['表の版より新しい版', h.newerVersion(VOICEVOX.version)],
+    ['比べられない版', h.unparsableVersion(VOICEVOX.version)],
   ];
   for (const [label, version] of cases) {
     const dataDir = makeDataDir(t);

@@ -306,6 +306,47 @@ test('install は、古い版が入っていれば、前提を確かめてから
   }
 });
 
+/**
+ * AivisSpeech Engine の version を入れて確かめ終えたことにする（表の版より新しい版か、比べられない版を入れるときに使う。
+ * 古いプラグインのタブから見た、新しいプラグインのタブが入れ替えた版。issue #58）
+ */
+function plantVersion(dataDir, version) {
+  const engine = { ...AIVISSPEECH, version };
+  return plantEngine(dataDir, engine, { status: 'done', version, installDir: enginePaths(dataDir, engine, 'darwin').install });
+}
+/** 表の版より新しい版と、比べられない版（[説明, 版]） */
+const NOT_OLDER_VERSIONS = [
+  ['表の版より新しい版', h.newerVersion(AIVISSPEECH.version)],
+  ['比べられない版', h.unparsableVersion(AIVISSPEECH.version)],
+];
+
+test('install は、表の版より新しい版か、比べられない版が入っていても、前提を確かめてから入れ替えの処理を起動し、表の版に入れ直す（自動では入れ替えないので、表の版に戻すのは install だけ。issue #58）', async (t) => {
+  for (const [label, version] of NOT_OLDER_VERSIONS) {
+    const dataDir = newDataDir(t);
+    plantVersion(dataDir, version);
+    const result = await runSetup(t, { input: inputWith({ command_args: 'aivisspeech install' }), dataDir });
+    const message = messageOf(result);
+    assert.equal(message, text.replaceStartedText(viewOf(AIVISSPEECH, dataDir)), label);
+    assert.ok(message.startsWith(`AivisSpeech Engine を ${version} から ${AIVISSPEECH.version} に入れ替え始めた。`), `${label}: ${message}`);
+    assert.deepEqual(spawnedOf(result), [[process.execPath, [WORKER, 'aivisspeech', 'replace'], dataDir, true]], label);
+  }
+});
+
+test('一覧は、表の版より新しい版か、比べられない版が入っているときは、自動では入れ替えないことと、表の版に入れ直すコマンドを、データフォルダから集めて出す（issue #58）', async (t) => {
+  // [説明, 版, 表の版に入れ直すコマンドの行]
+  const cases = [
+    ['表の版より新しい版', h.newerVersion(AIVISSPEECH.version), `${AIVISSPEECH.version} に戻す（表の版に戻すときだけ）`],
+    ['比べられない版', h.unparsableVersion(AIVISSPEECH.version), `${AIVISSPEECH.version} に入れ直す`],
+  ];
+  for (const [label, version, commandLabel] of cases) {
+    const dataDir = newDataDir(t);
+    const paths = plantVersion(dataDir, version);
+    const message = messageOf(await runSetup(t, { dataDir }));
+    assert.equal(message, text.listText([viewOf(AIVISSPEECH, dataDir, { state: readState(paths) }), viewOf(VOICEVOX, dataDir)], MACHINE), label);
+    assert.ok(message.includes(`  ${commandLabel}：/voice-reply:setup aivisspeech install`), `${label}: ${message}`);
+  }
+});
+
 test('install は、古い版が入っていても、利用者が起動したエンジンがポートで動いているとき、ほかのものがポートを使っているときは、入れ替えない（利用者のエンジンには触らない）', async (t) => {
   const running = await startFakeEngine(t);
   const other = await startFakeEngine(t, { uuid: VOICEVOX_UUID });

@@ -1,5 +1,6 @@
 /**
- * 入れ替え（scripts/engines/replacer.js）のテスト: やり直せる時刻、入れ替えの処理を起動するか、入れ替えの流れ（前提を確かめる、
+ * 入れ替え（scripts/engines/replacer.js）のテスト: やり直せる時刻、入れ替えの処理を起動するか（表の版のほうが新しいときだけ。issue #58）、
+ * 入れ替えの流れ（前提を確かめる、
  * 新しい版を入れる、古い版が止まるのを待つ、表の版に切り替える、古い版のフォルダを消す、選んだ声）、失敗したときのやり直し、
  * 古い版のフォルダの消し直し、入れ替えを 2 つ同時に進めないこと
  *   node --test test/*.test.js
@@ -48,6 +49,9 @@ const OLD = h.olderVersion(AIVISSPEECH.version);
 // 古い版と表の版の間の版（前の版への入れ替えの記録に使う）
 const BETWEEN = OLD.replace(/\.0$/, '.5');
 const VOICEVOX_OLD = h.olderVersion(VOICEVOX.version);
+// 表の版より新しい版（古いプラグインのタブから見た、新しいプラグインのタブが入れ替えた版）と、比べられない版（issue #58）
+const NEWER = h.newerVersion(AIVISSPEECH.version);
+const UNPARSABLE = h.unparsableVersion(AIVISSPEECH.version);
 /** テストを流している OS（見張り役の待ち受けの場所を、本物と同じにするため） */
 const PLATFORM = h.lookup({ '\\': 'win32' }, path.sep, 'darwin');
 const MACHINE = { platform: PLATFORM, arch: 'x64' };
@@ -234,7 +238,7 @@ test('retryAt は、失敗したあとは続けて失敗した回数に応じて
   assert.deepEqual([replacer.RETRY_DELAYS_MS, replacer.BLOCKED_RECHECK_MS], [[0, HOUR, 6 * HOUR, 24 * HOUR], 10 * MINUTE]);
 });
 
-test('replaceNeeded は、古い版が入っていれば true（入れ替えの処理が動いているとき、やり直せる時刻の前は false）。表の版が入っていれば、古い版のフォルダを消し直すときだけ true', async (t) => {
+test('replaceNeeded は、表の版より古い版が入っていれば true（入れ替えの処理が動いているとき、やり直せる時刻の前は false）。表の版が入っていれば、古い版のフォルダを消し直すときだけ true', async (t) => {
   const now = Date.now();
   const failedTwice = (version) => ({ version, status: 'failed', failures: 2, finishedAt: new Date(now).toISOString() });
   const blocked = { version: AIVISSPEECH.version, status: 'blocked', finishedAt: new Date(now).toISOString() };
@@ -267,7 +271,7 @@ test('replaceNeeded は、古い版が入っていれば true（入れ替えの�
   assert.equal(replacer.replaceNeeded(AIVISSPEECH, empty), false, '何も入っていない（入れるのは setup の install）');
 });
 
-test('replaceNeededWhileRunning は、state.json の版と表の版だけを比べ（実行ファイルは見ない）、違えば true。入れ替えの処理が動いているとき、やり直せる時刻の前は false', async (t) => {
+test('replaceNeededWhileRunning は、state.json の版と表の版だけを比べ（実行ファイルは見ない）、表の版のほうが新しければ true。入れ替えの処理が動いているとき、やり直せる時刻の前は false', async (t) => {
   const now = Date.now();
   // [説明, 用意（ctx を受け取る）, 起動するか]
   const cases = [
@@ -290,6 +294,28 @@ test('replaceNeededWhileRunning は、state.json の版と表の版だけを比�
   }
   const ctx = await setUp(t);
   assert.equal(replacer.replaceNeededWhileRunning(ctx.engine, ctx.paths), true, '時刻を渡さなければ、今の時刻で比べる');
+});
+
+test('replaceNeeded と replaceNeededWhileRunning は、表の版より新しい版か、比べられない版が入っていれば、入れ替えの処理を起動しない（古いプラグインのタブが、新しい版を古い版に戻さない。issue #58）', async (t) => {
+  const now = Date.now();
+  const failed = { version: AIVISSPEECH.version, status: 'failed', failures: 1, finishedAt: new Date(now - HOUR).toISOString() };
+  const none = () => {};
+  const writeFailed = (ctx) => files.writeState(files.replacePaths(ctx.paths), failed);
+  // [説明, 入っている版, 用意（ctx を受け取る）, 起動するか]
+  const cases = [
+    ['表の版より古い版', OLD, none, true],
+    ['表の版より新しい版', NEWER, none, false],
+    ['表の版より新しい版（表の版への入れ替えに失敗して、やり直せる時刻を過ぎた）', NEWER, writeFailed, false],
+    ['比べられない版（プレリリース）', UNPARSABLE, none, false],
+    ['比べられない版（数字が 2 つ）', AIVISSPEECH.version.split('.').slice(0, 2).join('.'), none, false],
+  ];
+  for (const [label, version, prepare, expected] of cases) {
+    const ctx = await setUp(t, { old: version });
+    prepare(ctx);
+    assert.equal(replacer.replaceNeeded(ctx.engine, ctx.paths, now), expected, `${label}: 見張り役がいないとき`);
+    assert.equal(replacer.replaceNeededWhileRunning(ctx.engine, ctx.paths, now), expected, `${label}: 見張り役がもう動いているとき`);
+    assert.equal(files.runnableEngine(ctx.engine, ctx.paths).engine.version, version, `${label}: 見張り役は入っている版を起動する`);
+  }
 });
 
 test('replace は、新しい版を入れて確かめ、state.json を表の版にし、古い版のフォルダだけを消す（AivisSpeech のデータの場所など、engines/（名前）/ の外には触らない）', async (t) => {
@@ -316,6 +342,23 @@ test('replace は、新しい版を入れて確かめ、state.json を表の版�
   assert.ok(removed.includes(ctx.oldPaths.install), '古い版のフォルダを消した');
   assert.deepEqual(removed.filter((target) => !target.startsWith(`${ctx.paths.base}${path.sep}`)), [], '消したのは engines/aivisspeech/ の下だけ');
   assert.equal(replacer.replaceNeeded(ctx.engine, ctx.paths), false, 'もう入れ替えは要らない');
+});
+
+test('replace は、表の版より新しい版か、比べられない版が入っていても、表の版に入れ直す（どちらが新しいかは確かめない。自動では起動せず、/voice-reply:setup の install から起動したとき。issue #58）', async (t) => {
+  // [説明, 入っている版]
+  const cases = [
+    ['表の版より新しい版', NEWER],
+    ['比べられない版', UNPARSABLE],
+  ];
+  for (const [label, version] of cases) {
+    const ctx = await setUp(t, { old: version });
+    await ctx.run();
+    const state = files.readState(ctx.paths);
+    assert.deepEqual([state.status, state.version, state.installDir], ['done', AIVISSPEECH.version, ctx.paths.install], label);
+    const { status, from, oldInstallDir, failures } = ctx.replaceState();
+    assert.deepEqual({ status, from, oldInstallDir, failures }, { status: 'done', from: version, oldInstallDir: ctx.oldPaths.install, failures: 0 }, label);
+    assert.deepEqual(fs.readdirSync(ctx.paths.base).sort(), [AIVISSPEECH.version, 'engine.log', 'replace.json', 'state.json'], `${label}: 入っていた版のフォルダを消す`);
+  }
 });
 
 test('replace は、選んだ声（current-voice.json）を書き換えず、新しい版でどの声で読むかを #39 の探し方で決めて記録し、変わるときは一覧に出す', async (t) => {

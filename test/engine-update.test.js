@@ -16,7 +16,7 @@ const { test, describe } = require('node:test');
 const { findEngine, ENGINES } = require('../scripts/engines/catalog');
 const { startFakeGitHub } = require('./fixtures/fake-github');
 const { startFakeGitHubApi } = require('./fixtures/fake-github-api');
-const { makeWorkDir, lookup } = require('./helpers');
+const { makeWorkDir, lookup, newerVersion } = require('./helpers');
 
 const SCRIPTS = path.join(__dirname, '..', '.github', 'scripts', 'engine-update');
 const { applyPlan } = require(path.join(SCRIPTS, 'apply'));
@@ -41,12 +41,6 @@ const APP_TOKEN = 'app-token';
 const BASE_SHA = 'base-sha';
 const AIVIS = findEngine('aivisspeech');
 const VOICEVOX = findEngine('voicevox');
-
-/** 版の 3 つ目の数を steps 上げた版（表の版より新しい版を作る） */
-function newerVersion(version, steps = 1) {
-  const [major, minor, patch] = version.split('.').map(Number);
-  return `${major}.${minor}.${patch + steps}`;
-}
 
 const fakeSha256 = (seed) => crypto.createHash('sha256').update(seed).digest('hex');
 const sum = (files) => files.reduce((total, file) => total + file.size, 0);
