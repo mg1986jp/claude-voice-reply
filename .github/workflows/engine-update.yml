@@ -7,8 +7,8 @@
 # （2026-12-06 に持ち主と決め、決めたこと 3 を 2026-12-07 に書き換えた）、使い方は .claude/CLAUDE.md の「エンジンの新しい版の見つけ方」。
 #
 # PR は GitHub App「mg1986jp-workflow-bot」のトークンで作る。GITHUB_TOKEN で作った PR では、確かめのワークフロー（test と real-engine）が
-# 承認待ちになり、workflow_dispatch で動かしても必須のチェックとして数えられないため。App の鍵（リポジトリの Secrets の APP_ID と
-# APP_PRIVATE_KEY）を使うのはこのワークフローだけで、PR で動く test と real-engine には渡さない。
+# 承認待ちになり、workflow_dispatch で動かしても必須のチェックとして数えられないため。App の鍵（リポジトリの Secrets の CLIENT_ID と
+# CLIENT_PRIVATE_KEY）を使うのはこのワークフローだけで、PR で動く test と real-engine には渡さない。
 #
 # 公開リポジトリでは、60 日動きがないと、決まった時刻の実行を GitHub が止める（戻し方は .claude/CLAUDE.md）。
 # 決まった時刻の実行が失敗したときは、このファイルの cron を最後に変えた人に、GitHub が知らせる。
@@ -72,16 +72,15 @@ jobs:
       # App のトークンは、PR を作るか、古い版の PR を閉じるときだけ作る（decide の出力 pr）。権限は、ブランチとコミットを作る contents: write と、
       # PR を作って閉じる pull-requests: write に絞る。
       # 1 つのエンジンで決められなくても（decide が失敗しても）、もう 1 つのエンジンの PR は作る（ジョブは失敗のまま終わる）。
-      # 入力の名前は client-id にする（v3.4.0 では app-id が廃止予定で、使うと警告が出る）。値は、GitHub の運用の決まり
-      # （.github の docs/setup/github/settings/github-app.md）どおり、App ID を入れた Secrets の APP_ID を渡す
-      # （GitHub App として名乗る JWT の発行元には、App ID と Client ID のどちらも使える）
+      # 入力は client-id（v3.4.0 では app-id が廃止予定で、使うと警告が出る）と private-key。値は、リポジトリの Secrets の CLIENT_ID
+      # （App の設定ページの General にある Client ID。Iv で始まる文字で、App の番号（App ID）ではない）と、CLIENT_PRIVATE_KEY（App の鍵の .pem の中身）
       - id: app-token
         name: App のトークンを作る（PR を作るか閉じるときだけ）
         if: ${{ !cancelled() && env.APPLY == 'true' && steps.decide.outputs.pr == 'true' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          client-id: ${{ secrets.CLIENT_ID }}
+          private-key: ${{ secrets.CLIENT_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
       # 決めたとおりに作る。知らせの issue とラベルは GITHUB_TOKEN で、PR は App のトークンで作って閉じる
