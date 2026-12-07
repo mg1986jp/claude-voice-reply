@@ -1,5 +1,6 @@
 /**
- * 読み上げエンジンの表（scripts/engines/catalog.js）のテスト: 名前でエンジンを引けること、表の値が、入れる処理の前提を満たしていること
+ * 読み上げエンジンの表（scripts/engines/catalog.js）のテスト: 名前でエンジンを引けること、表の値が、入れる処理と入れ替える処理の前提を
+ * 満たしていること
  *   node --test test/*.test.js
  */
 'use strict';
@@ -7,6 +8,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { ENGINES, GITHUB_URL, findEngine } = require('../scripts/engines/catalog');
+const { parseVersion } = require('../scripts/engines/versions');
 
 test('findEngine は、コマンドで使う名前でエンジンを引き、表にない名前では null を返す', () => {
   assert.equal(findEngine('aivisspeech').displayName, 'AivisSpeech Engine');
@@ -46,6 +48,11 @@ test('どのエンジンも、表の値が入れる処理の前提を満たし�
     assert.ok(engine.freeSpace > 0, `${engine.name}: freeSpace`);
     for (const field of [engine.sends.details, engine.license, engine.afterInstall]) assert.ok(field.length > 0, engine.name);
   }
+});
+
+test('どのエンジンも、表の版は 数字.数字.数字（入れ替えるかを、入っている版と版の数字で比べて決めるため。issue #58）', () => {
+  // 比べられない版だと、入っている版より新しいと言えず、プラグインを更新しても自動では入れ替わらない（engines/replacer.js の replaceNeeded()）
+  for (const engine of ENGINES) assert.notEqual(parseVersion(engine.version), null, `${engine.name}: ${engine.version}`);
 });
 
 test('エンジンが自分で書くログは、書くエンジン（AivisSpeech Engine）だけが、Mac と Windows の場所を、エンジンのデータの中に持つ', () => {
