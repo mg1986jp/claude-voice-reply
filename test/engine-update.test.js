@@ -255,7 +255,9 @@ describe('配布物の照らし方（asset-plan.js）', () => {
     const kinds = {};
     for (const size of [limit, limit + 1]) {
       const built = buildRelease(AIVIS, version, 'https://github.com');
-      assetOf(built, name).size = size;
+      // 同じ OS と CPU の残りの部品の大きさを差し引いて、合計をちょうど size にする（表で部品が 2 つ以上に分かれていても、同じ境目を確かめる）
+      const others = AIVIS.assets[platform].files.slice(1).map((file) => assetOf(built, file.name.replace(AIVIS.version, version)));
+      assetOf(built, name).size = size - sum(others);
       kinds[size] = (await plan(AIVIS, built)).problems.map((problem) => problem.kind);
     }
     assert.deepEqual(kinds, { [limit]: [], [limit + 1]: [PROBLEM.size] });
