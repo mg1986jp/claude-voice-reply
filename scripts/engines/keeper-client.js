@@ -18,7 +18,8 @@
  *                                                              エンジンごとに、起動し終わるのを待てる
  *                                              keepOnly()      指定したエンジンを残し、ほかの見張り役に止めるように頼む（ほかのタブが使っていても止める）
  *
- * beginWork() と holdEngine() は、入っている版と表の版を比べ、プラグインの更新で表の版が上がっていれば、入れ替えの処理
+ * beginWork() と holdEngine() は、入っている版と表の版を比べ、プラグインの更新で表の版が上がっていれば（表の版のほうが新しいときだけ。
+ * 表の版より新しい版か、比べられない版が入っていれば、入れ替えない。issue #58）、入れ替えの処理
  * （setup-worker.js の replace。engines/replacer.js）を裏で起動する。見張り役を起動する前は startReplaceIfNeeded()、見張り役がもう
  * 動いているときは startReplaceIfOutdated()（state.json の版と表の版だけを比べる）。見張り役は、入れ替え終わるまで、入っている古い版を
  * 起動する（engine-files.js の runnableEngine()）。
@@ -283,7 +284,7 @@ async function startKeeper(engine, dataDir, env, session) {
 
 /**
  * 入れ替えの処理（setup-worker.js の replace。engines/replacer.js）を、フックから切り離して起動する（startDetached()）。起動できたら true。
- * 古い版が入っているときの /voice-reply:setup （エンジン名） install（setup.js）も使う
+ * 表と違う版が入っているときの /voice-reply:setup （エンジン名） install（setup.js）も使う
  */
 async function startReplace(engine, dataDir, env) {
   return startDetached(WORKER, [engine.name, 'replace'], dataDir, env);

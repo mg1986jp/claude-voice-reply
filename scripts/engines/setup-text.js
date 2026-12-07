@@ -13,6 +13,10 @@
  * 入っているエンジンには、入れ終えたときに読み上げの声をどうしたか（state.json の voice。engines/initial-voice.js）も出す。
  * 声を書かなかったときは、そのエンジンの声で読みたいときの環境変数（VOICE_REPLY_ENGINE）を出す。
  * 入れ替え（プラグインの更新で表の版が上がったとき。engines/replacer.js）の様子も出す（replaceLines()）:
+ *   表の版より新しい版か、比べられない版が入っている
+ *                               自動では入れ替えないこと（issue #58）。新しい版なら、多くは、新しいプラグインのセッションが入れ替えたあとに、
+ *                               更新する前から開いているタブで setup を打ったときなので、起動し直せば新しいプラグインで動くことも出す。
+ *                               表の版に入れ直すコマンドも出す（表を古い版に戻したときに使う）
  *   古い版が入っている          読み上げで使うときに、裏で入れ替えること（今すぐ入れ替えるコマンドも）。ただし、自動では入れ替えない
  *                               とき（URL を変えている、手で起動したエンジンかほかのものがポートで動いている、今の設定では自動で起動しない）は、
  *                               入れ替えないことと、その理由（入れ替えられるときは、そのコマンドも）
@@ -28,7 +32,8 @@
  *   asset       この PC 向けの配布物（installer.js の assetFor()）。ないときは null
  *   installing  入れている途中か（入れ替えが、新しい版を起動して確かめている間も）
  *   installed   表の版が入っているか
- *   current     起動する版と置き場所（engine-files.js の runnableEngine()。入れ替え終わるまでは古い版）。何も入っていなければ null
+ *   current     起動する版と置き場所（engine-files.js の runnableEngine()。入れ替え終わるまでは古い版。古いプラグインのタブでは、
+ *               新しいプラグインのタブが入れ替えた、表の版より新しい版のこともある）。何も入っていなければ null
  *   replacing   入れ替えている途中か
  *   replace     入れ替えの状態（replace.json）。ないときは null
  *   replaceRetryAt  入れ替えに失敗したあと、次にやり直せる時刻（ミリ秒。replacer.js の retryAt()）。失敗していなければ null
@@ -49,6 +54,7 @@ const { DEFAULT_VOICE_ENGINE, findEngine } = require('./catalog');
 const { PortState } = require('./probe');
 const { formatGb } = require('./installer');
 const { platformOf } = require('./platforms');
+const { isNewerVersion } = require('./versions');
 
 const COMMAND = '/voice-reply:setup';
 const STATUS_COMMAND = `${COMMAND} status`;
@@ -235,6 +241,26 @@ function replacedLines(view) {
 }
 
 /**
+ * 表の版より新しい版か、比べられない版が入っているときの行（自動では入れ替えない。replacer.js の replaceNeeded() と issue #58）。
+ * 表の版に入れ直すコマンドの見出しは、新しい版が入っているときは「戻す」にし、表を古い版に戻したときだけ使うものだと分かるようにする
+ */
+function notReplacedLines(view) {
+  const { engine } = view;
+  const installed = view.current.engine.version;
+  if (isNewerVersion(installed, engine.version)) {
+    return [
+      `  入っている ${installed} は、このプラグインの版で使う ${engine.version} より新しいので、自動では入れ替えない（${installed} で読む）。` +
+        'プラグインを更新する前から開いているタブなら、Claude Code を起動し直すと、新しいプラグインで動く',
+      ...commandLines([[`${engine.version} に戻す（表の版に戻すときだけ）`, installCommand(engine)]]),
+    ];
+  }
+  return [
+    `  入っている ${installed} と、このプラグインの版で使う ${engine.version} の、どちらが新しいか比べられないので、自動では入れ替えない（${installed} で読む）`,
+    ...commandLines([[`${engine.version} に入れ直す`, installCommand(engine)]]),
+  ];
+}
+
+/**
  * 入れ替えの行（ファイルの頭の説明を参照）。入っていないエンジンと、入れ替えのことがないエンジンは空
  * @param {object} view  エンジンの様子
  */
@@ -243,6 +269,7 @@ function replaceLines(view) {
   if (isReplacingView(view)) return [replacingNote(view), ...commandLines([['進み具合', STATUS_COMMAND]])];
   if (current === null) return [];
   if (current.engine.version === engine.version) return replacedLines(view);
+  if (!isNewerVersion(engine.version, current.engine.version)) return notReplacedLines(view);
   const old = current.engine.version;
   // URL を変えているエンジンには触らない（install でも入れ替えない）
   if (view.customUrl) {

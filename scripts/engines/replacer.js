@@ -1,13 +1,22 @@
 /**
- * 入れ替え（プラグインを更新して、表（engines/catalog.js）のエンジンの版が、入っている版と変わったときに、新しい版を入れる。issue #44）
+ * 入れ替え（プラグインを更新して、表（engines/catalog.js）のエンジンの版が、入っている版より新しくなったときに、新しい版を入れる。issue #44）
  *
  * いつ気づくか（2026-12-04 に持ち主と決めた）:
  *   入力を送ったときと、読み上げのとき（engines/keeper-client.js の beginWork() と holdEngine()）に、入っている版と表の版を比べる。
  *     見張り役がいないとき   見張り役がエンジンを起動する前に比べる（replaceNeeded()）
  *     見張り役がもう動いているとき  入力と読み上げを遅くしないよう、state.json の版と表の版だけを比べる（replaceNeededWhileRunning()）
- *   表の版が入っておらず、古い版が入っていれば、入れ替えの処理（setup-worker.js の replace）をフックから切り離して起動する
+ *   表の版が、入っている版より新しければ、入れ替えの処理（setup-worker.js の replace）をフックから切り離して起動する
  *   （keeper-client.js の startReplace()）。見張り役は、そのまま古い版を起動（または動かし続け）、読み上げは古い版の声で続く。
  *   入れ替えの処理がもう動いているとき（replace.lock）と、やり直せる時刻（retryAt()）の前は、何もしない。
+ *   表の版より新しい版が入っているときと、どちらが新しいか比べられないときは、自動では入れ替えない（issue #58。2026-12-07 に持ち主と決めた）:
+ *     - プラグインを更新しても、開いているセッションは古いプラグイン（古い表）のまま動く。新しいプラグインのセッションが入れ替えた新しい版を、
+ *       古いセッションが古い版に戻し、新しいセッションがまた入れ替え…と、そのたびに配布物を落とし続けないため
+ *     - 表を古い版に戻したとき（悪い版を取り込んでしまったときなど）も、自動では戻さない。めったにないので、
+ *       /voice-reply:setup （名前） install で入れ直してもらう（install は、表の版より新しい版が入っていても、表の版に入れ直す）
+ *     - 比べられないとき（入っている版が 数字.数字.数字 でないなど）は、大きな配布物（VOICEVOX ENGINE は約 1.9 GB）を聞かずに落とさない。
+ *       表の版は、いつも 数字.数字.数字（engine-update が選ぶ版と、テストで確かめる）なので、比べられないのは state.json が思いがけない
+ *       ときだけ。setup の一覧と status に、入れ替えないことと、入れ直すコマンドを出す
+ *   版の比べ方は engines/versions.js の isNewerVersion()（版の数字で比べる）。
  *   SessionStart では比べない。使う声のエンジンでないエンジン（使っていないエンジン）は入れ替えない。
  *   対象は setup で入れたエンジンだけ。自分で起動したエンジン（アプリ、手で起動するコマンド）がポートで動いているときと、
  *   VOICE_REPLY_（接頭辞）_URL を変えているときは、比べない（#42 と同じ）
@@ -59,6 +68,7 @@ const {
   releaseLockFile,
 } = require('./engine-files');
 const { findProblems, install } = require('./installer');
+const { isNewerVersion } = require('./versions');
 const { isListening } = require('./keeper');
 const { readRecord } = require('./keeper-record');
 const engineVoice = require('../voices/engine-voice');
@@ -125,7 +135,8 @@ function replaceDue(engine, paths, now) {
  * 入れ替えの処理を起動するか（見張り役がエンジンを起動する前に、keeper-client.js が呼ぶ）。
  *   - 入れ替えている途中なら、起動しない
  *   - 表の版が入っていれば、前の入れ替えで古い版のフォルダを消せなかったときだけ起動する（消し直す）
- *   - 古い版が入っていれば起動する。ただし、やり直せる時刻（retryAt()）の前なら起動しない
+ *   - 表の版より古い版が入っていれば起動する。ただし、やり直せる時刻（retryAt()）の前なら起動しない
+ *   - 表の版より新しい版か、比べられない版が入っていれば、起動しない（古いプラグインのセッションが、新しい版を古い版に戻さないため）
  *   - 何も入っていなければ、起動しない（入れるのは /voice-reply:setup の install）
  */
 function replaceNeeded(engine, paths, now = Date.now()) {
@@ -133,17 +144,19 @@ function replaceNeeded(engine, paths, now = Date.now()) {
     const replaceState = readReplaceState(paths);
     return !isReplacing(paths) && replaceState?.status === 'done' && typeof replaceState.oldRemoveError === 'string';
   }
-  return runnableEngine(engine, paths) !== null && replaceDue(engine, paths, now);
+  const current = runnableEngine(engine, paths);
+  return current !== null && isNewerVersion(engine.version, current.engine.version) && replaceDue(engine, paths, now);
 }
 
 /**
  * 見張り役がもう動いているときに、入れ替えの処理を起動するか（keeper-client.js の beginWork() と holdEngine()）。
- * 入力と読み上げを遅くしないよう、まず state.json の版と表の版だけを比べ、違うときだけ replaceDue() を確かめる。
+ * 入力と読み上げを遅くしないよう、まず state.json の版と表の版だけを比べ、表の版のほうが新しいときだけ replaceDue() を確かめる
+ * （表の版より新しい版か、比べられない版が入っていれば、起動しない。replaceNeeded() と同じ）。
  * 古い版のフォルダの消し直しは、ここではしない（次に見張り役を起動するとき。replaceNeeded()）
  */
 function replaceNeededWhileRunning(engine, paths, now = Date.now()) {
   const state = readState(paths);
-  return state?.status === 'done' && state.version !== engine.version && replaceDue(engine, paths, now);
+  return state?.status === 'done' && isNewerVersion(engine.version, state.version) && replaceDue(engine, paths, now);
 }
 
 /** 古い版の見張り役がいなくなり、ポートで何も動いていないか */
@@ -274,6 +287,8 @@ async function replaceFrom(current, engine, dataDir, paths, machine) {
 /**
  * 表の版に入れ替える（setup-worker.js の replace が呼ぶ）。入れ替えている途中の印を持っている間だけ進める。
  * 表の版が入っていれば、前の入れ替えで消せなかった古い版のフォルダを消し直すだけ。何も入っていなければ、何もしない。
+ * どちらの版が新しいかは、ここでは確かめない。自動で起動するのは、replaceNeeded() と replaceNeededWhileRunning() が、表の版のほうが
+ * 新しいと決めたときだけ。/voice-reply:setup （名前） install からは、表の版より新しい版が入っていても、表の版に入れ直す（issue #58）。
  * 状態を書けないときなどは、例外を投げる（setup-worker.js が受け止める。知らせる手段はない）
  * @param {object} engine   表のエンジン
  * @param {string} dataDir  データフォルダ

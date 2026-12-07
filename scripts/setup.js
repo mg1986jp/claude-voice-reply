@@ -13,9 +13,11 @@
  *                               初めて入れるときに落とすのは、install と書いたときだけ（すでに入れたエンジンは、表の版が上がると、入力と
  *                               読み上げのときに、聞かずに裏で落として入れ替える。engines/replacer.js）。入っていれば、落とさず、起動もせず、
  *                               入っていると知らせる。
- *                               古い版が入っていれば（プラグインの更新で表の版が上がったとき）、前提を確かめてから、入れ替えの処理
- *                               （setup-worker.js の replace。engines/replacer.js）を起動する（読み上げで使うときに自動で始まる入れ替えを、
- *                               今すぐ始める。続けて失敗して間をあけている間でも始める）。ポートで動いていても始めるのは、古い版を見張り役が
+ *                               表と違う版が入っていれば、前提を確かめてから、入れ替えの処理（setup-worker.js の replace。
+ *                               engines/replacer.js）を起動して、表の版に入れ替える。古い版なら（プラグインの更新で表の版が上がったとき）、
+ *                               読み上げで使うときに自動で始まる入れ替えを、今すぐ始める（続けて失敗して間をあけている間でも始める）。
+ *                               表の版より新しい版か、比べられない版なら（表を古い版に戻したときなど）、自動では入れ替えないので、
+ *                               ここで表の版に入れ直す（issue #58）。ポートで動いていても始めるのは、入っている版を見張り役が
  *                               動かしているときだけ。利用者が起動したエンジンがポートで動いているとき、ほかのものがポートを使っているとき、
  *                               VOICE_REPLY_（接頭辞）_URL を変えているときは、入れ替えない（利用者のエンジンと、URL を変えたエンジンには触らない）
  *   status                      進み具合と結果。落とさない
@@ -110,19 +112,23 @@ async function startWorker(engine, dataDir) {
   child.unref();
 }
 
-/** 入れ始める（流れの 0〜2 を確かめてから、入れる処理を起動する。古い版が入っていれば、入れ替えの処理を起動する） */
+/**
+ * 入れ始める（流れの 0〜2 を確かめてから、入れる処理を起動する）。表と違う版が入っていれば、入れ替えの処理を起動する
+ * （表の版より新しい版が入っていても、表の版に入れ直す。自動では入れ替えないので、表の版に戻すのはここだけ。issue #58）
+ */
 async function install(engine, dataDir, machine) {
   const view = await engineView(engine, dataDir, machine);
   // 表の版が入っていて入れ替えの処理が動いているのは、古い版のフォルダを消し直しているときなので、入れ替えている途中とは出さない
   if (view.replacing && !view.installed) return text.alreadyReplacingText(view);
   if (view.installing) return text.alreadyInstallingText(engine);
   if (view.installed) return text.installedText(view, machine);
-  const outdated = view.current !== null;
+  // 表と違う版が入っている（表の版は入っていないので、起動する版があれば、表と違う版）
+  const otherVersion = view.current !== null;
   // URL を変えているエンジンには触らない
-  if (outdated && view.customUrl) return text.customUrlText(view);
-  // ポートで動いていても入れ替えを始めるのは、古い版を見張り役が動かしているときだけ（入れ替えは、見張り役が止まるのを待ってから確かめる）。
+  if (otherVersion && view.customUrl) return text.customUrlText(view);
+  // ポートで動いていても入れ替えを始めるのは、入っている版を見張り役が動かしているときだけ（入れ替えは、見張り役が止まるのを待ってから確かめる）。
   // 利用者が起動したエンジン（見張り役がいない）と、ほかのもの（OTHER）には触らない
-  const managed = outdated && view.keeper !== null;
+  const managed = otherVersion && view.keeper !== null;
   if (view.port === PortState.RUNNING && !managed) return text.foundRunningText(view);
   if (view.port === PortState.OTHER) return text.portBusyText(engine);
   const problems = findProblems(engine, view.paths, {
@@ -133,7 +139,7 @@ async function install(engine, dataDir, machine) {
     canExtract: canExtract7z(platformOf(machine.platform).tar),
   });
   if (problems.length > 0) return text.problemsText(engine, problems);
-  if (outdated) {
+  if (otherVersion) {
     if (!(await startReplace(engine, dataDir, process.env))) {
       return `${engine.displayName} を ${engine.version} に入れ替える処理を起動できなかった。何も落としていない。`;
     }
