@@ -6,7 +6,7 @@
  *   - PR は、GitHub App「mg1986jp-workflow-bot」のトークン（contents: write と pull-requests: write）で作る。GITHUB_TOKEN で作った PR では、
  *     確かめのワークフローが承認待ちになり、workflow_dispatch で動かしても必須のチェックとして数えられないため
  *
- * PR の作り方：決めたときのコミット（plan.baseSha。ワークフローが動いたコミット）を親にして、書き換えた catalog.js と README を
+ * PR の作り方：決めたときのコミット（plan.baseSha。ワークフローが動いたコミット）を親にして、書き換えた catalog.js、README、plugin.json を
  * Git の API でコミットし、ブランチを作ってから PR を作る。main の今の先頭を親にすると、決めたあとで main に入った変更を、
  * 書き換えたファイルで消してしまうため。前の実行で PR を作るのに失敗して、同じ版のブランチだけが残っていたとき（pr.recreateBranch）は、
  * ブランチを作らずに、そのブランチを新しいコミットに付け替える（force）。

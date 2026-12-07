@@ -5,6 +5,8 @@
  * （memory、measuredSpeeds、firstRun、voices）、minOs、記録の行（「1.3.0 で測った値」など）は書き換えない。
  *   - catalog.js：そのエンジンの版、OS と CPU ごとの配布物（名前・大きさ・sha256）、説明の大きさ（sizes.download）
  *   - README.md：版の表の行と、手で起動するコマンドの例（Mac と Windows）の版
+ *   - .claude-plugin/plugin.json：プラグインの版の 3 つ目の数を 1 つ上げる（issue #52 の「決めたこと」の 3。merge すると、使う人の
+ *     プラグインの更新で届く。merge のあとに足すと確かめがもう一度動くので、PR を作るときに最初から入れる）
  *
  * 書き換えたあとで catalog.js を読み込み、書き換えたかった値になっていて、ほかの値（ほかのエンジンと、そのエンジンのほかの項目）が
  * 変わっていないかを確かめる。置き換える場所が 1 か所でないときや、値が合わないときは、書き換えずに失敗にする（表や README の形が
@@ -16,6 +18,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
+const { parseVersion } = require('../../../scripts/engines/versions');
 
 /** text の中の from を to に置き換える。from がちょうど 1 か所でなければ失敗にする */
 function replaceOnce(text, from, to, label) {
@@ -120,4 +123,19 @@ function staleSizeLines(text, before, after) {
     .map(({ number }) => number);
 }
 
-module.exports = { rewriteCatalog, rewriteReadme, staleSizeLines, loadCatalog, verifyCatalog, replaceOnce };
+/**
+ * plugin.json の文字の、プラグインの版の 3 つ目の数を 1 つ上げた文字と、前後の版を返す（{ content, from, to }）。
+ * 版の行（"version": "（版）"）だけを置き換え、ほかの書き方（字下げ、並び、改行）は変えない。版が 数字.数字.数字 でないとき、
+ * 版の行が 1 か所でないとき、書き換えたあとで版のほかの値が変わったときは、書き換えずに失敗にする
+ */
+function bumpPluginVersion(text) {
+  const before = JSON.parse(text);
+  const parts = parseVersion(before.version);
+  if (parts === null) throw new Error(`plugin.json の版（${before.version}）が 数字.数字.数字 でない`);
+  const to = `${parts[0]}.${parts[1]}.${parts[2] + 1}`;
+  const content = replaceOnce(text, `"version": "${before.version}"`, `"version": "${to}"`, 'plugin.json の版の行');
+  if (!isDeepStrictEqual(JSON.parse(content), { ...before, version: to })) throw new Error('書き換えた plugin.json の、版のほかの値が変わった');
+  return { content, from: before.version, to };
+}
+
+module.exports = { rewriteCatalog, rewriteReadme, staleSizeLines, bumpPluginVersion, loadCatalog, verifyCatalog, replaceOnce };
