@@ -6,7 +6,8 @@
  *   2. 候補の版が、出てから待つ日数たっていなければ、何もしない（それより古い版に戻って選ばない）
  *   3. 配布物（asset-plan.js）とリリースノート（notes.js）を照らし、知らせる理由があれば、知らせる。
  *      同じ版の知らせ（本文の印が同じ issue）が、開いているものにも閉じたものにもあれば、立てない
- *   4. 知らせる理由がなければ、PR を作る。同じ版の PR（開いているものも閉じたものも）か、同じ版のブランチがあれば、作らない。
+ *   4. 知らせる理由がなければ、PR を作る。同じ版の PR（開いているものも閉じたものも）があれば、作らない。
+ *      同じ版のブランチだけが残っていれば（前の実行で、ブランチを作ったあとに PR を作るのに失敗したとき）、ブランチを作り直して PR を作る。
  *      同じエンジンの古い版の自動の PR が開いていれば、新しい PR を作ったあとで閉じる（閉じる PR の番号を決めておく）
  *
  * 知らせる理由（PR を作らない）：配布物の名前の形が変わった、sha256 が取れない、配布物の大きさが大きく増えた、
@@ -63,9 +64,9 @@ async function prDecision(found, { engine, release, assets, notes, catalogSource
   if (samePulls.length > 0) {
     return { ...found, release, action: ACTION.none, reason: REASON.prExists, existing: { number: samePulls[0].number, state: samePulls[0].state } };
   }
-  if (await github.getOrNull(`/repos/${repo}/git/ref/heads/${branch}`)) {
-    return { ...found, release, action: ACTION.none, reason: REASON.branchExists, existing: { branch } };
-  }
+  // 同じ版の PR がないのに、同じ版のブランチがあるのは、前の実行で、ブランチを作ったあとに PR を作るのに失敗したとき。
+  // そのまま止まらないよう、ブランチを、これから作るコミットに付け替えて（作り直して）PR を作る（残っていたブランチの中身は使わない）
+  const recreateBranch = Boolean(await github.getOrNull(`/repos/${repo}/git/ref/heads/${branch}`));
   const close = olderPulls(await github.getAll(`/repos/${repo}/pulls?state=open&per_page=100`), { engine, version, repo });
 
   const update = { version, files: assets.files, download: downloadSizeText(engine.sizes.download, assets.files) };
@@ -80,6 +81,7 @@ async function prDecision(found, { engine, release, assets, notes, catalogSource
     action: ACTION.pr,
     pr: {
       branch,
+      recreateBranch,
       title: text.prTitle(engine, version),
       body: text.prBody({ engine, release, update, splits: assets.splits, voiceLines: notes.voiceLines, staleLines, waitDays }),
       commitMessage: text.commitMessage(engine, version),

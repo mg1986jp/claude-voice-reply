@@ -529,7 +529,7 @@ describe('決め方（decide.js）', () => {
     assert.equal((await decide(AIVIS, github)).action, text.ACTION.notify);
   });
 
-  test('同じ版の PR（開いていても閉じていても）か、同じ版のブランチがあれば、PR を作らない', async (t) => {
+  test('同じ版の PR があれば（開いていても閉じていても）、PR を作らない', async (t) => {
     const version = newerVersion(AIVIS.version);
     const releasesFor = { aivisspeech: (engine, url) => [buildRelease(engine, version, url)] };
     for (const state of ['open', 'closed']) {
@@ -539,10 +539,18 @@ describe('決め方（decide.js）', () => {
       assert.deepEqual(decision.existing, { number: 9, state }, state);
       assert.match(text.summaryLine(decision), new RegExp(`${version} の PR #9（.*）がもうあるので、作らない`));
     }
-    const { github } = await startGitHub(t, { releasesFor, refs: [text.branchFor('aivisspeech', version)] });
+  });
+
+  test('同じ版のブランチだけが残っていれば（前の実行で PR を作るのに失敗したとき）、ブランチを作り直して PR を作ると決める', async (t) => {
+    const version = newerVersion(AIVIS.version);
+    const branch = text.branchFor('aivisspeech', version);
+    const { github } = await startGitHub(t, { releasesFor: { aivisspeech: (engine, url) => [buildRelease(engine, version, url)] }, refs: [branch] });
     const decision = await decide(AIVIS, github);
-    assert.equal(decision.reason, text.REASON.branchExists);
-    assert.match(text.summaryLine(decision), new RegExp(`${version} のブランチ engine-update/aivisspeech-${version} がもうあるので、作らない`));
+    assert.equal(decision.action, text.ACTION.pr);
+    assert.equal(decision.pr.recreateBranch, true);
+    assert.equal(text.summaryLine(decision), `AivisSpeech Engine：${AIVIS.version} から ${version} に上げる PR を作る（ブランチ ${branch}。PR なしで残っていたブランチを作り直す）`);
+    const { github: clean } = await startGitHub(t, { releasesFor: { aivisspeech: (engine, url) => [buildRelease(engine, version, url)] } });
+    assert.equal((await decide(AIVIS, clean)).pr.recreateBranch, false);
   });
 
   test('同じエンジンの古い版の自動の PR が開いていれば、閉じる PR に入れる（ほかのエンジン、ほかのリポジトリ、版でないブランチ、新しい版は入れない）', async (t) => {
@@ -636,6 +644,27 @@ describe('作り方（apply.js）', () => {
     assert.deepEqual(new Set(Object.values(tokenOf)), new Set([APP_TOKEN]));
     assert.equal(api.requests.find((request) => request.path === `/repos/${REPO}/labels/${text.LABEL}`).token, WORKFLOW_TOKEN);
     assert.deepEqual(log.lines, [`AivisSpeech Engine：PR #5 を作った（https://github.com/${REPO}/pull/5）`, 'AivisSpeech Engine：古い版の PR #4 を閉じた']);
+  });
+
+  test('PR を作るのに失敗してブランチだけが残っても、次の実行で、ブランチを新しいコミットに付け替えて PR を作る', async (t) => {
+    const version = newerVersion(AIVIS.version);
+    const branch = text.branchFor('aivisspeech', version);
+    const failures = { [`POST /repos/${REPO}/pulls`]: 502 };
+    const { api, github, app } = await startGitHub(t, { releasesFor: { aivisspeech: (engine, url) => [buildRelease(engine, version, url)] }, labels: [text.LABEL], failures });
+    const first = await applyPlan({ plan: await planFor(github), github, app, repo: REPO, log: () => {} });
+    assert.deepEqual(first.failures.map((f) => [f.engine, f.action]), [['aivisspeech', text.ACTION.pr]]);
+    assert.deepEqual([api.state.refs, api.state.pulls], [[branch], []]);
+
+    delete failures[`POST /repos/${REPO}/pulls`];
+    const log = logs();
+    const second = await applyPlan({ plan: await planFor(github), github, app, repo: REPO, log });
+    assert.deepEqual(second.failures, []);
+    assert.deepEqual(second.results.map((r) => [r.engine, r.action]), [['aivisspeech', text.ACTION.pr]]);
+    // ブランチは作らずに（POST の refs は 1 回目だけ）、2 回目のコミットに付け替える
+    assert.equal(api.requests.filter((request) => request.method === 'POST' && request.path === `/repos/${REPO}/git/refs`).length, 1);
+    assert.deepEqual(api.state.refUpdates, [{ name: branch, sha: 'commit-2', force: true }]);
+    assert.equal(api.state.pulls[0].head.ref, branch);
+    assert.equal(api.requests.find((request) => request.method === 'PATCH' && request.path.includes('/git/refs/')).token, APP_TOKEN);
   });
 
   test('App のトークンで PR にラベルを付けられなければ GITHUB_TOKEN で付け直し、それも通らなければ ::warning を出して続ける', async (t) => {

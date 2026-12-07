@@ -4,7 +4,8 @@
  *   const api = await startFakeGitHubApi(t, { releases, refs, pulls, issues, labels, failures })
  *     api.url        つなぐ URL（http://127.0.0.1:<空いているポート>）。テストが終わると閉じる
  *     api.requests   届いた要求（{ method, path, query, token, body }。届いた順）
- *     api.state      今の中身（refs、pulls、issues、labels、comments、trees、commits）。テストが、作られたものを確かめる
+ *     api.state      今の中身（refs、refUpdates、pulls、issues、labels、comments、trees、commits）。テストが、作られたものを確かめる
+ *                    refUpdates は、ブランチを付け替えた要求（{ name, sha, force }）の並び
  *
  *   releases  リポジトリ（オーナー/名前）ごとの、リリースの一覧（API が返す形）。一覧は PAGE_SIZE ずつ返し、続きは Link ヘッダーで知らせる
  *   refs      ブランチの名前の並び
@@ -46,7 +47,7 @@ const STATE_MATCHES = {
 const byState = (query) => lookup(STATE_MATCHES, lookup(query, 'state', 'open'), STATE_MATCHES.open);
 
 async function startFakeGitHubApi(t, { releases = {}, refs = [], pulls = [], issues = [], labels = [], failures = {} } = {}) {
-  const state = { refs: [...refs], pulls: structuredClone(pulls), issues: structuredClone(issues), labels: [...labels], comments: [], trees: [], commits: [] };
+  const state = { refs: [...refs], refUpdates: [], pulls: structuredClone(pulls), issues: structuredClone(issues), labels: [...labels], comments: [], trees: [], commits: [] };
   const api = { url: '', requests: [], state };
   const numbers = [...state.pulls, ...state.issues].map((item) => item.number);
   let nextNumber = Math.max(0, ...numbers) + 1;
@@ -74,6 +75,13 @@ async function startFakeGitHubApi(t, { releases = {}, refs = [], pulls = [], iss
         json(res, 201, { ref: body.ref, object: { sha: body.sha } });
       };
       lookup({ true: () => json(res, 422, { message: 'Reference already exists' }) }, String(state.refs.includes(name)), create)();
+    }],
+    ['PATCH', /^\/repos\/[^/]+\/[^/]+\/git\/refs\/heads\/(.+)$/, ({ res, match, body }) => {
+      const update = () => {
+        state.refUpdates.push({ name: match[1], sha: body.sha, force: body.force });
+        json(res, 200, { ref: `refs/heads/${match[1]}`, object: { sha: body.sha } });
+      };
+      lookup({ true: update }, String(state.refs.includes(match[1])), () => json(res, 422, { message: 'Reference does not exist' }))();
     }],
     ['GET', /^\/repos\/[^/]+\/[^/]+\/pulls$/, ({ res, req, query }) => {
       const head = lookup(query, 'head', '');

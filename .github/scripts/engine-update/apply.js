@@ -8,7 +8,8 @@
  *
  * PR の作り方：決めたときのコミット（plan.baseSha。ワークフローが動いたコミット）を親にして、書き換えた catalog.js と README を
  * Git の API でコミットし、ブランチを作ってから PR を作る。main の今の先頭を親にすると、決めたあとで main に入った変更を、
- * 書き換えたファイルで消してしまうため。
+ * 書き換えたファイルで消してしまうため。前の実行で PR を作るのに失敗して、同じ版のブランチだけが残っていたとき（pr.recreateBranch）は、
+ * ブランチを作らずに、そのブランチを新しいコミットに付け替える（force）。
  */
 'use strict';
 
@@ -52,7 +53,11 @@ async function openPullRequest(decision, { plan, app, github, repo, log }) {
     tree: pr.files.map((file) => ({ path: file.path, mode: '100644', type: 'blob', content: file.content })),
   });
   const commit = await app.post(`/repos/${repo}/git/commits`, { message: pr.commitMessage, tree: tree.sha, parents: [plan.baseSha] });
-  await app.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${pr.branch}`, sha: commit.sha });
+  if (pr.recreateBranch) {
+    await app.patch(`/repos/${repo}/git/refs/heads/${pr.branch}`, { sha: commit.sha, force: true });
+  } else {
+    await app.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${pr.branch}`, sha: commit.sha });
+  }
   const pull = await app.post(`/repos/${repo}/pulls`, { title: pr.title, head: pr.branch, base: plan.baseBranch, body: pr.body });
   await addLabel(pull.number, { app, github, repo, log });
   log(`${decision.displayName}：PR #${pull.number} を作った（${pull.html_url}）`);

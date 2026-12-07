@@ -19,7 +19,7 @@ const LABEL_DESCRIPTION = 'エンジンの新しい版を取り込む自動の P
 /** 決めたこと */
 const ACTION = { none: 'none', pr: 'pr', notify: 'notify', error: 'error' };
 /** 何もしない理由 */
-const REASON = { latest: 'latest', waiting: 'waiting', prExists: 'pr-exists', branchExists: 'branch-exists', notified: 'notified' };
+const REASON = { latest: 'latest', waiting: 'waiting', prExists: 'pr-exists', notified: 'notified' };
 
 /** 知らせる理由の見出し（asset-plan.js の PROBLEM の種類ごと） */
 const PROBLEM_TITLES = {
@@ -49,11 +49,11 @@ function summaryLine(decision) {
     [REASON.waiting]: () =>
       `${name}：${latest}（${formatJst(release.publishedAt)} に出た）は、出てから ${decision.waitDays} 日たっていないので、何もしない（${formatJst(release.readyAt)} から取り込む）`,
     [REASON.prExists]: () => `${name}：${latest} の PR #${decision.existing.number}（${STATE_NAMES[decision.existing.state]}）がもうあるので、作らない`,
-    [REASON.branchExists]: () => `${name}：${latest} のブランチ ${decision.existing.branch} がもうあるので、作らない`,
     [REASON.notified]: () => `${name}：${latest} の知らせ #${decision.existing.number}（${STATE_NAMES[decision.existing.state]}）がもうあるので、立てない`,
     [ACTION.pr]: () => {
       const close = decision.pr.close.length > 0 ? `。開いている古い版の PR ${decision.pr.close.map((n) => `#${n}`).join('、')} は、新しい PR を案内して閉じる` : '';
-      return `${name}：${current} から ${latest} に上げる PR を作る（ブランチ ${decision.pr.branch}）${close}`;
+      const branch = decision.pr.recreateBranch ? `ブランチ ${decision.pr.branch}。PR なしで残っていたブランチを作り直す` : `ブランチ ${decision.pr.branch}`;
+      return `${name}：${current} から ${latest} に上げる PR を作る（${branch}）${close}`;
     },
     [ACTION.notify]: () => `${name}：${latest} は自動で取り込めないので、issue で知らせる（${problemKinds(decision.problems)}）`,
     [ACTION.error]: () => `${name}：決められなかった（${decision.message}）`,
