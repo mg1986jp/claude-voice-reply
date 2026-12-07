@@ -1,7 +1,7 @@
 /**
  * engine-update が出す文（ログの 1 行、ジョブの概要、PR と issue のタイトルと本文、コミットのメッセージ）と、自動の PR と知らせの目印
  *
- * 目印（#52 が自動の PR を見分けるのに使う）:
+ * 目印（#52 の自動の merge（auto-merge.js）が、自動の PR を見分けるのに使う）:
  *   - ブランチの名前の頭 BRANCH_PREFIX（engine-update/（エンジン名）-（版））
  *   - ラベル LABEL（PR と知らせの issue の両方に付ける）
  *   - 本文の最後の見えない印（PR は engine-update-pr、知らせは engine-update-notice。同じ版の知らせを 2 回立てないために探す）
@@ -134,8 +134,70 @@ function prBody({ engine, release, update, pluginVersion, splits, voiceLines, st
     '- 自動では書き換えていないもの：展開しないと分からない値（`root`、`longestPath`、`sizes.extracted`、`freeSpace`）、起動して測る値（`memory`、`measuredSpeeds`、`firstRun`、`voices`）、`minOs`、記録の行（「（前の版）で測った値」など）。real-engine で表の値を超えたものがあれば、手で直す',
   ];
   if (staleLines.length > 0) checks.push(`- README で、前の大きさ（${engine.sizes.download}）が出てくる行（書き換えていない）：${staleLines.join('、')} 行目`);
+  checks.push(
+    '- 確かめ（test-coverage の 2 つと real-engine の 6 つ）が、この PR の先頭のコミットですべて通ると、engine-update-merge のワークフロー（`.github/workflows/engine-update-merge.yml`）が、この PR を merge してブランチを消す（issue #52）。どれかが落ちたら merge せず、落ちたチェックを、この PR にコメントで書く。直すコミットを足すと、確かめがまた動き、すべて通れば merge する。取り込まないときは、この PR を閉じる',
+  );
   sections.push('## 確かめること', checks.join('\n'), prMarker(engine.name, update.version));
   return `${sections.join('\n\n')}\n`;
+}
+
+/** 自動の merge（auto-merge.js）が、merge しなかったわけを書くコメントの見えない印（同じ先頭のコミットについて 2 回書かないために探す） */
+const mergeMarker = (sha) => `<!-- engine-update-merge: ${sha} -->`;
+
+/** チェックの結果（check run の conclusion）の名前。表にない結果は、そのまま出す */
+const CONCLUSION_NAMES = {
+  failure: '失敗',
+  cancelled: '止められた',
+  timed_out: '時間切れ',
+  action_required: '承認待ち',
+  neutral: '成功でも失敗でもない',
+  skipped: '飛ばされた',
+  stale: '古くなった',
+};
+
+/** コメントの頭に書く、先頭のコミット（短い形） */
+const shortSha = (sha) => sha.slice(0, 7);
+
+/** コメントの終わりに書く、merge する決まりと印 */
+function mergeCommentTail(sha) {
+  return [
+    '確かめ（test-coverage の 2 つと real-engine の 6 つ）がすべて通ると、engine-update-merge のワークフロー（`.github/workflows/engine-update-merge.yml`）が merge する（issue #52）。このコメントは、この先頭のコミットについては 1 回だけ書く。',
+    mergeMarker(sha),
+  ];
+}
+
+/** 確かめが落ちたときのコメント（failed は { name, conclusion, url } の並び） */
+function checksFailedComment(sha, failed) {
+  const rows = failed.map((check) => `| [${check.name}](${check.url}) | ${CONCLUSION_NAMES[check.conclusion] ?? check.conclusion} |`);
+  return `${[
+    `先頭のコミット ${shortSha(sha)} で、次の確かめが通らなかったので、自動では merge しない。`,
+    ['| 確かめ | 結果 |', '| :- | :- |', ...rows].join('\n'),
+    [
+      '- 直すときは、直すコミットをこの PR に足す。確かめがまた動き、すべて通れば merge する',
+      '- 一時的な失敗（配布物を落とせなかった、など）なら、落ちたジョブを動かし直す（Actions の画面の「Re-run failed jobs」）。すべて通れば merge する',
+      '- 取り込まないときは、この PR を閉じる',
+    ].join('\n'),
+    ...mergeCommentTail(sha),
+  ].join('\n\n')}\n`;
+}
+
+/** 確かめは通ったが、プラグインの版が main の版より新しくないときのコメント（next は、main の版の 3 つ目の数を 1 つ上げた版。作れないときは null） */
+function versionNotNewerComment(sha, { head, base, next }) {
+  const fix = next ? `\`.claude-plugin/plugin.json\` の版を ${next} にするコミット` : '`.claude-plugin/plugin.json` の版を main の版より新しくするコミット';
+  return `${[
+    `先頭のコミット ${shortSha(sha)} の確かめはすべて通ったが、この PR のプラグインの版（${head}）が、main のプラグインの版（${base}）より新しくないので、自動では merge しない。このまま merge すると、${base} を入れている人のプラグインの更新に、この変更が届かないため（この PR を作ったあとで、main でプラグインの版が上がったときに起こる）。`,
+    `${fix}をこの PR に足すと、確かめがまた動き、すべて通れば merge する。`,
+    ...mergeCommentTail(sha),
+  ].join('\n\n')}\n`;
+}
+
+/** 確かめは通ったが、merge できなかったときのコメント（message は GitHub の API が返した理由） */
+function mergeFailedComment(sha, message) {
+  return `${[
+    `先頭のコミット ${shortSha(sha)} の確かめはすべて通ったが、merge できなかった（${message}）。`,
+    'main とぶつかっているときは、PR の画面の「Resolve conflicts」で直す。直したコミットを足すと、確かめがまた動き、すべて通れば merge する。',
+    ...mergeCommentTail(sha),
+  ].join('\n\n')}\n`;
 }
 
 /** 古い版の自動の PR を閉じるときに書く文 */
@@ -174,4 +236,5 @@ function issueBody({ engine, release, version, problems }) {
 module.exports = {
   BRANCH_PREFIX, LABEL, LABEL_COLOR, LABEL_DESCRIPTION, ACTION, REASON, PROBLEM_TITLES,
   branchFor, prMarker, noticeMarker, formatJst, summaryLine, prTitle, commitMessage, prBody, closeComment, issueTitle, issueBody,
+  mergeMarker, CONCLUSION_NAMES, checksFailedComment, versionNotNewerComment, mergeFailedComment,
 };

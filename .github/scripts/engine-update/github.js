@@ -1,5 +1,5 @@
 /**
- * GitHub の REST API を、Node の fetch で呼ぶ小さな部品（依存を足さないため。engine-update の中だけで使う）
+ * GitHub の REST API を、Node の fetch で呼ぶ小さな部品（依存を足さないため。engine-update と、自動の PR の merge（auto-merge.js）で使う）
  *
  *   const github = createGitHub({ token, apiUrl })
  *     github.get(path)              GET して JSON を返す。2xx でなければ GitHubError を投げる
@@ -7,6 +7,8 @@
  *     github.getAll(path)           一覧を、応答の Link ヘッダーの next をたどって、すべて返す
  *     github.post(path, body)       POST して JSON を返す
  *     github.patch(path, body)      PATCH して JSON を返す
+ *     github.put(path, body)        PUT して JSON を返す（PR の merge）
+ *     github.delete(path)           DELETE する（ブランチを消す。応答に本文がなければ null）
  *     github.downloadText(url)      リリースの配布物（.7z.txt）を落として、文字で返す。トークンは送らない
  *
  * path は「/repos/（オーナー）/（名前）/…」の形（apiUrl のあと）。トークンがないときは、トークンを付けずに呼ぶ（公開のものだけ読める）。
@@ -88,6 +90,8 @@ function createGitHub({ token = '', apiUrl = API_URL } = {}) {
     getAll,
     post: (path, body) => call('POST', path, body),
     patch: (path, body) => call('PATCH', path, body),
+    put: (path, body) => call('PUT', path, body),
+    delete: (path) => call('DELETE', path),
     downloadText,
   };
 }

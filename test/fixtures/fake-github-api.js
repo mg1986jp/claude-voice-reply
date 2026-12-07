@@ -1,17 +1,22 @@
 /**
- * テストの中で動く偽の GitHub の REST API（engine-update の確かめに使う。node:http）
+ * テストの中で動く偽の GitHub の REST API（engine-update と、自動の PR の merge（auto-merge.js）の確かめに使う。node:http）
  *
- *   const api = await startFakeGitHubApi(t, { releases, refs, pulls, issues, labels, failures })
+ *   const api = await startFakeGitHubApi(t, { releases, refs, pulls, issues, labels, comments, checkRuns, contents, failures })
  *     api.url        つなぐ URL（http://127.0.0.1:<空いているポート>）。テストが終わると閉じる
  *     api.requests   届いた要求（{ method, path, query, token, body }。届いた順）
- *     api.state      今の中身（refs、refUpdates、pulls、issues、labels、comments、trees、commits）。テストが、作られたものを確かめる
- *                    refUpdates は、ブランチを付け替えた要求（{ name, sha, force }）の並び
+ *     api.state      今の中身（refs、refUpdates、pulls、issues、labels、comments、trees、commits、merges、dispatches）。
+ *                    テストが、作られたものを確かめる。refUpdates は、ブランチを付け替えた要求（{ name, sha, force }）の並び。
+ *                    merges は merge の要求（{ number, sha, merge_method }）、dispatches はワークフローを動かした要求（{ workflow, ref }）の並び
  *
  *   releases  リポジトリ（オーナー/名前）ごとの、リリースの一覧（API が返す形）。一覧は PAGE_SIZE ずつ返し、続きは Link ヘッダーで知らせる
  *   refs      ブランチの名前の並び
  *   pulls     PR（{ number, state, head: { ref, repo: { full_name } }, body, labels }）
  *   issues    issue（{ number, state, body, labels: [{ name }] }）
  *   labels    ラベルの名前の並び
+ *   comments  issue と PR のコメント（{ number, body }）
+ *   checkRuns コミットの sha ごとの、チェック（check run。{ id, name, status, conclusion, html_url, app: { id } }）の並び。
+ *             app_id を付けて読むと、その App のチェックだけを返す
+ *   contents  「パス@ref」ごとの、ファイルの中身（文字）。ref はブランチの名前かコミットの sha
  *   failures  「メソッド パス」か「メソッド パス トークン」ごとの、わざと返す失敗の status（例：{ 'POST /repos/o/r/issues/7/labels app-token': 403 }）
  *
  * 1 つのリポジトリの中身だけを持つ（どのリポジトリへの要求も、同じ中身を見る。リリースだけはリポジトリごと）。
@@ -46,8 +51,25 @@ const STATE_MATCHES = {
 };
 const byState = (query) => lookup(STATE_MATCHES, lookup(query, 'state', 'open'), STATE_MATCHES.open);
 
-async function startFakeGitHubApi(t, { releases = {}, refs = [], pulls = [], issues = [], labels = [], failures = {} } = {}) {
-  const state = { refs: [...refs], refUpdates: [], pulls: structuredClone(pulls), issues: structuredClone(issues), labels: [...labels], comments: [], trees: [], commits: [] };
+/** 本文のない応答（204） */
+const noContent = (res) => res.writeHead(204).end();
+
+/** app_id で読んだときは、その App のチェックだけを残す */
+const byApp = (query) => lookup({ '': () => true }, lookup(query, 'app_id', ''), (check) => String(check.app.id) === query.app_id);
+
+async function startFakeGitHubApi(t, { releases = {}, refs = [], pulls = [], issues = [], labels = [], comments = [], checkRuns = {}, contents = {}, failures = {} } = {}) {
+  const state = {
+    refs: [...refs],
+    refUpdates: [],
+    pulls: structuredClone(pulls),
+    issues: structuredClone(issues),
+    labels: [...labels],
+    comments: structuredClone(comments),
+    trees: [],
+    commits: [],
+    merges: [],
+    dispatches: [],
+  };
   const api = { url: '', requests: [], state };
   const numbers = [...state.pulls, ...state.issues].map((item) => item.number);
   let nextNumber = Math.max(0, ...numbers) + 1;
@@ -116,6 +138,8 @@ async function startFakeGitHubApi(t, { releases = {}, refs = [], pulls = [], iss
       item.labels.push(...body.labels.map((name) => ({ name })));
       json(res, 200, item.labels);
     }],
+    ['GET', /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/, ({ res, req, match, query }) =>
+      page(res, req, state.comments.filter((comment) => comment.number === Number(match[1])), query)],
     ['POST', /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/, ({ res, match, body }) => {
       state.comments.push({ number: Number(match[1]), body: body.body });
       json(res, 201, { id: state.comments.length });
@@ -127,6 +151,32 @@ async function startFakeGitHubApi(t, { releases = {}, refs = [], pulls = [], iss
     ['POST', /^\/repos\/[^/]+\/[^/]+\/labels$/, ({ res, body }) => {
       state.labels.push(body.name);
       json(res, 201, body);
+    }],
+    ['GET', /^\/repos\/[^/]+\/[^/]+\/commits\/([^/]+)\/check-runs$/, ({ res, match, query }) => {
+      const runs = lookup(checkRuns, match[1], []).filter(byApp(query));
+      json(res, 200, { total_count: runs.length, check_runs: runs });
+    }],
+    ['GET', /^\/repos\/[^/]+\/[^/]+\/contents\/(.+)$/, ({ res, match, query }) => {
+      const key = `${match[1]}@${lookup(query, 'ref', '')}`;
+      const found = () => json(res, 200, { path: match[1], encoding: 'base64', content: Buffer.from(contents[key]).toString('base64') });
+      lookup({ true: found }, String(Object.hasOwn(contents, key)), () => notFound(res))();
+    }],
+    ['PUT', /^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/merge$/, ({ res, match, body }) => {
+      const pull = findItem(Number(match[1]));
+      state.merges.push({ number: pull.number, ...body });
+      Object.assign(pull, { state: 'closed', merged: true });
+      json(res, 200, { sha: `merge-of-${body.sha}`, merged: true, message: 'Pull Request successfully merged' });
+    }],
+    ['DELETE', /^\/repos\/[^/]+\/[^/]+\/git\/refs\/heads\/(.+)$/, ({ res, match }) => {
+      const remove = () => {
+        state.refs = state.refs.filter((name) => name !== match[1]);
+        noContent(res);
+      };
+      lookup({ true: remove }, String(state.refs.includes(match[1])), () => json(res, 422, { message: 'Reference does not exist' }))();
+    }],
+    ['POST', /^\/repos\/[^/]+\/[^/]+\/actions\/workflows\/([^/]+)\/dispatches$/, ({ res, match, body }) => {
+      state.dispatches.push({ workflow: match[1], ...body });
+      noContent(res);
     }],
     ['ANY', /.*/, ({ res }) => notFound(res)],
   ];

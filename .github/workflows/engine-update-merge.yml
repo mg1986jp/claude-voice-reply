@@ -1,0 +1,91 @@
+# engine-update が作った自動の PR を、確かめがすべて通ったら merge する（issue #52）
+#
+# 確かめのワークフロー（test と real-engine）が終わるたびに動き、その PR の今の先頭のコミットで、8 つのチェック（test-coverage の 2 つと
+# real-engine の 6 つ）がすべて終わって成功していれば、GitHub App「mg1986jp-workflow-bot」のトークンで merge する（merge コミットの方法）。
+# 確かめた先頭のコミットを merge の sha に付けるので、確かめたあとで先頭が変わっていれば、GitHub が merge を断る。merge したらブランチを消し、
+# engine-update を動かす（自動の PR は 1 つずつ出すので、待っていたほかのエンジンの PR を、merge したあとの main から作る）。
+# どれかのチェックが落ちたら merge せず、落ちたチェックを PR にコメントで書く（同じ先頭のコミットについて 1 回だけ）。
+# 中身は .github/scripts/engine-update/auto-merge.js、決め方は issue #52 の「決めたこと」、使い方は .claude/CLAUDE.md の「自動の PR の merge」。
+#
+# workflow_run で動くワークフローは、このファイルが既定のブランチ（main）にあるときだけ動く（GitHub の決まり）。また、PR のブランチではなく
+# main のこのファイルとスクリプトが動き、Secrets を使える。そのため、PR のコードは取り出さず、動かさない（PR は API で読むだけ）。
+name: engine-update-merge
+
+on:
+  workflow_run:
+    # 確かめのワークフロー（それぞれのファイルの name:）。名前を変えたら、ここも変える。
+    # どちらかが終わるたびに動き、8 つのチェックがすべて終わっていなければ、何もせずに、もう片方が終わるのを待つ
+    workflows:
+      - test
+      - real-engine
+    types:
+      - completed
+    # 確かめのワークフローが動いたブランチ（PR のブランチ）が engine-update/ で始まるときだけ動く
+    branches:
+      - 'engine-update/**'
+
+# GITHUB_TOKEN の権限（ほかの権限は、書かないことで none になる）。merge とブランチを消すのは App のトークンでするので、contents: write は付けない
+permissions:
+  # スクリプトを取り出すのと、PR と main の plugin.json を読む
+  contents: read
+  # チェックの結果を読む
+  checks: read
+  # PR を読み、merge しないわけをコメントで書く
+  pull-requests: write
+  # merge したあとで、engine-update を動かす（workflow_dispatch）
+  actions: write
+
+# 同じ PR について 2 つ同時に動かさない（test と real-engine がほぼ同時に終わったときに、2 回 merge しようとしないため）。
+# 前の実行は止めずに待つ（あとの実行は、merge された PR を見て、何もしない）
+concurrency:
+  group: engine-update-merge-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    # このリポジトリのブランチの PR で動いた確かめだけ（フォークの PR は、ブランチの名前が engine-update/ で始まっても動かない）。
+    # スクリプトも同じことを確かめる
+    if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # action は commit のハッシュで固定し、版はコメントに書く（test.yml と同じ版）。取り出すのは main（PR のコードではない）
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # git の操作はしないので、トークンを残さない
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'
+          # 依存がなく、キャッシュするものがない
+          package-manager-cache: false
+      # merge するかを決める。GitHub は GITHUB_TOKEN で読み、merge しないと決めたときだけ、わけを PR にコメントで書く。
+      # PR の番号やブランチの名前は、run: に式で埋め込まず、スクリプトがイベントの JSON から読む（名前に入った文字をシェルに渡さないため）
+      - id: check
+        name: merge するかを決める
+        run: node .github/scripts/engine-update/auto-merge.js check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      # App のトークンは、merge するときだけ作る。権限は engine-update と同じく、contents: write（merge とブランチを消す）と
+      # pull-requests: write に絞る。値はリポジトリの Secrets の CLIENT_ID と CLIENT_PRIVATE_KEY（engine-update.yml を参照）
+      - id: app-token
+        name: App のトークンを作る（merge するときだけ）
+        if: ${{ steps.check.outputs.merge == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.CLIENT_ID }}
+          private-key: ${{ secrets.CLIENT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # 確かめた先頭のコミットを sha に付けて merge し、ブランチを消して、engine-update を動かす
+      - name: merge する
+        if: ${{ steps.check.outputs.merge == 'true' }}
+        run: node .github/scripts/engine-update/auto-merge.js merge
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_NUMBER: ${{ steps.check.outputs.number }}
+          HEAD_SHA: ${{ steps.check.outputs.sha }}
+          HEAD_BRANCH: ${{ steps.check.outputs.branch }}

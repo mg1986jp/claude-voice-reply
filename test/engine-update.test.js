@@ -467,6 +467,7 @@ describe('決め方（decide.js）', () => {
     assert.ok(decision.pr.body.includes('リリースノートに、ライセンスやクレジットに関わる言葉はない'));
     assert.ok(decision.pr.body.includes('リリースノートに、声が増えた行はない'));
     assert.ok(decision.pr.body.includes(`- \`.claude-plugin/plugin.json\` のプラグインの版を ${PLUGIN_VERSION} から ${NEXT_PLUGIN_VERSION} に上げた（merge すると、使う人のプラグインの更新で届く）`));
+    assert.ok(decision.pr.body.includes('engine-update-merge のワークフロー（`.github/workflows/engine-update-merge.yml`）が、この PR を merge してブランチを消す（issue #52）'));
     assert.ok(!decision.pr.body.includes('#52 で上げる'));
     assert.ok(decision.pr.body.endsWith(`${text.prMarker('aivisspeech', version)}\n`));
     assert.equal(
