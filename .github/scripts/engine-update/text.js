@@ -18,8 +18,8 @@ const LABEL_DESCRIPTION = 'エンジンの新しい版を取り込む自動の P
 
 /** 決めたこと（close は、同じ版の PR はもうあり、古い版の自動の PR を閉じ直すだけのとき） */
 const ACTION = { none: 'none', pr: 'pr', close: 'close', notify: 'notify', error: 'error' };
-/** 何もしない理由 */
-const REASON = { latest: 'latest', prExists: 'pr-exists', notified: 'notified' };
+/** 何もしない理由（waiting は、ほかのエンジンの自動の PR があるので、PR を作らずに待つとき。decide.js） */
+const REASON = { latest: 'latest', prExists: 'pr-exists', notified: 'notified', waiting: 'waiting' };
 
 /** 知らせる理由の見出し（asset-plan.js の PROBLEM の種類ごと） */
 const PROBLEM_TITLES = {
@@ -48,6 +48,11 @@ function summaryLine(decision) {
     [REASON.latest]: () => `${name}：表の版 ${current} が最新なので、何もしない（正式な版で一番大きい版：${latest ?? '見つからない'}）`,
     [REASON.prExists]: () => `${name}：${latest} の PR #${decision.existing.number}（${STATE_NAMES[decision.existing.state]}）がもうあるので、作らない`,
     [REASON.notified]: () => `${name}：${latest} の知らせ #${decision.existing.number}（${STATE_NAMES[decision.existing.state]}）がもうあるので、立てない`,
+    [REASON.waiting]: () => {
+      const { number, planned } = decision.waitingFor;
+      const other = planned ? `この実行で ${planned} の PR を作る` : `ほかのエンジンの自動の PR #${number} が開いている`;
+      return `${name}：${current} から ${latest} に上げる PR は、${other}ので、まだ作らない（自動の PR は 1 つずつ出す。その PR が merge されるか閉じられたあとの実行で作る）`;
+    },
     [ACTION.pr]: () => {
       const close = decision.pr.close.length > 0 ? `。開いている古い版の PR ${decision.pr.close.map((n) => `#${n}`).join('、')} は、新しい PR を案内して閉じる` : '';
       const branch = decision.pr.recreateBranch ? `ブランチ ${decision.pr.branch}。PR なしで残っていたブランチを作り直す` : `ブランチ ${decision.pr.branch}`;

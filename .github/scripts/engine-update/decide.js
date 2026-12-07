@@ -7,6 +7,9 @@
  *      同じ版の知らせ（本文の印が同じ issue）が、開いているものにも閉じたものにもあれば、立てない
  *   3. 知らせる理由がなければ、PR を作る。同じ版の PR（開いているものも閉じたものも）があれば、作らない。
  *      ただし、同じ版の PR が開いていて、同じエンジンの古い版の自動の PR も開いたままなら（前の実行で閉じるのに失敗したとき）、閉じ直す。
+ *      ほかのエンジンの自動の PR が開いているとき、この実行で先のエンジンの PR を作ると決めたときは、作らずに待つ（自動の PR は 1 つずつ出す。
+ *      issue #52。どの PR もプラグインの版を、PR を作るときの版の 3 つ目の数を 1 つ上げた版にするので、2 つ開くと同じ版になり、
+ *      あとから merge した PR の変更が、版を上げずに出てしまうため。待ったエンジンの PR は、先の PR が merge されたあとの実行で作る）。
  *      同じ版のブランチだけが残っていれば（前の実行で、ブランチを作ったあとに PR を作るのに失敗したとき）、ブランチを作り直して PR を作る。
  *      同じエンジンの古い版の自動の PR が開いていれば、新しい PR を作ったあとで閉じる（閉じる PR の番号を決めておく）
  *
@@ -58,8 +61,19 @@ function olderPulls(pulls, { engine, version, repo }) {
     .map((pull) => pull.number);
 }
 
-/** 同じ版の PR とブランチがあるかを確かめて、PR を作る決め（書き換えた catalog.js、README、plugin.json を含む）を作る */
-async function prDecision(found, { engine, release, assets, notes, catalogSource, readme, pluginJson, github, repo }) {
+/** ほかのエンジンの、開いている自動の PR の番号（このリポジトリのブランチで、名前が engine-update/ で始まり、このエンジンのものでない） */
+function otherEnginePulls(pulls, { engine, repo }) {
+  return pulls
+    .filter((pull) => pull.head?.repo?.full_name === repo && pull.head.ref.startsWith(text.BRANCH_PREFIX))
+    .filter((pull) => !pull.head.ref.startsWith(`${text.BRANCH_PREFIX}${engine.name}-`))
+    .map((pull) => pull.number);
+}
+
+/**
+ * 同じ版の PR とブランチがあるかを確かめて、PR を作る決め（書き換えた catalog.js、README、plugin.json を含む）を作る。
+ * plannedPull は、この実行で先のエンジンの PR を作ると決めたときの、そのエンジン（{ displayName }。ないときは null）
+ */
+async function prDecision(found, { engine, release, assets, notes, catalogSource, readme, pluginJson, plannedPull, github, repo }) {
   const version = release.version;
   const branch = text.branchFor(engine.name, version);
   const [owner] = repo.split('/');
@@ -72,10 +86,15 @@ async function prDecision(found, { engine, release, assets, notes, catalogSource
     if (left.length > 0) return { ...found, release, action: ACTION.close, existing: { number: open.number, state: open.state }, close: left };
     return { ...found, release, action: ACTION.none, reason: REASON.prExists, existing: { number: samePulls[0].number, state: samePulls[0].state } };
   }
+  // 自動の PR は 1 つずつ出す（ファイルの頭の説明の 3）。ほかのエンジンの自動の PR が開いているか、この実行で先のエンジンの PR を作るなら、待つ
+  const openPulls = await github.getAll(`/repos/${repo}/pulls?state=open&per_page=100`);
+  const [waitingNumber] = otherEnginePulls(openPulls, { engine, repo });
+  if (waitingNumber !== undefined) return { ...found, release, action: ACTION.none, reason: REASON.waiting, waitingFor: { number: waitingNumber } };
+  if (plannedPull) return { ...found, release, action: ACTION.none, reason: REASON.waiting, waitingFor: { planned: plannedPull.displayName } };
   // 同じ版の PR がないのに、同じ版のブランチがあるのは、前の実行で、ブランチを作ったあとに PR を作るのに失敗したとき。
   // そのまま止まらないよう、ブランチを、これから作るコミットに付け替えて（作り直して）PR を作る（残っていたブランチの中身は使わない）
   const recreateBranch = Boolean(await github.getOrNull(`/repos/${repo}/git/ref/heads/${branch}`));
-  const close = olderPulls(await github.getAll(`/repos/${repo}/pulls?state=open&per_page=100`), { engine, version, repo });
+  const close = olderPulls(openPulls, { engine, version, repo });
 
   const update = { version, files: assets.files, download: downloadSizeText(engine.sizes.download, assets.files) };
   const plugin = bumpPluginVersion(pluginJson);
@@ -103,8 +122,8 @@ async function prDecision(found, { engine, release, assets, notes, catalogSource
   };
 }
 
-/** 1 つのエンジンについて決める */
-async function decideEngine({ engine, catalogSource, readme, pluginJson, github, repo }) {
+/** 1 つのエンジンについて決める（plannedPull は prDecision() を参照） */
+async function decideEngine({ engine, catalogSource, readme, pluginJson, plannedPull = null, github, repo }) {
   const releases = await github.getAll(`/repos/${engine.repository}/releases?per_page=100`);
   const latest = pickLatest(releases);
   const found = {
@@ -121,15 +140,19 @@ async function decideEngine({ engine, catalogSource, readme, pluginJson, github,
   const notes = scanNotes(latest.body);
   const problems = [...assets.problems, ...notes.licenseLines.map((line) => ({ kind: PROBLEM.license, platform: null, detail: line }))];
   if (problems.length > 0) return notifyDecision(found, { engine, release, problems, github, repo });
-  return prDecision(found, { engine, release, assets, notes, catalogSource, readme, pluginJson, github, repo });
+  return prDecision(found, { engine, release, assets, notes, catalogSource, readme, pluginJson, plannedPull, github, repo });
 }
 
-/** すべてのエンジンについて決める。1 つのエンジンで失敗しても、ほかのエンジンは決める（失敗したエンジンは ACTION.error） */
+/**
+ * すべてのエンジンについて、表の順に決める。1 つのエンジンで失敗しても、ほかのエンジンは決める（失敗したエンジンは ACTION.error）。
+ * 先のエンジンの PR を作ると決めたら、あとのエンジンの PR は作らずに待つ（自動の PR は 1 つずつ出す。ファイルの頭の説明の 3）
+ */
 async function decideAll({ engines, ...context }) {
   const decisions = [];
   for (const engine of engines) {
+    const plannedPull = decisions.find((decision) => decision.action === ACTION.pr) ?? null;
     try {
-      decisions.push(await decideEngine({ engine, ...context }));
+      decisions.push(await decideEngine({ engine, ...context, plannedPull }));
     } catch (err) {
       decisions.push({ engine: engine.name, displayName: engine.displayName, current: engine.version, latest: null, warnings: [], action: ACTION.error, message: err.message });
     }

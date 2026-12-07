@@ -596,12 +596,11 @@ describe('決め方（decide.js）', () => {
     assert.equal((await decide(AIVIS, clean)).pr.recreateBranch, false);
   });
 
-  test('同じエンジンの古い版の自動の PR が開いていれば、閉じる PR に入れる（ほかのエンジン、ほかのリポジトリ、版でないブランチ、新しい版は入れない）', async (t) => {
+  test('同じエンジンの古い版の自動の PR が開いていれば、閉じる PR に入れる（ほかのリポジトリ、版でないブランチ、新しい版は入れない）', async (t) => {
     const [older, version, newer] = [AIVIS.version, newerVersion(AIVIS.version, 2), newerVersion(AIVIS.version, 3)];
     const pulls = [
       autoPull(11, AIVIS, older),
       autoPull(12, AIVIS, newerVersion(AIVIS.version)),
-      autoPull(13, VOICEVOX, VOICEVOX.version),
       autoPull(14, AIVIS, older, { repo: 'someone/claude-voice-reply' }),
       { ...autoPull(15, AIVIS, older), head: { ref: 'engine-update/aivisspeech-next', repo: { full_name: REPO } } },
       autoPull(16, AIVIS, newer),
@@ -613,6 +612,51 @@ describe('決め方（decide.js）', () => {
     assert.equal(decision.action, text.ACTION.pr);
     assert.deepEqual(decision.pr.close, [11, 12]);
     assert.match(text.summaryLine(decision), /開いている古い版の PR #11、#12 は、新しい PR を案内して閉じる/);
+  });
+
+  test('自動の PR は 1 つずつ出す：ほかのエンジンの自動の PR が開いていれば、PR を作らずに待つ（同じ版の PR がもうあるときは、そちらを出す）', async (t) => {
+    const version = newerVersion(AIVIS.version);
+    const releasesFor = { aivisspeech: freshReleases };
+    const { api, github } = await startGitHub(t, { releasesFor, pulls: [autoPull(13, VOICEVOX, newerVersion(VOICEVOX.version))] });
+    const decision = await decide(AIVIS, github);
+    assert.deepEqual([decision.action, decision.reason, decision.waitingFor], [text.ACTION.none, text.REASON.waiting, { number: 13 }]);
+    assert.equal(decision.latest, version);
+    assert.equal(
+      text.summaryLine(decision),
+      `AivisSpeech Engine：${AIVIS.version} から ${version} に上げる PR は、ほかのエンジンの自動の PR #13 が開いているので、まだ作らない（自動の PR は 1 つずつ出す。その PR が merge されるか閉じられたあとの実行で作る）`,
+    );
+    assert.deepEqual(writes(api), []);
+    // 同じ版の PR がもうあれば、待つことより先に、そちらを出す
+    const { github: existing } = await startGitHub(t, { releasesFor, pulls: [autoPull(9, AIVIS, version), autoPull(13, VOICEVOX, newerVersion(VOICEVOX.version))] });
+    assert.equal((await decide(AIVIS, existing)).reason, text.REASON.prExists);
+  });
+
+  test('自動の PR は 1 つずつ出す：同じエンジンの古い版の PR、閉じた PR、ほかのリポジトリ、engine-update/ でないブランチの PR では待たない', async (t) => {
+    const pulls = [
+      autoPull(11, AIVIS, AIVIS.version),
+      autoPull(13, VOICEVOX, newerVersion(VOICEVOX.version), { state: 'closed' }),
+      autoPull(14, VOICEVOX, newerVersion(VOICEVOX.version), { repo: 'someone/claude-voice-reply' }),
+      { ...autoPull(15, VOICEVOX, newerVersion(VOICEVOX.version)), head: { ref: 'feature/engine-update/voicevox', repo: { full_name: REPO } } },
+    ];
+    const { github } = await startGitHub(t, { releasesFor: { aivisspeech: freshReleases }, pulls });
+    const decision = await decide(AIVIS, github);
+    assert.equal(decision.action, text.ACTION.pr);
+    assert.deepEqual(decision.pr.close, [11]);
+  });
+
+  test('自動の PR は 1 つずつ出す：同じ実行で、表の先のエンジンの PR を作ると決めたら、あとのエンジンは待つ（先のエンジンが PR を作らなければ待たない）', async (t) => {
+    const { api, github } = await startGitHub(t, { releasesFor: { aivisspeech: freshReleases, voicevox: freshReleases } });
+    const [aivis, voicevox] = await decideBoth(github);
+    assert.equal(aivis.action, text.ACTION.pr);
+    assert.deepEqual([voicevox.action, voicevox.reason, voicevox.waitingFor], [text.ACTION.none, text.REASON.waiting, { planned: AIVIS.displayName }]);
+    assert.equal(
+      text.summaryLine(voicevox),
+      `VOICEVOX ENGINE：${VOICEVOX.version} から ${newerVersion(VOICEVOX.version)} に上げる PR は、この実行で AivisSpeech Engine の PR を作るので、まだ作らない（自動の PR は 1 つずつ出す。その PR が merge されるか閉じられたあとの実行で作る）`,
+    );
+    assert.deepEqual(writes(api), []);
+    // 先のエンジンが最新なら、あとのエンジンの PR を作る
+    const { github: onlyVoicevox } = await startGitHub(t, { releasesFor: { voicevox: freshReleases } });
+    assert.deepEqual((await decideBoth(onlyVoicevox)).map((d) => d.action), [text.ACTION.none, text.ACTION.pr]);
   });
 
   test('plugin.json の版が 数字.数字.数字 でなければ、PR を作るエンジンは決められなかったことにする（ほかのエンジンは決める）', async (t) => {
@@ -872,6 +916,20 @@ describe('入り口（check-updates.js）', () => {
     assert.ok(summary.startsWith('## エンジンの新しい版（試し。PR も issue も作らない）'));
     assert.ok(summary.includes(`| AivisSpeech Engine | ${AIVIS.version} | ${version} | ${prLine.split('：').slice(1).join('：')} |`));
     assert.ok(summary.includes('<details><summary>AivisSpeech Engine の PR で書き換える差分</summary>'));
+    assert.deepEqual(writes(api), []);
+  });
+
+  test('decide：2 つのエンジンに新しい版があれば、先のエンジンの PR の差分だけを出し、あとのエンジンは待つと出す', async (t) => {
+    const dir = makeWorkDir(t);
+    const { api } = await startGitHub(t, { releasesFor: { aivisspeech: fresh, voicevox: fresh } });
+    const log = collect();
+    assert.equal(await main(['decide', '--plan', path.join(dir, 'plan.json')], envFor(api, dir), log), 0);
+    const waiting = `VOICEVOX ENGINE：${VOICEVOX.version} から ${newerVersion(VOICEVOX.version)} に上げる PR は、この実行で AivisSpeech Engine の PR を作るので、まだ作らない（自動の PR は 1 つずつ出す。その PR が merge されるか閉じられたあとの実行で作る）`;
+    assert.ok(log.lines.includes(waiting));
+    assert.deepEqual(log.lines.filter((line) => line.startsWith('::group::')), ['::group::AivisSpeech Engine の PR で書き換える差分']);
+    assert.equal(fs.readFileSync(path.join(dir, 'output'), 'utf8'), 'pr=true\nissue=false\n');
+    const summary = fs.readFileSync(path.join(dir, 'summary'), 'utf8');
+    assert.ok(summary.includes(`| VOICEVOX ENGINE | ${VOICEVOX.version} | ${newerVersion(VOICEVOX.version)} | ${waiting.split('：').slice(1).join('：')} |`));
     assert.deepEqual(writes(api), []);
   });
 
