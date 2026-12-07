@@ -2,7 +2,7 @@
 /**
  * エンジンの新しい版を見つけ、表を書き換えた PR か、取り込めないときの知らせの issue を作る（issue #51。.github/workflows/engine-update.yml が動かす）
  *
- *   node .github/scripts/engine-update/check-updates.js decide --plan （書き出すファイル） [--wait-days （日数。初期値 7）]
+ *   node .github/scripts/engine-update/check-updates.js decide --plan （書き出すファイル）
  *   node .github/scripts/engine-update/check-updates.js apply --plan （decide が書いたファイル）
  *
  * decide：エンジンごとに「何もしない」「PR を作る」「知らせる」を決め（decide.js）、結果をログとジョブの概要に出し、決めたことを
@@ -39,19 +39,11 @@ const { loadCatalog } = require('./rewrite');
 const text = require('./text');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
-const DEFAULT_WAIT_DAYS = 7;
 
 /** 足りない環境変数があれば失敗にする */
 function required(env, name) {
   if (!env[name]) throw new Error(`環境変数 ${name} がない`);
   return env[name];
-}
-
-/** 待つ日数（空なら初期値）。0 以上の整数でなければ失敗にする */
-function parseWaitDays(value) {
-  if (value === undefined || value === '') return DEFAULT_WAIT_DAYS;
-  if (!/^\d+$/.test(value)) throw new Error(`待つ日数（${value}）が 0 以上の整数でない`);
-  return Number(value);
 }
 
 /**
@@ -74,10 +66,10 @@ function diffOf(file, before, after) {
 }
 
 /** ジョブの概要（GITHUB_STEP_SUMMARY）に書く文 */
-function summaryMarkdown({ decisions, diffs, waitDays, apply }) {
+function summaryMarkdown({ decisions, diffs, apply }) {
   const rows = decisions.map((d) => `| ${d.displayName} | ${d.current} | ${d.latest ?? '見つからない'} | ${text.summaryLine(d).split('：').slice(1).join('：')} |`);
   const lines = [
-    `## エンジンの新しい版（待つ日数 ${waitDays} 日・${apply ? 'このあと、決めたとおりに作る' : '試し。PR も issue も作らない'}）`,
+    `## エンジンの新しい版（${apply ? 'このあと、決めたとおりに作る' : '試し。PR も issue も作らない'}）`,
     '',
     '| エンジン | 表の版 | 正式な版で一番大きい版 | 決めたこと |',
     '| :- | :- | :- | :- |',
@@ -92,7 +84,6 @@ function summaryMarkdown({ decisions, diffs, waitDays, apply }) {
 async function decideCommand(options, env, log) {
   const planFile = options.plan;
   if (!planFile) throw new Error('--plan （書き出すファイル）がない');
-  const waitDays = parseWaitDays(options['wait-days']);
   const repo = required(env, 'GITHUB_REPOSITORY');
   const baseSha = required(env, 'GITHUB_SHA');
   const baseBranch = required(env, 'BASE_BRANCH');
@@ -101,8 +92,8 @@ async function decideCommand(options, env, log) {
   const readme = fs.readFileSync(path.join(REPO_ROOT, README_PATH), 'utf8');
   const github = createGitHub({ token: env.GITHUB_TOKEN, apiUrl: env.GITHUB_API_URL || API_URL });
 
-  log(`待つ日数：${waitDays} 日。${apply ? 'このあと、決めたとおりに作る' : '試し（PR も issue も作らない）'}`);
-  const decisions = await decideAll({ engines: loadCatalog(catalogSource).ENGINES, catalogSource, readme, github, repo, now: Date.now(), waitDays });
+  log(apply ? 'このあと、決めたとおりに作る' : '試し（PR も issue も作らない）');
+  const decisions = await decideAll({ engines: loadCatalog(catalogSource).ENGINES, catalogSource, readme, github, repo });
   const originals = { [CATALOG_PATH]: catalogSource, [README_PATH]: readme };
   const diffs = [];
   for (const decision of decisions) {
@@ -117,10 +108,10 @@ async function decideCommand(options, env, log) {
     log('::endgroup::');
   }
 
-  fs.writeFileSync(planFile, `${JSON.stringify({ waitDays, repo, baseSha, baseBranch, decisions }, null, 2)}\n`);
+  fs.writeFileSync(planFile, `${JSON.stringify({ repo, baseSha, baseBranch, decisions }, null, 2)}\n`);
   const has = (action) => decisions.some((decision) => decision.action === action);
   if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `pr=${has(text.ACTION.pr) || has(text.ACTION.close)}\nissue=${has(text.ACTION.notify)}\n`);
-  if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, summaryMarkdown({ decisions, diffs, waitDays, apply }));
+  if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, summaryMarkdown({ decisions, diffs, apply }));
   return has(text.ACTION.error) ? 1 : 0;
 }
 
@@ -140,9 +131,9 @@ const COMMANDS = { decide: decideCommand, apply: applyCommand };
 /** 入り口。終了コードを返す（失敗は ::error を出して 1） */
 async function main(argv, env = process.env, log = console.log) {
   try {
-    const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { plan: { type: 'string' }, 'wait-days': { type: 'string' } } });
+    const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { plan: { type: 'string' } } });
     const command = Object.hasOwn(COMMANDS, positionals[0] ?? '') ? COMMANDS[positionals[0]] : null;
-    if (!command || positionals.length !== 1) throw new Error(`使い方：check-updates.js decide|apply --plan （ファイル） [--wait-days （日数）]（受け取ったもの：${argv.join(' ')}）`);
+    if (!command || positionals.length !== 1) throw new Error(`使い方：check-updates.js decide|apply --plan （ファイル）（受け取ったもの：${argv.join(' ')}）`);
     return await command(values, env, log);
   } catch (err) {
     log(`::error title=engine-update::${err.message}`);
@@ -156,4 +147,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, parseWaitDays, diffOf, DEFAULT_WAIT_DAYS };
+module.exports = { main, diffOf };

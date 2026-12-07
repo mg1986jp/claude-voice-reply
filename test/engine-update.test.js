@@ -21,11 +21,11 @@ const { makeWorkDir, lookup } = require('./helpers');
 const SCRIPTS = path.join(__dirname, '..', '.github', 'scripts', 'engine-update');
 const { applyPlan } = require(path.join(SCRIPTS, 'apply'));
 const { planAssets, downloadSizeText, PROBLEM } = require(path.join(SCRIPTS, 'asset-plan'));
-const { main, parseWaitDays, diffOf } = require(path.join(SCRIPTS, 'check-updates'));
+const { main, diffOf } = require(path.join(SCRIPTS, 'check-updates'));
 const { decideEngine, decideAll } = require(path.join(SCRIPTS, 'decide'));
 const { createGitHub } = require(path.join(SCRIPTS, 'github'));
 const { scanNotes } = require(path.join(SCRIPTS, 'notes'));
-const { pickLatest, compareVersions, oddTags, ageOf, DAY_MS } = require(path.join(SCRIPTS, 'releases'));
+const { pickLatest, compareVersions, oddTags } = require(path.join(SCRIPTS, 'releases'));
 const { rewriteCatalog, rewriteReadme, staleSizeLines, loadCatalog, verifyCatalog, replaceOnce } = require(path.join(SCRIPTS, 'rewrite'));
 const text = require(path.join(SCRIPTS, 'text'));
 
@@ -33,7 +33,9 @@ const REPO = 'mg1986jp/claude-voice-reply';
 const ROOT = path.join(__dirname, '..');
 const CATALOG_SOURCE = fs.readFileSync(path.join(ROOT, 'scripts', 'engines', 'catalog.js'), 'utf8');
 const README = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+/** リリースの出た日時を作るもとの時刻と、1 日の長さ（engine-update は出てからの日数を見ないが、リリースの並びを作るのに使う） */
 const NOW = Date.parse('2026-12-14T00:00:00Z');
+const DAY_MS = 24 * 60 * 60 * 1000;
 const WORKFLOW_TOKEN = 'workflow-token';
 const APP_TOKEN = 'app-token';
 const BASE_SHA = 'base-sha';
@@ -52,7 +54,7 @@ const count = (haystack, needle) => haystack.split(needle).length - 1;
 
 /**
  * エンジンの表の配布物の形のまま、version の正式なリリース（API が返す形）と、偽の GitHub が返す .7z.txt の中身を作る。
- *   daysAgo     出てからの日数（now から数える）
+ *   daysAgo     出てからの日数（NOW から数える）
  *   sizeFactor  配布物の大きさの合計を、表の版の何倍にするか
  *   splits      OS と CPU ごとの、分けるファイルの数（書かなければ表と同じ数）
  *   lists       OS と CPU ごとの、.7z.txt の中身（書かなければ、分けたファイルの名前を並べたもの）
@@ -60,7 +62,7 @@ const count = (haystack, needle) => haystack.split(needle).length - 1;
  *   digests     配布物の名前ごとの digest（書かなければ sha256 の形）
  *   body        リリースノート
  */
-function buildRelease(engine, version, downloadUrl, { now = NOW, daysAgo = 10, sizeFactor = 1.01, splits = {}, lists = {}, omit = [], digests = {}, body = '* 不具合を修正' } = {}) {
+function buildRelease(engine, version, downloadUrl, { daysAgo = 10, sizeFactor = 1.01, splits = {}, lists = {}, omit = [], digests = {}, body = '* 不具合を修正' } = {}) {
   const assets = [];
   const files = {};
   for (const [platform, asset] of Object.entries(engine.assets)) {
@@ -76,7 +78,7 @@ function buildRelease(engine, version, downloadUrl, { now = NOW, daysAgo = 10, s
     tag_name: version,
     draft: false,
     prerelease: false,
-    published_at: new Date(now - daysAgo * DAY_MS).toISOString(),
+    published_at: new Date(NOW - daysAgo * DAY_MS).toISOString(),
     html_url: `https://github.com/${engine.repository}/releases/tag/${version}`,
     body,
     assets: assets.filter((asset) => !omit.includes(asset.name)),
@@ -110,8 +112,7 @@ async function startGitHub(t, { releasesFor = {}, ...apiState } = {}) {
 }
 
 /** 1 つのエンジンについて決める（表と README は本物のもの） */
-const decide = (engine, github, { waitDays = 7, now = NOW } = {}) =>
-  decideEngine({ engine, catalogSource: CATALOG_SOURCE, readme: README, github, repo: REPO, now, waitDays });
+const decide = (engine, github) => decideEngine({ engine, catalogSource: CATALOG_SOURCE, readme: README, github, repo: REPO });
 
 const writes = (api) => api.requests.filter((request) => request.method !== 'GET');
 
@@ -162,15 +163,6 @@ describe('版の選び方（releases.js）', () => {
     const list = [latest, release('v1.4.0', '2026-12-10T00:00:00Z'), release('old-tag', '2026-01-01T00:00:00Z'), release('1.5.0-dev', '2026-12-11T00:00:00Z', { prerelease: true })];
     assert.deepEqual(oddTags(list, latest), ['v1.4.0']);
     assert.deepEqual(oddTags([release('v1.0.0', '2026-01-01T00:00:00Z')], null), ['v1.0.0']);
-  });
-
-  test('出てからちょうど待つ日数たてば取り込み、1 ミリ秒でも足りなければ待つ（待つ日数 0 なら、出てすぐに取り込む）', () => {
-    const published = Date.parse('2026-12-04T20:51:19Z');
-    const latest = release('1.3.1', new Date(published).toISOString());
-    assert.deepEqual(ageOf(latest, published + 7 * DAY_MS, 7), { publishedAt: published, readyAt: published + 7 * DAY_MS, ready: true, days: 7 });
-    assert.equal(ageOf(latest, published + 7 * DAY_MS - 1, 7).ready, false);
-    assert.equal(ageOf(latest, published + 7 * DAY_MS - 1, 7).days, 6);
-    assert.equal(ageOf(latest, published, 0).ready, true);
   });
 });
 
@@ -412,19 +404,17 @@ describe('決め方（decide.js）', () => {
     assert.match(text.summaryLine(decision), /正式な版で一番大きい版：見つからない/);
   });
 
-  test('一番大きい版がまだ待つ日数たっていなければ、何もしない（それより古い新しい版に戻って選ばない）。待つ日数 0 なら PR を作る', async (t) => {
+  test('出たばかりの版でも、待たずに取り込む（表の版より新しい版が 2 つあれば、出た日に関わらず、一番大きい版の PR を作る）', async (t) => {
     const [middle, newest] = [newerVersion(AIVIS.version), newerVersion(AIVIS.version, 2)];
-    const releasesFor = { aivisspeech: (engine, url) => [buildRelease(engine, middle, url, { daysAgo: 10 }), buildRelease(engine, newest, url, { daysAgo: 2 }), currentRelease(engine, url)] };
+    const releasesFor = { aivisspeech: (engine, url) => [buildRelease(engine, middle, url, { daysAgo: 10 }), buildRelease(engine, newest, url, { daysAgo: 0 }), currentRelease(engine, url)] };
     const { github } = await startGitHub(t, { releasesFor });
-    const waiting = await decide(AIVIS, github);
-    assert.equal(waiting.action, text.ACTION.none);
-    assert.equal(waiting.reason, text.REASON.waiting);
-    assert.equal(waiting.latest, newest);
-    assert.equal(waiting.release.readyAt, NOW - 2 * DAY_MS + 7 * DAY_MS);
-    assert.match(text.summaryLine(waiting), new RegExp(`${newest}（.* JST に出た）は、出てから 7 日たっていないので、何もしない（.* JST から取り込む）`));
-    const now = await decide(AIVIS, github, { waitDays: 0 });
-    assert.equal(now.action, text.ACTION.pr);
-    assert.equal(now.latest, newest);
+    const decision = await decide(AIVIS, github);
+    assert.equal(decision.action, text.ACTION.pr);
+    assert.equal(decision.latest, newest);
+    assert.equal(decision.pr.branch, text.branchFor('aivisspeech', newest));
+    assert.equal(decision.release.publishedAt, NOW);
+    assert.ok(decision.pr.body.includes(`（${text.formatJst(NOW)} に出た）`));
+    assert.ok(!decision.pr.body.includes('日たっている'));
   });
 
   test('決まりに当たらなければ、表と README を書き換えた PR を作ると決める（本文に配布物と決まりに当てた結果を書く）', async (t) => {
@@ -592,7 +582,7 @@ describe('決め方（decide.js）', () => {
 
   test('1 つのエンジンで決められなくても、ほかのエンジンは決める（決められなかったエンジンは error）', async (t) => {
     const { github } = await startGitHub(t, { failures: { [`GET /repos/${AIVIS.repository}/releases`]: 500 } });
-    const decisions = await decideAll({ engines: ENGINES, catalogSource: CATALOG_SOURCE, readme: README, github, repo: REPO, now: NOW, waitDays: 7 });
+    const decisions = await decideAll({ engines: ENGINES, catalogSource: CATALOG_SOURCE, readme: README, github, repo: REPO });
     assert.deepEqual(decisions.map((d) => [d.engine, d.action]), [['aivisspeech', text.ACTION.error], ['voicevox', text.ACTION.none]]);
     assert.match(decisions[0].message, /GitHub の API（GET \/repos\/Aivis-Project\/AivisSpeech-Engine\/releases\?per_page=100）が 500 を返した：injected failure/);
     assert.match(text.summaryLine(decisions[0]), /AivisSpeech Engine：決められなかった（GitHub の API/);
@@ -609,8 +599,8 @@ describe('決め方（decide.js）', () => {
 describe('作り方（apply.js）', () => {
   /** decide で決めたこと（plan）を作る */
   async function planFor(github) {
-    const decisions = await decideAll({ engines: ENGINES, catalogSource: CATALOG_SOURCE, readme: README, github, repo: REPO, now: NOW, waitDays: 7 });
-    return { waitDays: 7, repo: REPO, baseSha: BASE_SHA, baseBranch: 'main', decisions };
+    const decisions = await decideAll({ engines: ENGINES, catalogSource: CATALOG_SOURCE, readme: README, github, repo: REPO });
+    return { repo: REPO, baseSha: BASE_SHA, baseBranch: 'main', decisions };
   }
   const logs = () => {
     const lines = [];
@@ -809,8 +799,8 @@ describe('入り口（check-updates.js）', () => {
     log.lines = lines;
     return log;
   };
-  /** 今の時刻から数えて、出てから 10 日たった新しい版（入り口は Date.now() で決めるため） */
-  const fresh = (engine, url) => [buildRelease(engine, newerVersion(engine.version), url, { now: Date.now() }), currentRelease(engine, url)];
+  /** 表の版より新しい版（PR を作ると決まる） */
+  const fresh = (engine, url) => [buildRelease(engine, newerVersion(engine.version), url), currentRelease(engine, url)];
 
   test('decide：決めた結果と、PR で書き換える差分を出し、plan と出力を書く。GitHub には何も書かない', async (t) => {
     const dir = makeWorkDir(t);
@@ -819,7 +809,7 @@ describe('入り口（check-updates.js）', () => {
     const planFile = path.join(dir, 'plan.json');
     assert.equal(await main(['decide', '--plan', planFile], envFor(api, dir), log), 0);
     const version = newerVersion(AIVIS.version);
-    assert.equal(log.lines[0], '待つ日数：7 日。試し（PR も issue も作らない）');
+    assert.equal(log.lines[0], '試し（PR も issue も作らない）');
     assert.ok(log.lines.includes(`AivisSpeech Engine：${AIVIS.version} から ${version} に上げる PR を作る（ブランチ engine-update/aivisspeech-${version}）`));
     assert.ok(log.lines.includes(`VOICEVOX ENGINE：表の版 ${VOICEVOX.version} が最新なので、何もしない（正式な版で一番大きい版：${VOICEVOX.version}）`));
     assert.ok(log.lines.includes('::group::AivisSpeech Engine の PR で書き換える差分'));
@@ -827,26 +817,27 @@ describe('入り口（check-updates.js）', () => {
     assert.ok(log.lines.includes(`+    version: '${version}',`));
     assert.ok(log.lines.includes('--- a/README.md'));
     const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
-    assert.deepEqual([plan.waitDays, plan.repo, plan.baseSha, plan.baseBranch], [7, REPO, BASE_SHA, 'main']);
+    assert.deepEqual(Object.keys(plan), ['repo', 'baseSha', 'baseBranch', 'decisions']);
+    assert.deepEqual([plan.repo, plan.baseSha, plan.baseBranch], [REPO, BASE_SHA, 'main']);
     assert.deepEqual(plan.decisions.map((d) => d.action), [text.ACTION.pr, text.ACTION.none]);
     assert.equal(fs.readFileSync(path.join(dir, 'output'), 'utf8'), 'pr=true\nissue=false\n');
     const summary = fs.readFileSync(path.join(dir, 'summary'), 'utf8');
-    assert.ok(summary.startsWith('## エンジンの新しい版（待つ日数 7 日・試し。PR も issue も作らない）'));
+    assert.ok(summary.startsWith('## エンジンの新しい版（試し。PR も issue も作らない）'));
     assert.ok(summary.includes(`| AivisSpeech Engine | ${AIVIS.version} | ${version} | ${AIVIS.version} から ${version} に上げる PR を作る（ブランチ engine-update/aivisspeech-${version}） |`));
     assert.ok(summary.includes('<details><summary>AivisSpeech Engine の PR で書き換える差分</summary>'));
     assert.deepEqual(writes(api), []);
   });
 
-  test('decide：待つ日数を受け取り、APPLY が true なら、このあと作ると出す。出力の環境変数がなければ書かない', async (t) => {
+  test('decide：APPLY が true なら、このあと作ると出す。出力の環境変数がなければ書かない', async (t) => {
     const dir = makeWorkDir(t);
     const { api } = await startGitHub(t, { releasesFor: { aivisspeech: fresh } });
     const log = collect();
     const env = { ...envFor(api, dir, { APPLY: 'true' }), GITHUB_OUTPUT: '' };
-    assert.equal(await main(['decide', '--plan', path.join(dir, 'plan.json'), '--wait-days', '30'], env, log), 0);
-    assert.equal(log.lines[0], '待つ日数：30 日。このあと、決めたとおりに作る');
-    assert.match(log.lines[1], /出てから 30 日たっていないので、何もしない/);
+    assert.equal(await main(['decide', '--plan', path.join(dir, 'plan.json')], env, log), 0);
+    assert.equal(log.lines[0], 'このあと、決めたとおりに作る');
+    assert.match(log.lines[1], /に上げる PR を作る/);
     assert.deepEqual(fs.readdirSync(dir).sort(), ['plan.json', 'summary']);
-    assert.ok(fs.readFileSync(path.join(dir, 'summary'), 'utf8').startsWith('## エンジンの新しい版（待つ日数 30 日・このあと、決めたとおりに作る）'));
+    assert.ok(fs.readFileSync(path.join(dir, 'summary'), 'utf8').startsWith('## エンジンの新しい版（このあと、決めたとおりに作る）'));
   });
 
   test('decide：古い版の PR を閉じ直すだけのときも、App のトークンが要ると出力に書く（pr=true）', async (t) => {
@@ -871,7 +862,7 @@ describe('入り口（check-updates.js）', () => {
 
   test('decide：タグの形が違う正式なリリースは、::warning で出す', async (t) => {
     const dir = makeWorkDir(t);
-    const odd = (engine, url) => [currentRelease(engine, url), buildRelease(engine, 'v99.0.0', url, { now: Date.now(), daysAgo: 1 })];
+    const odd = (engine, url) => [currentRelease(engine, url), buildRelease(engine, 'v99.0.0', url, { daysAgo: 1 })];
     const { api } = await startGitHub(t, { releasesFor: { voicevox: odd } });
     const log = collect();
     assert.equal(await main(['decide', '--plan', path.join(dir, 'plan.json')], envFor(api, dir), log), 0);
@@ -900,7 +891,7 @@ describe('入り口（check-updates.js）', () => {
     assert.deepEqual(noToken.lines, ['::error title=engine-update::AivisSpeech Engine：PR を作るのに失敗した（App のトークン（APP_TOKEN）がない）']);
   });
 
-  test('使い方が違うとき、環境変数や待つ日数が足りないときは、::error を出して 1 を返す', async (t) => {
+  test('使い方が違うとき（なくした --wait-days を含む）、環境変数が足りないときは、::error を出して 1 を返す', async (t) => {
     const dir = makeWorkDir(t);
     const api = { url: 'http://127.0.0.1:9' };
     const env = envFor(api, dir);
@@ -910,7 +901,7 @@ describe('入り口（check-updates.js）', () => {
       [['decide', 'apply', '--plan', 'x'], env, /使い方：/],
       [['decide'], env, /--plan （書き出すファイル）がない/],
       [['apply'], env, /--plan （decide が書いたファイル）がない/],
-      [['decide', '--plan', 'x', '--wait-days=-1'], env, /待つ日数（-1）が 0 以上の整数でない/],
+      [['decide', '--plan', 'x', '--wait-days', '0'], env, /Unknown option '--wait-days'/],
       [['decide', '--plan', 'x'], { ...env, GITHUB_SHA: '' }, /環境変数 GITHUB_SHA がない/],
       [['decide', '--unknown'], env, /Unknown option/],
     ];
@@ -919,11 +910,6 @@ describe('入り口（check-updates.js）', () => {
       assert.equal(await main(argv, caseEnv, log), 1, argv.join(' '));
       assert.match(log.lines.join('\n'), new RegExp(`::error title=engine-update::${message.source}`), argv.join(' '));
     }
-  });
-
-  test('待つ日数は、空なら 7、0 以上の整数ならその数で、ほかは失敗にする', () => {
-    assert.deepEqual([parseWaitDays(undefined), parseWaitDays(''), parseWaitDays('0'), parseWaitDays('14')], [7, 7, 0, 14]);
-    for (const value of ['-1', '1.5', '七', ' 7']) assert.throws(() => parseWaitDays(value), /0 以上の整数でない/, value);
   });
 
   test('差分は git diff の形で出し、同じなら空（改行は LF にそろえて比べる）', () => {

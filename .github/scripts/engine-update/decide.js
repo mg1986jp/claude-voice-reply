@@ -2,11 +2,10 @@
  * エンジンごとに「何もしない」「PR を作る」「知らせる（issue）」を決める（issue #51）。GitHub は読むだけで、何も作らない
  *
  * 決め方（エンジンごとに、この順に見る）:
- *   1. 表の版より新しい候補の版（releases.js の pickLatest()）がなければ、何もしない
- *   2. 候補の版が、出てから待つ日数たっていなければ、何もしない（それより古い版に戻って選ばない）
- *   3. 配布物（asset-plan.js）とリリースノート（notes.js）を照らし、知らせる理由があれば、知らせる。
+ *   1. 表の版より新しい候補の版（releases.js の pickLatest()）がなければ、何もしない（出てからの日数は待たない）
+ *   2. 配布物（asset-plan.js）とリリースノート（notes.js）を照らし、知らせる理由があれば、知らせる。
  *      同じ版の知らせ（本文の印が同じ issue）が、開いているものにも閉じたものにもあれば、立てない
- *   4. 知らせる理由がなければ、PR を作る。同じ版の PR（開いているものも閉じたものも）があれば、作らない。
+ *   3. 知らせる理由がなければ、PR を作る。同じ版の PR（開いているものも閉じたものも）があれば、作らない。
  *      ただし、同じ版の PR が開いていて、同じエンジンの古い版の自動の PR も開いたままなら（前の実行で閉じるのに失敗したとき）、閉じ直す。
  *      同じ版のブランチだけが残っていれば（前の実行で、ブランチを作ったあとに PR を作るのに失敗したとき）、ブランチを作り直して PR を作る。
  *      同じエンジンの古い版の自動の PR が開いていれば、新しい PR を作ったあとで閉じる（閉じる PR の番号を決めておく）
@@ -18,7 +17,7 @@
 
 const { planAssets, downloadSizeText, PROBLEM } = require('./asset-plan');
 const { scanNotes } = require('./notes');
-const { pickLatest, oddTags, compareVersions, parseVersion, ageOf } = require('./releases');
+const { pickLatest, oddTags, compareVersions, parseVersion } = require('./releases');
 const { rewriteCatalog, rewriteReadme, staleSizeLines } = require('./rewrite');
 const text = require('./text');
 
@@ -57,7 +56,7 @@ function olderPulls(pulls, { engine, version, repo }) {
 }
 
 /** 同じ版の PR とブランチがあるかを確かめて、PR を作る決め（書き換えた catalog.js と README を含む）を作る */
-async function prDecision(found, { engine, release, assets, notes, catalogSource, readme, github, repo, waitDays }) {
+async function prDecision(found, { engine, release, assets, notes, catalogSource, readme, github, repo }) {
   const version = release.version;
   const branch = text.branchFor(engine.name, version);
   const [owner] = repo.split('/');
@@ -89,7 +88,7 @@ async function prDecision(found, { engine, release, assets, notes, catalogSource
       branch,
       recreateBranch,
       title: text.prTitle(engine, version),
-      body: text.prBody({ engine, release, update, splits: assets.splits, voiceLines: notes.voiceLines, staleLines, waitDays }),
+      body: text.prBody({ engine, release, update, splits: assets.splits, voiceLines: notes.voiceLines, staleLines }),
       commitMessage: text.commitMessage(engine, version),
       files,
       close,
@@ -98,7 +97,7 @@ async function prDecision(found, { engine, release, assets, notes, catalogSource
 }
 
 /** 1 つのエンジンについて決める */
-async function decideEngine({ engine, catalogSource, readme, github, repo, now, waitDays }) {
+async function decideEngine({ engine, catalogSource, readme, github, repo }) {
   const releases = await github.getAll(`/repos/${engine.repository}/releases?per_page=100`);
   const latest = pickLatest(releases);
   const found = {
@@ -110,15 +109,12 @@ async function decideEngine({ engine, catalogSource, readme, github, repo, now, 
   };
   if (!latest || compareVersions(latest.tag_name, engine.version) <= 0) return { ...found, action: ACTION.none, reason: REASON.latest };
 
-  const age = ageOf(latest, now, waitDays);
-  const release = { version: latest.tag_name, url: latest.html_url, publishedAt: age.publishedAt, readyAt: age.readyAt, days: age.days };
-  if (!age.ready) return { ...found, release, action: ACTION.none, reason: REASON.waiting, waitDays };
-
+  const release = { version: latest.tag_name, url: latest.html_url, publishedAt: Date.parse(latest.published_at) };
   const assets = await planAssets({ engine, release: latest, downloadText: github.downloadText });
   const notes = scanNotes(latest.body);
   const problems = [...assets.problems, ...notes.licenseLines.map((line) => ({ kind: PROBLEM.license, platform: null, detail: line }))];
   if (problems.length > 0) return notifyDecision(found, { engine, release, problems, github, repo });
-  return prDecision(found, { engine, release, assets, notes, catalogSource, readme, github, repo, waitDays });
+  return prDecision(found, { engine, release, assets, notes, catalogSource, readme, github, repo });
 }
 
 /** すべてのエンジンについて決める。1 つのエンジンで失敗しても、ほかのエンジンは決める（失敗したエンジンは ACTION.error） */

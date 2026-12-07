@@ -19,7 +19,7 @@ const LABEL_DESCRIPTION = 'エンジンの新しい版を取り込む自動の P
 /** 決めたこと（close は、同じ版の PR はもうあり、古い版の自動の PR を閉じ直すだけのとき） */
 const ACTION = { none: 'none', pr: 'pr', close: 'close', notify: 'notify', error: 'error' };
 /** 何もしない理由 */
-const REASON = { latest: 'latest', waiting: 'waiting', prExists: 'pr-exists', notified: 'notified' };
+const REASON = { latest: 'latest', prExists: 'pr-exists', notified: 'notified' };
 
 /** 知らせる理由の見出し（asset-plan.js の PROBLEM の種類ごと） */
 const PROBLEM_TITLES = {
@@ -43,11 +43,9 @@ function formatJst(ms) {
 
 /** 決めた結果の 1 行（ログとジョブの概要に出す） */
 function summaryLine(decision) {
-  const { displayName: name, current, latest, release } = decision;
+  const { displayName: name, current, latest } = decision;
   const lines = {
     [REASON.latest]: () => `${name}：表の版 ${current} が最新なので、何もしない（正式な版で一番大きい版：${latest ?? '見つからない'}）`,
-    [REASON.waiting]: () =>
-      `${name}：${latest}（${formatJst(release.publishedAt)} に出た）は、出てから ${decision.waitDays} 日たっていないので、何もしない（${formatJst(release.readyAt)} から取り込む）`,
     [REASON.prExists]: () => `${name}：${latest} の PR #${decision.existing.number}（${STATE_NAMES[decision.existing.state]}）がもうあるので、作らない`,
     [REASON.notified]: () => `${name}：${latest} の知らせ #${decision.existing.number}（${STATE_NAMES[decision.existing.state]}）がもうあるので、立てない`,
     [ACTION.pr]: () => {
@@ -78,7 +76,7 @@ const prTitle = (engine, version) => `エンジンの表の ${engine.displayName
 const commitMessage = (engine, version) => `chore: エンジンの表の ${engine.displayName} を ${version} に上げる`;
 
 /** 自動の PR の本文 */
-function prBody({ engine, release, update, splits, voiceLines, staleLines, waitDays }) {
+function prBody({ engine, release, update, splits, voiceLines, staleLines }) {
   const platforms = Object.keys(engine.assets);
   const fileRows = platforms.flatMap((platform) =>
     update.files[platform].map((file) => `| ${platform} | \`${file.name}\` | ${file.size.toLocaleString('en-US')} バイト | \`${file.sha256}\` |`),
@@ -101,7 +99,6 @@ function prBody({ engine, release, update, splits, voiceLines, staleLines, waitD
     ['| OS と CPU | 今の版の大きさの合計 | 新しい版の大きさの合計 | 増え方 |', '| :- | -: | -: | -: |', ...sizeRows].join('\n'),
     '## 決まりに当てた結果（issue #51）',
     [
-      `- 出てから ${waitDays} 日たっている（出てから ${release.days} 日）`,
       `- ${splitLine}`,
       '- sha256 は、すべての配布物で取れた',
       '- 配布物の大きさの合計は、どの OS と CPU でも、今の版より 25% を超えて増えていない',

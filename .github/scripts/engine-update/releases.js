@@ -4,13 +4,13 @@
  * - 下書きとプレリリースを除き、タグが 数字.数字.数字 のものの中で、版の数字が一番大きいものを選ぶ。
  *   /releases/latest には頼らない（並べ方が出した日ではなく、古い系列の直しの版が latest になりうるため）。
  *   一覧の並びにも頼らない（AivisSpeech Engine の一覧の先頭は、プレリリースの 1.4.0-dev だった）
- * - 出てから待つ日数（初期値 7 日）たった版だけを取り込む。すぐに直しの版が出ることが多いため（1.3.0 は 5 日後に 1.3.1 が出た）。
- *   一番大きい版がまだなら、その週は何もしない（それより古い版に戻って選ばない）
+ * - 出てからの日数は待たない。表の版より新しければ、次の実行ですぐ取り込む（決めたこと 3。2026-12-07 に書き換えた）。
+ *   待つ日数は裏付けのない目安で、それより短い間隔で版が出続けると、ずっと取り込めなくなるため。壊れた版は、PR で動く
+ *   本物のエンジンの確かめ（real-engine）で止まる
  */
 'use strict';
 
 const VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)$/;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 版を数の並びにする。数字.数字.数字 でなければ null */
 function parseVersion(version) {
@@ -47,11 +47,4 @@ function oddTags(releases, latest) {
     .map((release) => release.tag_name);
 }
 
-/** 出てから waitDays 日たっているか。readyAt は取り込める時刻（ミリ秒） */
-function ageOf(release, now, waitDays) {
-  const publishedAt = Date.parse(release.published_at);
-  const readyAt = publishedAt + waitDays * DAY_MS;
-  return { publishedAt, readyAt, ready: now >= readyAt, days: Math.floor((now - publishedAt) / DAY_MS) };
-}
-
-module.exports = { parseVersion, compareVersions, isStable, pickLatest, oddTags, ageOf, DAY_MS };
+module.exports = { parseVersion, compareVersions, isStable, pickLatest, oddTags };
