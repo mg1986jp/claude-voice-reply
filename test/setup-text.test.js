@@ -687,31 +687,62 @@ test('一覧と status は、表の版より新しい版か、比べられない
   }
 });
 
-test('一覧と status は、表の版より新しい版か、比べられない版が入っていても、自動では入れ替えない事情（URL を変えている、ほかのものがポートを使っている、手で起動したものが動いている、今の設定では自動で起動しない）があれば、事情を出し、入っている版で読むことと、表の版に入れ直すコマンドは出さない（issue #58）', () => {
-  // [説明, 様子に足すもの, 事情の行（入っている版を受け取る）]
+test('一覧と status は、表の版より新しい版か、比べられない版が入っていても、自動では入れ替えない事情（URL を変えている、ほかのものがポートを使っている、手で起動したものが動いている、今の設定では自動で起動しない）があれば、事情を出し、入っている版で読むとは出さない（issue #58）', () => {
+  // [説明, 様子に足すもの, 事情の行（入っている版と、install のコマンドの見出しを受け取る）]
+  const install = (heading) => `  ${heading}：/voice-reply:setup aivisspeech install`;
   const reasons = [
     ['URL を変えている', { customUrl: true, autoStart: false }, (version) => [`  このプラグインの版では ${AIVISSPEECH.version} を使うが、VOICE_REPLY_AIVIS_URL を初期値から変えているので、入れ替えない（${version} のまま）`]],
     ['ほかのものがポートを使っている', { port: PortState.OTHER }, () => [`  ポート 10101 をほかのものが使っている間は、自動では入れ替えない（このプラグインの版では ${AIVISSPEECH.version} を使う）`]],
-    ['手で起動したものが動いている', { port: PortState.RUNNING }, () => MANUAL_NO_REPLACE],
-    ['今の設定では自動で起動しない', { autoStart: false }, () => [`  今の設定では自動で起動しないので、自動では入れ替えない（このプラグインの版では ${AIVISSPEECH.version} を使う）`, REPLACE_NOW]],
+    ['手で起動したものが動いている', { port: PortState.RUNNING }, (version, headings) => [MANUAL_NO_REPLACE[0], install(headings.manual)]],
+    ['今の設定では自動で起動しない', { autoStart: false }, (version, headings) => [`  今の設定では自動で起動しないので、自動では入れ替えない（このプラグインの版では ${AIVISSPEECH.version} を使う）`, install(headings.noAutoStart)]],
   ];
-  // [説明, 入っている版]
+  // [説明, 入っている版, install のコマンドの見出し（手で起動したものが動いているとき、自動で起動しないとき）]
+  // 表の版より古くない版では、事情がないときと同じく、表の版に戻す（入れ直す）ことが分かる見出しにする。古い版は今までどおり
+  const back = `${AIVISSPEECH.version} に戻す（表の版に戻すときだけ）`;
+  const again = `${AIVISSPEECH.version} に入れ直す`;
   const versions = [
-    ['新しい版', NEWER],
-    ['比べられない版', UNPARSABLE],
+    ['古い版', OLD, { manual: '止めてから入れ替える', noAutoStart: '今すぐ入れ替える' }],
+    ['新しい版', NEWER, { manual: `止めてから ${back}`, noAutoStart: back }],
+    ['比べられない版', UNPARSABLE, { manual: `止めてから ${again}`, noAutoStart: again }],
   ];
-  for (const [versionLabel, version] of versions) {
+  for (const [versionLabel, version, headings] of versions) {
     for (const [reasonLabel, fields, reasonLines] of reasons) {
       const label = `${versionLabel}、${reasonLabel}`;
-      const expected = reasonLines(version);
+      const expected = reasonLines(version, headings);
       const view = installedView(version, fields);
       const list = listBlock(view);
       const status = text.statusText([view], MAC).split('\n');
       assert.deepEqual(list.filter((line) => expected.includes(line)), expected, `${label}: 一覧`);
       assert.deepEqual(status.filter((line) => expected.includes(line)), expected, `${label}: status`);
-      const notReplaced = (line) => line.includes(`${version} で読む`) || /戻す|入れ直す|より新しいので|比べられないので/.test(line);
-      assert.deepEqual([...list, ...status].filter(notReplaced), [], `${label}: 入っている版で読むことと、表の版に入れ直すコマンドは出さない`);
+      const readsInstalled = (line) => line.includes(`${version} で読む`) || /より新しいので|比べられないので/.test(line);
+      assert.deepEqual([...list, ...status].filter(readsInstalled), [], `${label}: 入っている版で読むとは出さない`);
+      const isInstall = (line) => line.endsWith('/voice-reply:setup aivisspeech install');
+      assert.deepEqual([...list, ...status].filter(isInstall), [...expected, ...expected].filter(isInstall), `${label}: install のコマンドは、一覧と status の事情の行のものだけ`);
     }
+  }
+});
+
+test('install の「もう動いている」と「URL を変えている」の文は、表の版より古くない版が入っているときは、止めてから（URL を外してから）install を打つと、表の版に戻す（入れ直す）ことが分かるように出す（古い版のときの文は、上のテストで確かめる。issue #58）', () => {
+  // [説明, 入っている版, すること, install のコマンドの見出し]
+  const cases = [
+    ['新しい版', NEWER, `${AIVISSPEECH.version} に戻す`, `${AIVISSPEECH.version} に戻す（表の版に戻すときだけ）`],
+    ['比べられない版', UNPARSABLE, `${AIVISSPEECH.version} に入れ直す`, `${AIVISSPEECH.version} に入れ直す`],
+  ];
+  for (const [label, version, verb, heading] of cases) {
+    assert.equal(
+      text.foundRunningText(installedView(version, { port: PortState.RUNNING })),
+      ['AivisSpeech Engine は、もうポート 10101 で動いている。それを使うので、何も入れなかった。', `  止めてから、もう一度 install を打てば ${heading}`, AIVIS_AFTER].join('\n'),
+      `${label}: もう動いている`,
+    );
+    assert.equal(
+      text.customUrlText(installedView(version, { customUrl: true })),
+      [
+        `AivisSpeech Engine は、VOICE_REPLY_AIVIS_URL を初期値から変えているので、${version} から ${AIVISSPEECH.version} に入れ替えなかった（URL を変えているエンジンには触らない）。何も落としていない。`,
+        `  ${verb}ときは、VOICE_REPLY_AIVIS_URL を外してから、もう一度入れる`,
+        `  ${heading}：/voice-reply:setup aivisspeech install`,
+      ].join('\n'),
+      `${label}: URL を変えている`,
+    );
   }
 });
 

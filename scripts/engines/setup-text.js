@@ -14,7 +14,8 @@
  * 声を書かなかったときは、そのエンジンの声で読みたいときの環境変数（VOICE_REPLY_ENGINE）を出す。
  * 入れ替え（プラグインの更新で表の版が上がったとき。engines/replacer.js）の様子も出す（replaceLines()）:
  *   自動では入れ替えない事情がある
- *                               入れ替えないことと、その理由（入れ替えられるときは、そのコマンドも）。事情は、URL を変えている、
+ *                               入れ替えないことと、その理由（入れ替えられるときは、そのコマンドも。表の版より古くない版が入っていれば、
+ *                               コマンドの見出しは、事情がないときと同じく、表の版に戻す（入れ直す）ことが分かる形。reinstallAction()）。事情は、URL を変えている、
  *                               手で起動したエンジンかほかのものがポートで動いている、今の設定では自動で起動しない。入っている版が
  *                               表の版より古くても、新しくても、比べられなくても、事情を出す（issue #58。事情があると、見張り役は入っている版を
  *                               起動しないので、入っている版で読むとは出さない）
@@ -244,25 +245,36 @@ function replacedLines(view) {
   return [`  ${formatTime(replace.finishedAt)} に ${replace.from} から ${engine.version} に入れ替えた`, ...voice, ...removeError];
 }
 
+/** 入っている版（view.current）が、表の版より古いか。古ければ、install で表の版に入れ替える（古くなければ、reinstallAction()） */
+const isOlderInstalled = (view) => isNewerVersion(view.engine.version, view.current.engine.version);
+
+/**
+ * 表の版より古くない版（新しい版か、比べられない版）が入っているときに、install ですること（issue #58）。
+ * 新しい版なら表の版に「戻す」、比べられない版なら「入れ直す」。一覧・status・説明の、install のコマンドの見出しと、install に答える文で使い、
+ * 表の版に戻す操作を、入れ替え（表の版のほうが新しいとき）と同じ言葉で出さない。
+ *   verb   すること（例：1.3.1 に戻す）
+ *   label  コマンドの見出し。戻すときは、表を古い版に戻したときだけ使うものだと分かるようにする
+ */
+function reinstallAction(view) {
+  const { engine } = view;
+  if (isNewerVersion(view.current.engine.version, engine.version)) {
+    return { verb: `${engine.version} に戻す`, label: `${engine.version} に戻す（表の版に戻すときだけ）` };
+  }
+  return { verb: `${engine.version} に入れ直す`, label: `${engine.version} に入れ直す` };
+}
+
 /**
  * 表の版より新しい版か、比べられない版が入っているときの行（自動では入れ替えない。replacer.js の replaceNeeded() と issue #58）。
- * 自動では入れ替えない事情（URL を変えているなど）があるときは使わない（replaceLines() が事情を出す）。
- * 表の版に入れ直すコマンドの見出しは、新しい版が入っているときは「戻す」にし、表を古い版に戻したときだけ使うものだと分かるようにする
+ * 自動では入れ替えない事情（URL を変えているなど）があるときは使わない（replaceLines() が事情を出す）
  */
 function notReplacedLines(view) {
   const { engine } = view;
   const installed = view.current.engine.version;
-  if (isNewerVersion(installed, engine.version)) {
-    return [
-      `  入っている ${installed} は、このプラグインの版で使う ${engine.version} より新しいので、自動では入れ替えない（${installed} で読む）。` +
-        'プラグインを更新する前から開いているタブなら、Claude Code を起動し直すと、新しいプラグインで動く',
-      ...commandLines([[`${engine.version} に戻す（表の版に戻すときだけ）`, installCommand(engine)]]),
-    ];
-  }
-  return [
-    `  入っている ${installed} と、このプラグインの版で使う ${engine.version} の、どちらが新しいか比べられないので、自動では入れ替えない（${installed} で読む）`,
-    ...commandLines([[`${engine.version} に入れ直す`, installCommand(engine)]]),
-  ];
+  const reason = isNewerVersion(installed, engine.version)
+    ? `  入っている ${installed} は、このプラグインの版で使う ${engine.version} より新しいので、自動では入れ替えない（${installed} で読む）。` +
+      'プラグインを更新する前から開いているタブなら、Claude Code を起動し直すと、新しいプラグインで動く'
+    : `  入っている ${installed} と、このプラグインの版で使う ${engine.version} の、どちらが新しいか比べられないので、自動では入れ替えない（${installed} で読む）`;
+  return [reason, ...commandLines([[reinstallAction(view).label, installCommand(engine)]])];
 }
 
 /**
@@ -275,6 +287,7 @@ function replaceLines(view) {
   if (current === null) return [];
   if (current.engine.version === engine.version) return replacedLines(view);
   const installed = current.engine.version;
+  const older = isOlderInstalled(view);
   // 自動では入れ替えない事情（URL を変えている、手で起動したエンジンかほかのものがポートで動いている、今の設定では自動で起動しない）が
   // あれば、入っている版が表の版より古くても、新しくても、比べられなくても、その事情を出す（issue #58。事情があると、見張り役は入っている版を
   // 起動しないので、入っている版で読むとは出さない）
@@ -282,11 +295,13 @@ function replaceLines(view) {
   if (view.customUrl) {
     return [`  このプラグインの版では ${engine.version} を使うが、${urlEnvName(engine)} を初期値から変えているので、入れ替えない（${installed} のまま）`];
   }
-  // 利用者が起動したエンジンには触らない（見張り役を起動しないので、入れ替えも始まらない。install も、止めるまでは入れ替えない）
+  // 利用者が起動したエンジンには触らない（見張り役を起動しないので、入れ替えも始まらない。install も、止めるまでは入れ替えない）。
+  // コマンドの見出しは、表の版より古くない版が入っていれば、事情がないときと同じく、表の版に戻す（入れ直す）ことが分かる形にする（issue #58）
   if (view.keeper === null && view.port === PortState.RUNNING) {
+    const label = older ? '止めてから入れ替える' : `止めてから ${reinstallAction(view).label}`;
     return [
       `  手で起動したエンジンが動いている間は、自動では入れ替えない（このプラグインの版では ${engine.version} を使う）。止めてから、次のコマンドで入れ替えられる`,
-      ...commandLines([['止めてから入れ替える', installCommand(engine)]]),
+      ...commandLines([[label, installCommand(engine)]]),
     ];
   }
   // ほかのものがポートを使っている間と、今の設定で自動では起動しないとき（ソケットのパスが長すぎる）は、見張り役を起動しないので、入れ替えも始まらない
@@ -295,10 +310,12 @@ function replaceLines(view) {
   }
   const now = [['今すぐ入れ替える', installCommand(engine)]];
   if (!view.autoStart) {
-    return [`  今の設定では自動で起動しないので、自動では入れ替えない（このプラグインの版では ${engine.version} を使う）`, ...commandLines(now)];
+    // コマンドの見出しは、手で起動したものが動いているときと同じく、表の版より古くない版なら、表の版に戻す（入れ直す）ことが分かる形にする
+    const command = older ? now : [[reinstallAction(view).label, installCommand(engine)]];
+    return [`  今の設定では自動で起動しないので、自動では入れ替えない（このプラグインの版では ${engine.version} を使う）`, ...commandLines(command)];
   }
   // 表の版より新しい版か、比べられない版が入っていれば、自動では入れ替えない（replacer.js の replaceNeeded()）
-  if (!isNewerVersion(engine.version, installed)) return notReplacedLines(view);
+  if (!older) return notReplacedLines(view);
   const replace = view.replace?.version === engine.version ? view.replace : null;
   if (replace?.status === 'blocked') {
     return [
@@ -523,14 +540,18 @@ function replaceStartedText(view) {
   ].join('\n');
 }
 
-/** URL を変えているので、古い版を入れ替えないときの文（/voice-reply:setup （エンジン名） install で、古い版が入っているとき） */
+/**
+ * URL を変えているので、表と違う版を入れ替えないときの文（/voice-reply:setup （エンジン名） install で、表と違う版が入っているとき）。
+ * 表の版より古くない版（新しい版か、比べられない版）が入っていれば、URL を外してから入れると、表の版に戻す（入れ直す）ことが分かるようにする（issue #58）
+ */
 function customUrlText(view) {
   const { engine } = view;
+  const { verb, label } = isOlderInstalled(view) ? { verb: '入れ替える', label: '入れる' } : reinstallAction(view);
   return [
     `${engine.displayName} は、${urlEnvName(engine)} を初期値から変えているので、${view.current.engine.version} から ${engine.version} に入れ替えなかった` +
       '（URL を変えているエンジンには触らない）。何も落としていない。',
-    `  入れ替えるときは、${urlEnvName(engine)} を外してから、もう一度入れる`,
-    ...commandLines([['入れる', installCommand(engine)]]),
+    `  ${verb}ときは、${urlEnvName(engine)} を外してから、もう一度入れる`,
+    ...commandLines([[label, installCommand(engine)]]),
   ].join('\n');
 }
 
@@ -547,12 +568,16 @@ function alreadyInstallingText(engine) {
   return [`${engine.displayName} は、いま入れている途中。`, ...commandLines([['進み具合', STATUS_COMMAND]])].join('\n');
 }
 
-/** エンジンがすでに動いていたときの文（何も入れない。古い版が入っていれば、止めてから入れ直せば入れ替わることも出す） */
+/** エンジンがすでに動いていたときの文（何も入れない。表と違う版が入っていれば、止めてから入れ直せば表の版になることも出す） */
 function foundRunningText(view) {
   const { engine } = view;
-  // 古い版が入っているときは、止めてから入れ直せば入れ替わることも伝える（一覧の「止めてから入れ替える」とそろえる）。
-  // install は、表の版が入っていれば先に「もう入っている」を返すので、ここで起動する版（current）があれば、それは古い版
-  const replace = view.current === null ? [] : [`  止めてから、もう一度 install を打てば ${engine.version} に入れ替える`];
+  // 表と違う版が入っているときは、止めてから入れ直せば表の版になることも伝える（一覧の「止めてから入れ替える」とそろえる）。
+  // install は、表の版が入っていれば先に「もう入っている」を返すので、ここで起動する版（current）があれば、それは表と違う版。
+  // 表の版より古くない版（新しい版か、比べられない版）なら、表の版に戻す（入れ直す）ことが分かるようにする（issue #58）
+  const replace =
+    view.current === null
+      ? []
+      : [`  止めてから、もう一度 install を打てば ${isOlderInstalled(view) ? `${engine.version} に入れ替える` : reinstallAction(view).label}`];
   return [
     `${engine.displayName} は、もうポート ${engine.port} で動いている。それを使うので、何も入れなかった。`,
     ...replace,
