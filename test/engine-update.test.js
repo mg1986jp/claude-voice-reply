@@ -598,8 +598,9 @@ describe('作り方（apply.js）', () => {
     const { api, github, app } = await startGitHub(t, { releasesFor: { aivisspeech: (engine, url) => [buildRelease(engine, version, url, { body: '* 利用規約を変更' })] } });
     const plan = await planFor(github);
     const log = logs();
-    const results = await applyPlan({ plan, github, app, repo: REPO, log });
+    const { results, failures } = await applyPlan({ plan, github, app, repo: REPO, log });
     assert.deepEqual(results, [{ engine: 'aivisspeech', action: text.ACTION.notify, number: 1, url: `https://github.com/${REPO}/issues/1` }]);
+    assert.deepEqual(failures, []);
     assert.deepEqual(api.state.labels, [text.LABEL]);
     assert.equal(api.state.issues[0].title, `AivisSpeech Engine ${version} を自動で取り込めない（${text.PROBLEM_TITLES.license}）`);
     assert.deepEqual(api.state.issues[0].labels, [{ name: text.LABEL }]);
@@ -619,8 +620,9 @@ describe('作り方（apply.js）', () => {
     const plan = await planFor(github);
     const decision = plan.decisions[0];
     const log = logs();
-    const results = await applyPlan({ plan, github, app, repo: REPO, log });
+    const { results, failures } = await applyPlan({ plan, github, app, repo: REPO, log });
     assert.deepEqual(results, [{ engine: 'aivisspeech', action: text.ACTION.pr, number: 5, url: `https://github.com/${REPO}/pull/5`, closed: [4] }]);
+    assert.deepEqual(failures, []);
     assert.deepEqual(api.state.trees, [{ base_tree: `tree-of-${BASE_SHA}`, tree: decision.pr.files.map((file) => ({ path: file.path, mode: '100644', type: 'blob', content: file.content })) }]);
     assert.deepEqual(api.state.commits, [{ message: decision.pr.commitMessage, tree: 'tree-1', parents: [BASE_SHA] }]);
     assert.ok(api.state.refs.includes(decision.pr.branch));
@@ -655,15 +657,41 @@ describe('作り方（apply.js）', () => {
     }
   });
 
-  test('PR を作る決めがあるのに App のトークンがなければ、何も作らずに失敗にする。作るものがなければ何もしない', async (t) => {
-    const version = newerVersion(AIVIS.version);
-    const { api, github } = await startGitHub(t, { releasesFor: { aivisspeech: (engine, url) => [buildRelease(engine, version, url)] } });
+  test('App のトークンがなければ、PR は作らずに失敗を記録し、GITHUB_TOKEN で立てられる知らせは立てる。作るものがなければ何もしない', async (t) => {
+    const releasesFor = {
+      aivisspeech: (engine, url) => [buildRelease(engine, newerVersion(AIVIS.version), url)],
+      voicevox: (engine, url) => [buildRelease(engine, newerVersion(VOICEVOX.version), url, { body: '* 利用規約を変更' })],
+    };
+    const { api, github } = await startGitHub(t, { releasesFor });
     const plan = await planFor(github);
-    await assert.rejects(applyPlan({ plan, github, app: null, repo: REPO, log: () => {} }), /App のトークン（APP_TOKEN）がない/);
-    assert.deepEqual(writes(api), []);
+    assert.deepEqual(plan.decisions.map((d) => d.action), [text.ACTION.pr, text.ACTION.notify]);
+    const log = logs();
+    const { results, failures } = await applyPlan({ plan, github, app: null, repo: REPO, log });
+    assert.deepEqual(results.map((r) => [r.engine, r.action]), [['voicevox', text.ACTION.notify]]);
+    assert.deepEqual(failures, [{ engine: 'aivisspeech', action: text.ACTION.pr, message: 'App のトークン（APP_TOKEN）がない' }]);
+    assert.ok(log.lines.includes('::error title=engine-update::AivisSpeech Engine：PR を作るのに失敗した（App のトークン（APP_TOKEN）がない）'));
+    // 作ったのは、ラベルと知らせの issue だけ（GITHUB_TOKEN で）
+    assert.deepEqual(writes(api).map((request) => [request.method, request.path, request.token]), [
+      ['POST', `/repos/${REPO}/labels`, WORKFLOW_TOKEN],
+      ['POST', `/repos/${REPO}/issues`, WORKFLOW_TOKEN],
+    ]);
     const none = { ...plan, decisions: plan.decisions.filter((d) => d.action === text.ACTION.none) };
-    assert.deepEqual(await applyPlan({ plan: none, github, app: null, repo: REPO, log: () => {} }), []);
-    assert.deepEqual(writes(api), []);
+    assert.deepEqual(await applyPlan({ plan: none, github, app: null, repo: REPO, log: () => {} }), { results: [], failures: [] });
+  });
+
+  test('1 つのエンジンで PR を作るのに失敗しても、もう 1 つのエンジンの知らせは立て、失敗を記録する', async (t) => {
+    const releasesFor = {
+      aivisspeech: (engine, url) => [buildRelease(engine, newerVersion(AIVIS.version), url)],
+      voicevox: (engine, url) => [buildRelease(engine, newerVersion(VOICEVOX.version), url, { body: '* 利用規約を変更' })],
+    };
+    const { api, github, app } = await startGitHub(t, { releasesFor, labels: [text.LABEL], failures: { [`POST /repos/${REPO}/pulls`]: 502 } });
+    const log = logs();
+    const { results, failures } = await applyPlan({ plan: await planFor(github), github, app, repo: REPO, log });
+    assert.deepEqual(results.map((r) => [r.engine, r.action]), [['voicevox', text.ACTION.notify]]);
+    assert.deepEqual(failures.map((f) => [f.engine, f.action]), [['aivisspeech', text.ACTION.pr]]);
+    assert.match(failures[0].message, /GitHub の API（POST \/repos\/mg1986jp\/claude-voice-reply\/pulls）が 502 を返した/);
+    assert.ok(log.lines.some((line) => line.startsWith('::error title=engine-update::AivisSpeech Engine：PR を作るのに失敗した（')));
+    assert.equal(api.state.issues.length, 1);
   });
 });
 
@@ -775,6 +803,11 @@ describe('入り口（check-updates.js）', () => {
     const quiet = collect();
     assert.equal(await main(['apply', '--plan', empty], envFor(api, dir), quiet), 0);
     assert.deepEqual(quiet.lines, ['作るものはない']);
+
+    // 失敗が 1 つでもあれば、::error を出して 1 を返す（ジョブを失敗にする）
+    const noToken = collect();
+    assert.equal(await main(['apply', '--plan', planFile], envFor(api, dir), noToken), 1);
+    assert.deepEqual(noToken.lines, ['::error title=engine-update::AivisSpeech Engine：PR を作るのに失敗した（App のトークン（APP_TOKEN）がない）']);
   });
 
   test('使い方が違うとき、環境変数や待つ日数が足りないときは、::error を出して 1 を返す', async (t) => {

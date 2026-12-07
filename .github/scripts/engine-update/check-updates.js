@@ -9,7 +9,7 @@
  *         plan のファイルに書く。PR を作るエンジンは、書き換える catalog.js と README の差分も出す。GitHub は読むだけで、何も作らない
  *         （試しのときは、ワークフローがこの段だけを動かす）。ワークフローの出力（GITHUB_OUTPUT）に、PR を作るか（pr）と、
  *         知らせるか（issue）を true か false で書く
- * apply： plan のとおりに作る（apply.js）
+ * apply： plan のとおりに作る（apply.js）。失敗は ::error を出して残りを続け、1 つでも失敗があれば 1 を返す（ジョブを失敗にする）
  *
  * 環境変数：
  *   GITHUB_REPOSITORY   このリポジトリ（オーナー/名前）
@@ -130,9 +130,9 @@ async function applyCommand(options, env, log) {
   const apiUrl = env.GITHUB_API_URL || API_URL;
   const github = createGitHub({ token: env.GITHUB_TOKEN, apiUrl });
   const app = env.APP_TOKEN ? createGitHub({ token: env.APP_TOKEN, apiUrl }) : null;
-  const results = await applyPlan({ plan, github, app, repo: plan.repo, log });
-  if (results.length === 0) log('作るものはない');
-  return 0;
+  const { results, failures } = await applyPlan({ plan, github, app, repo: plan.repo, log });
+  if (results.length === 0 && failures.length === 0) log('作るものはない');
+  return failures.length > 0 ? 1 : 0;
 }
 
 const COMMANDS = { decide: decideCommand, apply: applyCommand };

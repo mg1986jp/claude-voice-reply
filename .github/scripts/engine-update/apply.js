@@ -64,21 +64,31 @@ async function openPullRequest(decision, { plan, app, github, repo, log }) {
   return { engine: decision.engine, action: ACTION.pr, number: pull.number, url: pull.html_url, closed: pr.close };
 }
 
+/** 決めたことごとの作り方 */
+const MAKERS = { [ACTION.pr]: openPullRequest, [ACTION.notify]: openIssue };
+/** 失敗したときの文に入れる、していたこと */
+const DOING = { [ACTION.pr]: 'PR を作る', [ACTION.notify]: '知らせの issue を立てる' };
+
 /**
- * plan（decide のあとで書いたもの）のとおりに作る。github は GITHUB_TOKEN、app は App のトークンで呼ぶもの（PR を作らないときは null でよい）。
- * 作ったもの（{ engine, action, number, url }）の並びを返す
+ * plan（decide のあとで書いたもの）のとおりに作る。github は GITHUB_TOKEN、app は App のトークンで呼ぶもの（ないときは null）。
+ * 失敗は、エンジンごと、決めたことごとに記録し、::error を出して残りを続ける（1 つのエンジンで失敗しても、もう 1 つのエンジンの PR と
+ * 知らせは作る。App のトークンがなくても、GITHUB_TOKEN で立てられる知らせは立てる）。
+ * { results: 作ったもの（{ engine, action, number, url }）の並び, failures: 失敗（{ engine, action, message }）の並び } を返す
  */
 async function applyPlan({ plan, github, app, repo, log }) {
-  const decisions = plan.decisions.filter((decision) => decision.action === ACTION.pr || decision.action === ACTION.notify);
-  if (decisions.length === 0) return [];
-  if (!app && decisions.some((decision) => decision.action === ACTION.pr)) throw new Error('PR を作る決めがあるのに、App のトークン（APP_TOKEN）がない');
-  await ensureLabel(github, repo);
   const results = [];
-  for (const decision of decisions) {
-    const make = decision.action === ACTION.pr ? openPullRequest : openIssue;
-    results.push(await make(decision, { plan, app, github, repo, log }));
+  const failures = [];
+  for (const decision of plan.decisions.filter((d) => Object.hasOwn(MAKERS, d.action))) {
+    try {
+      if (decision.action === ACTION.pr && !app) throw new Error('App のトークン（APP_TOKEN）がない');
+      await ensureLabel(github, repo);
+      results.push(await MAKERS[decision.action](decision, { plan, app, github, repo, log }));
+    } catch (err) {
+      failures.push({ engine: decision.engine, action: decision.action, message: err.message });
+      log(`::error title=engine-update::${decision.displayName}：${DOING[decision.action]}のに失敗した（${err.message}）`);
+    }
   }
-  return results;
+  return { results, failures };
 }
 
 module.exports = { applyPlan };
