@@ -137,7 +137,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - チェックが落ちたら、Actions のログで落ちたテストか足りないカバレッジを見て直す。ルールセットを止めて merge しない。
 - ジョブに「The job was not acquired by Runner of type hosted even after multiple attempts」と出て、ステップが1つも流れずに落ちたときは、マシンが空かなかっただけなので、`gh run rerun （実行の id） --failed` で落ちたジョブだけを流し直す。
 - PR の「何を確かめたか」には、手元で流した OS の全体のカバレッジ（行・分岐・関数）と、Actions の両方のチェックが通ったことを書く。
-- ワークフローのジョブの名前を変えるときは、ルールセットの必須のチェックの名前も合わせて変える。
+- ワークフローのジョブの名前を変えるときは、ルールセットの必須のチェックの名前も合わせて変える。test と real-engine のジョブの名前か matrix を変えるときは、自動の PR の merge が待つチェックの名前（`.github/scripts/engine-update/auto-merge.js` の `REQUIRED_CHECKS`）も合わせて変える（変えないと、自動の PR が、ないチェックを待ったまま merge されない）。
 - 起こりえない分岐は、プロダクトコードから消す。`node:coverage ignore` は使わない。
 
 ## 本物のエンジンの確かめ（`.github/workflows/real-engine.yml`）
@@ -155,7 +155,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - **実行環境**：Mac（`macos-latest`）、Windows（`windows-latest`）、Mac の Intel 向けの配布物（`darwin-x64`）の3つと、2つのエンジンの組み合わせで、6つのジョブ。GitHub の用意する Mac は Apple シリコンなので、Mac のジョブは arm64 の配布物を確かめる。Intel 向けの配布物は、Intel の Mac を使う人が落とすので、Apple シリコンの Mac で x64 の Node から Rosetta で動かして確かめる（壊れた配布物や起動できない版は見つけられるが、Intel の CPU でだけ起きる不具合は見つけられない。2026-12-05 に持ち主と決めた）
 - **いつ動くか**：`scripts/engines/catalog.js` を変えた PR（engine-update が作る自動の PR を含む。「エンジンの新しい版の見つけ方」を参照）と、手で動かしたとき（`workflow_dispatch`）
 - **手で動かす**：GitHub の Actions の画面で「real-engine」を選び、「Run workflow」でブランチを選んで動かす。ターミナルからは `gh workflow run real-engine.yml --ref （ブランチ）`。手で動かせるのは、このワークフローが main にあるときだけ（GitHub の決まり）
-- **必須のチェックに入れていない理由**：`catalog.js` を変えた PR でだけ動くので、必須のチェックにすると、`catalog.js` を変えない PR が、このチェックを待ったまま（Expected のまま）merge できなくなるため。エンジンの版を上げる PR では、このチェックの6つのジョブが通ったことを確かめてから merge する
+- **必須のチェックに入れていない理由**：`catalog.js` を変えた PR でだけ動くので、必須のチェックにすると、`catalog.js` を変えない PR が、このチェックを待ったまま（Expected のまま）merge できなくなるため。エンジンの版を上げる PR では、このチェックの6つのジョブが通ったことを確かめてから merge する（engine-update の自動の PR は、engine-update-merge のワークフローが確かめて merge する。「自動の PR の merge」を参照）
 - **外に送るもの**：AivisSpeech Engine は、起動のたびに AivisHub へ起動の知らせ（インストールの番号と、OS・CPU・GPU・メモリなどの実行環境の情報）を送り、初めての起動で、初期の声（約 0.51 GB）を AivisHub から、文章の解析に使うモデル（約 0.8 GB）を Hugging Face から落とす。1つのジョブで2回起動する（入れる処理の確かめと、3の段）。実行環境からこれらを送り、落としてよいことは、2026-12-05 に持ち主と決めた
 - **cache は使わない**：エンジンの版を上げる PR では、配布物もモデルも新しいので、cache は当たらないため（2026-12-05 に持ち主と決めた）
 - **かかる時間**：2026-12-05 に測ったときは、ジョブ1つが1分〜4分だった（一番長いのは、Rosetta の AivisSpeech Engine で3分45秒。時間の多くは、VOICEVOX ENGINE の約 1.9 GB を落とすところ）。ジョブの上限は20分
@@ -164,23 +164,47 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 
 ## エンジンの新しい版の見つけ方（`.github/workflows/engine-update.yml`）
 
-2つのエンジンの公式の GitHub のリリースに、表（`catalog.js`）の版より新しい版が出ていないかを決まった時刻に確かめ、出ていれば、表と README を書き換えた PR を自動で作る（issue #51。決め方は、issue #51 の「決めたこと」で 2026-12-06 に持ち主と決め、決めたこと 3 を 2026-12-07 に書き換えた）。PR では、本物のエンジンの確かめ（real-engine）と test-coverage が動く。プラグインの版（`plugin.json`）は上げない（#52 で上げる）。
+2つのエンジンの公式の GitHub のリリースに、表（`catalog.js`）の版より新しい版が出ていないかを決まった時刻に確かめ、出ていれば、表と README を書き換えた PR を自動で作る（issue #51。決め方は、issue #51 の「決めたこと」で 2026-12-06 に持ち主と決め、決めたこと 3 を 2026-12-07 に書き換えた）。PR では、プラグインの版（`.claude-plugin/plugin.json`）の3つ目の数も1つ上げる（issue #52）。PR では、本物のエンジンの確かめ（real-engine）と test-coverage が動き、すべて通れば、engine-update-merge のワークフローが自動で merge する（「自動の PR の merge」を参照）。
 
 - **いつ動くか**：毎週月曜の朝5時17分（日本時間。cron の `timezone` に `Asia/Tokyo` を書く）と、手で動かしたとき（`workflow_dispatch`）。月曜にするのは、何かあっても週末に持ち越さないため。17分にするのは、GitHub の決まった時刻の実行が毎時0分に混み、遅れたり取りこぼされたりするため（GitHub の文書の "High load times include the start of every hour."）
 - **版の選び方**：下書きとプレリリースを除き、タグが `数字.数字.数字` のものの中で、版の数字が一番大きいものを選ぶ（`/releases/latest` と一覧の並びには頼らない）。出てからの日数は待たず、表の版より新しければ、次の実行ですぐ取り込む（2026-12-07 に持ち主が決めた。待つ日数は裏付けのない目安で、それより短い間隔で版が出続けると、ずっと取り込めなくなるため。壊れた版は、PR で動く real-engine で止まる）。候補より後に、タグが `数字.数字.数字` でない正式なリリースが出ていれば、ログに `::warning` を出す（タグの付け方が変わったことに気づくため）
-- **書き換えるもの**：`catalog.js` のそのエンジンの版、OS と CPU ごとの配布物の名前・大きさ・sha256（GitHub の API が返す `digest`。落として計算した値との照らし合わせは real-engine が行う）、`sizes.download`（OS と CPU ごとの配布物の合計のうち一番大きいものを、今の文と同じ小数の桁で書く）。README の版の表の行と、手で起動するコマンドの例（Mac と Windows）の版。書き換えたあとで `catalog.js` を読み込み、ほかの値が変わっていないかを確かめる
+- **書き換えるもの**：`catalog.js` のそのエンジンの版、OS と CPU ごとの配布物の名前・大きさ・sha256（GitHub の API が返す `digest`。落として計算した値との照らし合わせは real-engine が行う）、`sizes.download`（OS と CPU ごとの配布物の合計のうち一番大きいものを、今の文と同じ小数の桁で書く）。README の版の表の行と、手で起動するコマンドの例（Mac と Windows）の版。`plugin.json` のプラグインの版の3つ目の数を1つ上げる（PR を作るときの親のコミットの版から。merge すると、使う人のプラグインの更新で届く。merge のあとに上げると確かめがもう一度動くので、PR を作るときに同じコミットに入れる）。書き換えたあとで `catalog.js` を読み込み、ほかの値が変わっていないかを確かめる。`plugin.json` は、版の行だけを置き換え、ほかの値が変わっていないかを確かめる
 - **書き換えないもの**：展開しないと分からない値（`root`、`longestPath`、`sizes.extracted`、`freeSpace`）、起動して測る値（`memory`、`measuredSpeeds`、`firstRun`、`voices`）、`minOs`、記録の行（「1.3.0 で測った値」など）。real-engine で表の値を超えたものがあれば、自動の PR に手でコミットを足して直す。`sizes.download` が変わったときは、README で前の大きさが出てくる行を、PR の本文に出す（README のほかの文は書き換えないため）
 - **PR を作るとき**：知らせる理由がないとき。配布物の分ける数（`.7z.txt` に並ぶファイルの数）だけが変わったときと、VOICEVOX ENGINE にキャラクターが増えたとき（リリースノートの「キャラクター「…」を追加」「「…」の「…」スタイルを追加」の行）も PR を作り、本文に書く（声が増えたときは、該当の行を引用し、人数とスタイル数は real-engine が出すと書く）
 - **知らせるとき（PR を作らない）**：配布物の名前の形が変わった（`.7z.txt` がない、並ぶ名前が `.001` から続く番号でない、並んだ配布物がない）、sha256 が取れない（`digest` が `sha256:` でない）、配布物の大きさの合計が今の版より25%を超えて増えた（`freeSpace` の余裕を超えるおそれ）、リリースノートにライセンスやクレジットに関わる言葉がある（`ライセンス|license|利用規約|規約|クレジット|credit|著作権|copyright|ACML|商用`。「by @」が付く PR の一覧の行は外して当てる）
 - **知らせ方**：issue を、ワークフローの `GITHUB_TOKEN`（`issues: write`）で立てる。本文の最後に見えない印（`<!-- engine-update-notice: （エンジン名） （版） -->`）を入れ、立てる前に、ラベル `engine-update` の付いた issue を、開いているものと閉じたものの両方で探し、同じ印があれば立てない。取り込まないと決めたら、その issue を閉じれば、同じ版ではもう立てない
 - **重ね防ぎ**：同じ版の PR（開いているものも閉じたものも）があれば、PR を作らない。同じ版のブランチだけが残っていれば（前の実行で、ブランチを作ったあとに PR を作るのに失敗したとき）、そのブランチを新しいコミットに付け替えて（作り直して）PR を作る（残っていたブランチの中身は使わない。止まったままにしないため）。同じエンジンの古い版の自動の PR が開いていれば、新しい PR を作ったあとで、新しい PR を案内する文を付けて閉じる。閉じるのに失敗したときは、次の実行で、開いている同じ版の PR を案内して閉じ直す（同じ版の PR が閉じていれば、取り込まないと決めたので触らない）。PR はエンジンごとに分ける（片方が通らなくても、もう片方を止めないため）
-- **自動の PR の目印**（#52 が使う）：ブランチの名前 `engine-update/（エンジン名）-（版）`、ラベル `engine-update`、本文の最後の印（`<!-- engine-update-pr: （エンジン名） （版） -->`）。タイトルは「エンジンの表の（表示名）を（今の版）から（新しい版）に上げる」、コミットは `chore: エンジンの表の（表示名）を（新しい版）に上げる`。PR とコミットは App の名前（`mg1986jp-workflow-bot[bot]`）で出る
-- **2つのエンジンの PR が同じ週に出たとき**：どちらも README の版の表の隣り合う行を書き換えるので、片方を merge すると、もう片方がぶつかる。PR の画面でぶつかりを直して（または「Update branch」で）main を取り込む。PR を閉じても、同じ版の PR がある（閉じたものも数える）ので、作り直されない
+- **自動の PR の目印**（自動の merge も使う）：ブランチの名前 `engine-update/（エンジン名）-（版）`、ラベル `engine-update`、本文の最後の印（`<!-- engine-update-pr: （エンジン名） （版） -->`）。タイトルは「エンジンの表の（表示名）を（今の版）から（新しい版）に上げる」、コミットは `chore: エンジンの表の（表示名）を（新しい版）に上げ、プラグインの版を（上げた版）にする`。PR とコミットは App の名前（`mg1986jp-workflow-bot[bot]`）で出る
+- **自動の PR は1つずつ出す**（issue #52）：ほかのエンジンの自動の PR（このリポジトリのブランチで、名前が `engine-update/` で始まるもの）が開いているときと、同じ実行で表の先のエンジンの PR を作ると決めたときは、PR を作らずに待つ（ログとジョブの概要に、待つわけを出す）。どの PR もプラグインの版を、親のコミットの版の3つ目の数を1つ上げた版にするので、2つ開くと同じ版になり、あとから merge した PR の変更が、版を上げずに出てしまうため（README の版の表の隣り合う行も、ぶつかる）。先の PR が merge されると、engine-update-merge が engine-update を動かし、待っていたエンジンの PR を、merge したあとの main から作る。先の PR を閉じたとき（取り込まないとき）は、次の決まった時刻に作る（すぐ作りたいときは、手で動かす）。先の PR の確かめが落ちて、開いたままのときも待つ（落ちた PR には、落ちたチェックのコメントが出るので、直して merge されるか、閉じるまで止まる。2026-12-07 に持ち主と決めた）
 - **鍵**：PR は GitHub App「mg1986jp-workflow-bot」のトークンで作る（`actions/create-github-app-token`。リポジトリの Secrets の `CLIENT_ID`（App の設定ページの General にある Client ID。`Iv` で始まる文字で、App の番号（App ID）ではない）と `CLIENT_PRIVATE_KEY`（App の鍵の `.pem` の中身）。トークンの権限は `contents: write` と `pull-requests: write` に絞る）。`GITHUB_TOKEN` で作った PR では、確かめのワークフローが承認待ちになり、`workflow_dispatch` で動かしても必須のチェックとして数えられないため。App のトークンは、PR を作るか、古い版の PR を閉じるときだけ作る。App の鍵を使うのはこのワークフローだけで、PR で動く test と real-engine には渡さない。ワークフローの `GITHUB_TOKEN` の権限は `contents: read` と `issues: write` だけ
 - **PR のコミットの親**：ワークフローが動いたコミット（`GITHUB_SHA`）。そのコミットの `catalog.js` と README を書き換え、Git の API でコミットしてブランチを作る（main の今の先頭を親にすると、決めたあとで main に入った変更を、書き換えたファイルで消してしまうため）
 - **手で動かす**：GitHub の Actions の画面で「engine-update」を選び、「Run workflow」で動かす。ターミナルからは `gh workflow run engine-update.yml`。手で動かせるのは、このワークフローが main にあるときだけ（GitHub の決まり）。PR と issue を作るのは、決まった時刻と、main で「試し」を外して動かしたときだけ（ほかのブランチで動かしたときは、試しと同じ）
-- **試し（dry-run）**：「Run workflow」で「試し」にチェックを入れる（ターミナルからは `gh workflow run engine-update.yml -f dry-run=true`）。決める段だけが動き、エンジンごとに決めた結果と、PR を作るエンジンは書き換える `catalog.js` と README の差分を、ログとジョブの概要に出す。PR も issue も作らず、App のトークンも作らない
+- **試し（dry-run）**：「Run workflow」で「試し」にチェックを入れる（ターミナルからは `gh workflow run engine-update.yml -f dry-run=true`）。決める段だけが動き、エンジンごとに決めた結果と、PR を作るエンジンは書き換える `catalog.js`、README、`plugin.json` の差分を、ログとジョブの概要に出す。PR も issue も作らず、App のトークンも作らない
 - **手元で試す**：`GITHUB_REPOSITORY=mg1986jp/claude-voice-reply GITHUB_SHA=$(git rev-parse HEAD) BASE_BRANCH=main GITHUB_TOKEN=$(gh auth token) node .github/scripts/engine-update/check-updates.js decide --plan （書き出すファイル）`。GitHub は読むだけで、何も作らない（`apply` は手元では流さない）
 - **公開リポジトリで止まること**：公開リポジトリでは、60日リポジトリに動きがないと、決まった時刻の実行を GitHub が止める（GitHub の文書。何が「動き」に入るかは書かれていない）。エンジンのリリースの間隔は60日を大きく超えることがある（1.2.0 から 1.3.0 は213日）ので、実際に起こりうる。止まったら、Actions の画面で「engine-update」を選び、「Enable workflow」を押す（ターミナルからは `gh workflow enable engine-update.yml`）
 - **失敗したとき**：決まった時刻の実行が失敗すると、このワークフローのファイルの cron を最後に変えた人に、GitHub が知らせる。ログの `::error` に、決められなかったエンジンや、作るのに失敗したエンジンと理由が出る。1つのエンジンで決められなくても、作るのに失敗しても、もう1つのエンジンの PR と知らせは作る。App のトークンがなくても、`GITHUB_TOKEN` で立てられる知らせは立てる（どれも、ジョブは失敗のまま終わる）
-- **スクリプトの場所**：`.github/scripts/engine-update/` に置く（入り口は `check-updates.js`、決め方は `decide.js`、作り方は `apply.js`、配布物の照らし方は `asset-plan.js`、リリースノートの照らし方は `notes.js`、版の選び方は `releases.js`、書き換えは `rewrite.js`、文と目印は `text.js`、API は `github.js`）。依存は足さない。判断の部分は `test/engine-update.test.js` で確かめる（`npm test` で流れる。偽の GitHub の API は `test/fixtures/fake-github-api.js`）。`scripts/` の外なので、カバレッジ100%の決まりには入らない
+- **スクリプトの場所**：`.github/scripts/engine-update/` に置く（入り口は `check-updates.js`、決め方は `decide.js`、作り方は `apply.js`、配布物の照らし方は `asset-plan.js`、リリースノートの照らし方は `notes.js`、版の選び方は `releases.js`、書き換えは `rewrite.js`、文と目印は `text.js`、API は `github.js`。自動の PR の merge は `auto-merge.js` で、「自動の PR の merge」を参照）。依存は足さない。判断の部分は `test/engine-update.test.js` で確かめる（`npm test` で流れる。偽の GitHub の API は `test/fixtures/fake-github-api.js`）。`scripts/` の外なので、カバレッジ100%の決まりには入らない
+
+## 自動の PR の merge（`.github/workflows/engine-update-merge.yml`）
+
+engine-update が作った自動の PR を、確かめがすべて通ったら、持ち主を待たずに merge する（issue #52。決め方は、issue #52 の「決めたこと」で持ち主と決めた。merge したあとですぐ engine-update を動かすことと、先の自動の PR が落ちたまま開いているときも待つことは、2026-12-07 に持ち主と決めた）。CodeRabbit の見直しは待たない。
+
+- **merge する PR**：次のすべてに当てはまる PR だけ。ほかの PR は、確かめが通っても merge しない
+  - `mg1986jp-workflow-bot[bot]`（engine-update が PR を作る App）が作った
+  - ラベル `engine-update` が付いている
+  - ブランチの名前が `engine-update/` で始まり、ブランチがこのリポジトリにある（フォークの PR でない）
+  - main に入れる
+- **merge する条件**：PR の今の先頭のコミットで、次の8つのチェック（GitHub Actions のもの）がすべて終わって成功し、PR のプラグインの版（`plugin.json`）が main のプラグインの版より新しいとき
+  - test-coverage の2つ：`test-coverage (mac)`、`test-coverage (windows)`
+  - real-engine の6つ：`real-engine (mac, aivisspeech)`、`real-engine (mac, voicevox)`、`real-engine (windows, aivisspeech)`、`real-engine (windows, voicevox)`、`real-engine (mac-x64, aivisspeech)`、`real-engine (mac-x64, voicevox)`
+  - real-engine は main の必須のチェックに入れていないので（「本物のエンジンの確かめ」を参照）、このワークフローが自分で確かめる。同じ名前のチェックが2つ以上あれば（ジョブを動かし直したとき）、あとのものを見る
+  - プラグインの版を比べるのは、PR を作ったあとで、ほかの PR で main のプラグインの版が上がったときに、同じ版のまま merge しないため（merge すると、その版を入れている人のプラグインの更新に、この変更が届かない）
+- **いつ動くか**：test と real-engine のワークフローが終わるたびに（`workflow_run` の `completed`。確かめが動いたブランチの名前が `engine-update/` で始まるときだけ）。2つは別のワークフローで、終わる順は決まらないので、どちらが終わったときも8つのチェックを読み直し、1つでも終わっていなければ何もしない（もう片方が終わったときに、また動く）。終わった確かめのコミットが PR の今の先頭でなければ、何もしない（今の先頭の確かめが終わったときに、また動く）。同じブランチについて2つ同時には動かない（`concurrency`）
+- **merge の仕方**：GitHub App「mg1986jp-workflow-bot」のトークンで、merge コミットの方法で merge する（main のルールセットが merge コミットだけを許す）。確かめた先頭のコミットを `sha` に付けるので、確かめたあとで先頭が変わっていれば、GitHub が断る（409。そのときは何もせず、新しい先頭の確かめが終わるのを待つ）。merge したらブランチを消す（リポジトリの「merge したらブランチを消す」の設定は切ってあるため）。そのあとで engine-update を動かす（`workflow_dispatch`。待っていたほかのエンジンの PR を作るため。「エンジンの新しい版の見つけ方」の「自動の PR は1つずつ出す」を参照）
+- **merge しないとき**：どれかのチェックが落ちた（8つがすべて終わったあとで、成功でないものがある）とき、プラグインの版が main の版より新しくないとき、merge が断られた（main とぶつかっているなど）ときは、merge せず、わけを PR にコメントで書く（落ちたときは、落ちたチェックと結果とジョブへのリンク）。コメントの最後に見えない印（`<!-- engine-update-merge: （先頭のコミット） -->`）を入れ、同じ先頭のコミットについては1回だけ書く。PR は開いたままにする
+- **merge しなかった PR の直し方**：直すコミットを PR に足す（確かめがまた動き、すべて通れば merge する）。一時的な失敗なら、Actions の画面で落ちたジョブを動かし直す（「Re-run failed jobs」。通れば merge する）。取り込まないときは、PR を閉じる（閉じても、同じ版の PR があるので、engine-update は作り直さない）
+- **鍵とトークン**：App のトークンは、merge すると決めたときだけ作る（権限は engine-update と同じく `contents: write` と `pull-requests: write`）。ワークフローの `GITHUB_TOKEN` の権限は、`contents: read`、`checks: read`、`pull-requests: write`（コメントを書く）、`actions: write`（engine-update を動かす）だけ。`GITHUB_TOKEN` で動かした `workflow_dispatch` は、ほかのイベントと違い、ワークフローを動かす（GitHub の決まり）
+- **PR のコードは動かさない**：`workflow_run` で動くワークフローは、PR のブランチではなく main のファイルが動き、Secrets を使える。そのため、PR のコードは取り出さず、PR とチェックの結果と `plugin.json` を API で読むだけにする。PR の番号やブランチの名前は、`run:` に式で埋め込まない
+- **main にあるときだけ動く**：`workflow_run` のワークフローは、ファイルが既定のブランチにあるときだけ動く（GitHub の決まり）。このワークフローを変える PR では、このワークフローは動かない（変えたものが動くのは、merge したあと）
+- **失敗したとき**：ログの `::error` に、merge できなかったわけ、ブランチを消せなかったわけ、engine-update を動かせなかったわけが出る。ブランチを消せなかったときは手で消す。engine-update を動かせなかったときは、待っていたエンジンの PR は次の決まった時刻に作る（すぐ作りたいときは、手で動かす）
+- **スクリプトの場所**：`.github/scripts/engine-update/auto-merge.js`（入り口は `node .github/scripts/engine-update/auto-merge.js check|merge`。文と印は `text.js`、API は `github.js` を engine-update と共に使う）。判断の部分は `test/engine-update-merge.test.js` で確かめる。`scripts/` の外なので、カバレッジ100%の決まりには入らない
