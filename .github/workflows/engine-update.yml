@@ -69,21 +69,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           BASE_BRANCH: ${{ github.ref_name }}
-      # 確かめのあいだだけ（PR を merge する前に消す）：main でないブランチで手で動かしたとき、新しい名前の Secrets から App のトークンを作れるかを、読むだけで確かめる
-      - id: app-token-check
-        name: App のトークンを作れるかの確かめ（確かめのあいだだけ）
-        if: github.event_name == 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.CLIENT_ID }}
-          private-key: ${{ secrets.CLIENT_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-      - name: App のトークンで入れるリポジトリの確かめ（確かめのあいだだけ）
-        if: steps.app-token-check.outcome == 'success'
-        run: gh api /installation/repositories --jq '"App のトークンで入れるリポジトリ：\(.total_count) 個（\([.repositories[].full_name] | join("、"))）"'
-        env:
-          GH_TOKEN: ${{ steps.app-token-check.outputs.token }}
       # App のトークンは、PR を作るか、古い版の PR を閉じるときだけ作る（decide の出力 pr）。権限は、ブランチとコミットを作る contents: write と、
       # PR を作って閉じる pull-requests: write に絞る。
       # 1 つのエンジンで決められなくても（decide が失敗しても）、もう 1 つのエンジンの PR は作る（ジョブは失敗のまま終わる）。
