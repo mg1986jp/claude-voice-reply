@@ -10,6 +10,8 @@
  *      同じ版のブランチだけが残っていれば（前の実行で、ブランチを作ったあとに PR を作るのに失敗したとき）、ブランチを作り直して PR を作る。
  *      同じエンジンの古い版の自動の PR が開いていれば、新しい PR を作ったあとで閉じる（閉じる PR の番号を決めておく）
  *
+ * PR では、catalog.js と README のほかに、プラグインの版（.claude-plugin/plugin.json）の 3 つ目の数を 1 つ上げる（issue #52 の「決めたこと」の 3）。
+ *
  * 知らせる理由（PR を作らない）：配布物の名前の形が変わった、sha256 が取れない、配布物の大きさが大きく増えた、
  * リリースノートにライセンスやクレジットに関わる言葉がある。配布物の分ける数だけが変わったときと、声が増えたときは、PR を作って本文に書く。
  */
@@ -18,12 +20,13 @@
 const { planAssets, downloadSizeText, PROBLEM } = require('./asset-plan');
 const { scanNotes } = require('./notes');
 const { pickLatest, oddTags, compareVersions, parseVersion } = require('./releases');
-const { rewriteCatalog, rewriteReadme, staleSizeLines } = require('./rewrite');
+const { rewriteCatalog, rewriteReadme, staleSizeLines, bumpPluginVersion } = require('./rewrite');
 const text = require('./text');
 
 const { ACTION, REASON } = text;
 const CATALOG_PATH = 'scripts/engines/catalog.js';
 const README_PATH = 'README.md';
+const PLUGIN_PATH = '.claude-plugin/plugin.json';
 
 /** 同じ版の知らせがあるかを確かめて、知らせる決めを作る */
 async function notifyDecision(found, { engine, release, problems, github, repo }) {
@@ -55,8 +58,8 @@ function olderPulls(pulls, { engine, version, repo }) {
     .map((pull) => pull.number);
 }
 
-/** 同じ版の PR とブランチがあるかを確かめて、PR を作る決め（書き換えた catalog.js と README を含む）を作る */
-async function prDecision(found, { engine, release, assets, notes, catalogSource, readme, github, repo }) {
+/** 同じ版の PR とブランチがあるかを確かめて、PR を作る決め（書き換えた catalog.js、README、plugin.json を含む）を作る */
+async function prDecision(found, { engine, release, assets, notes, catalogSource, readme, pluginJson, github, repo }) {
   const version = release.version;
   const branch = text.branchFor(engine.name, version);
   const [owner] = repo.split('/');
@@ -75,11 +78,14 @@ async function prDecision(found, { engine, release, assets, notes, catalogSource
   const close = olderPulls(await github.getAll(`/repos/${repo}/pulls?state=open&per_page=100`), { engine, version, repo });
 
   const update = { version, files: assets.files, download: downloadSizeText(engine.sizes.download, assets.files) };
+  const plugin = bumpPluginVersion(pluginJson);
   const files = [
     { path: CATALOG_PATH, content: rewriteCatalog(catalogSource, engine.name, update) },
     { path: README_PATH, content: rewriteReadme(readme, engine, version) },
+    { path: PLUGIN_PATH, content: plugin.content },
   ];
   const staleLines = staleSizeLines(readme, engine.sizes.download, update.download);
+  const pluginVersion = { from: plugin.from, to: plugin.to };
   return {
     ...found,
     release,
@@ -87,9 +93,10 @@ async function prDecision(found, { engine, release, assets, notes, catalogSource
     pr: {
       branch,
       recreateBranch,
+      pluginVersion,
       title: text.prTitle(engine, version),
-      body: text.prBody({ engine, release, update, splits: assets.splits, voiceLines: notes.voiceLines, staleLines }),
-      commitMessage: text.commitMessage(engine, version),
+      body: text.prBody({ engine, release, update, pluginVersion, splits: assets.splits, voiceLines: notes.voiceLines, staleLines }),
+      commitMessage: text.commitMessage(engine, version, pluginVersion.to),
       files,
       close,
     },
@@ -97,7 +104,7 @@ async function prDecision(found, { engine, release, assets, notes, catalogSource
 }
 
 /** 1 つのエンジンについて決める */
-async function decideEngine({ engine, catalogSource, readme, github, repo }) {
+async function decideEngine({ engine, catalogSource, readme, pluginJson, github, repo }) {
   const releases = await github.getAll(`/repos/${engine.repository}/releases?per_page=100`);
   const latest = pickLatest(releases);
   const found = {
@@ -114,7 +121,7 @@ async function decideEngine({ engine, catalogSource, readme, github, repo }) {
   const notes = scanNotes(latest.body);
   const problems = [...assets.problems, ...notes.licenseLines.map((line) => ({ kind: PROBLEM.license, platform: null, detail: line }))];
   if (problems.length > 0) return notifyDecision(found, { engine, release, problems, github, repo });
-  return prDecision(found, { engine, release, assets, notes, catalogSource, readme, github, repo });
+  return prDecision(found, { engine, release, assets, notes, catalogSource, readme, pluginJson, github, repo });
 }
 
 /** すべてのエンジンについて決める。1 つのエンジンで失敗しても、ほかのエンジンは決める（失敗したエンジンは ACTION.error） */
@@ -130,4 +137,4 @@ async function decideAll({ engines, ...context }) {
   return decisions;
 }
 
-module.exports = { decideEngine, decideAll, CATALOG_PATH, README_PATH };
+module.exports = { decideEngine, decideAll, CATALOG_PATH, README_PATH, PLUGIN_PATH };

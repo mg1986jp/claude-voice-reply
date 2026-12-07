@@ -6,14 +6,14 @@
  *   node .github/scripts/engine-update/check-updates.js apply --plan （decide が書いたファイル）
  *
  * decide：エンジンごとに「何もしない」「PR を作る」「知らせる」を決め（decide.js）、結果をログとジョブの概要に出し、決めたことを
- *         plan のファイルに書く。PR を作るエンジンは、書き換える catalog.js と README の差分も出す。GitHub は読むだけで、何も作らない
+ *         plan のファイルに書く。PR を作るエンジンは、書き換える catalog.js、README、plugin.json の差分も出す。GitHub は読むだけで、何も作らない
  *         （試しのときは、ワークフローがこの段だけを動かす）。ワークフローの出力（GITHUB_OUTPUT）に、PR を作るか古い PR を閉じるか
  *         （pr。App のトークンが要るか）と、知らせるか（issue）を true か false で書く
  * apply： plan のとおりに作る（apply.js）。失敗は ::error を出して残りを続け、1 つでも失敗があれば 1 を返す（ジョブを失敗にする）
  *
  * 環境変数：
  *   GITHUB_REPOSITORY   このリポジトリ（オーナー/名前）
- *   GITHUB_SHA          ワークフローが動いたコミット。PR のコミットの親にする（catalog.js と README は、このコミットのものを書き換える）
+ *   GITHUB_SHA          ワークフローが動いたコミット。PR のコミットの親にする（catalog.js、README、plugin.json は、このコミットのものを書き換える）
  *   BASE_BRANCH         PR を入れる先のブランチ（ワークフローが動いたブランチ）
  *   GITHUB_TOKEN        読むのと、知らせの issue とラベルを作るのに使う
  *   APP_TOKEN           PR を作るのと閉じるのに使う（apply で、PR を作るか閉じるときだけ要る）
@@ -33,7 +33,7 @@ const path = require('node:path');
 const { parseArgs } = require('node:util');
 
 const { applyPlan } = require('./apply');
-const { decideAll, CATALOG_PATH, README_PATH } = require('./decide');
+const { decideAll, CATALOG_PATH, README_PATH, PLUGIN_PATH } = require('./decide');
 const { createGitHub, API_URL } = require('./github');
 const { loadCatalog } = require('./rewrite');
 const text = require('./text');
@@ -90,11 +90,12 @@ async function decideCommand(options, env, log) {
   const apply = env.APPLY === 'true';
   const catalogSource = fs.readFileSync(path.join(REPO_ROOT, CATALOG_PATH), 'utf8');
   const readme = fs.readFileSync(path.join(REPO_ROOT, README_PATH), 'utf8');
+  const pluginJson = fs.readFileSync(path.join(REPO_ROOT, PLUGIN_PATH), 'utf8');
   const github = createGitHub({ token: env.GITHUB_TOKEN, apiUrl: env.GITHUB_API_URL || API_URL });
 
   log(apply ? 'このあと、決めたとおりに作る' : '試し（PR も issue も作らない）');
-  const decisions = await decideAll({ engines: loadCatalog(catalogSource).ENGINES, catalogSource, readme, github, repo });
-  const originals = { [CATALOG_PATH]: catalogSource, [README_PATH]: readme };
+  const decisions = await decideAll({ engines: loadCatalog(catalogSource).ENGINES, catalogSource, readme, pluginJson, github, repo });
+  const originals = { [CATALOG_PATH]: catalogSource, [README_PATH]: readme, [PLUGIN_PATH]: pluginJson };
   const diffs = [];
   for (const decision of decisions) {
     log(text.summaryLine(decision));

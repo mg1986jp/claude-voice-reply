@@ -51,7 +51,8 @@ function summaryLine(decision) {
     [ACTION.pr]: () => {
       const close = decision.pr.close.length > 0 ? `。開いている古い版の PR ${decision.pr.close.map((n) => `#${n}`).join('、')} は、新しい PR を案内して閉じる` : '';
       const branch = decision.pr.recreateBranch ? `ブランチ ${decision.pr.branch}。PR なしで残っていたブランチを作り直す` : `ブランチ ${decision.pr.branch}`;
-      return `${name}：${current} から ${latest} に上げる PR を作る（${branch}）${close}`;
+      const plugin = `プラグインの版は ${decision.pr.pluginVersion.from} から ${decision.pr.pluginVersion.to}`;
+      return `${name}：${current} から ${latest} に上げる PR を作る（${branch}。${plugin}）${close}`;
     },
     [ACTION.close]: () =>
       `${name}：${latest} の PR #${decision.existing.number}（開いている）はもうあるが、開いている古い版の PR ${decision.close.map((n) => `#${n}`).join('、')} が残っているので、新しい PR を案内して閉じる`,
@@ -73,10 +74,10 @@ function growth(before, after) {
 }
 
 const prTitle = (engine, version) => `エンジンの表の ${engine.displayName} を ${engine.version} から ${version} に上げる`;
-const commitMessage = (engine, version) => `chore: エンジンの表の ${engine.displayName} を ${version} に上げる`;
+const commitMessage = (engine, version, pluginVersion) => `chore: エンジンの表の ${engine.displayName} を ${version} に上げ、プラグインの版を ${pluginVersion} にする`;
 
-/** 自動の PR の本文 */
-function prBody({ engine, release, update, splits, voiceLines, staleLines }) {
+/** 自動の PR の本文（pluginVersion は、プラグインの版の { from, to }） */
+function prBody({ engine, release, update, pluginVersion, splits, voiceLines, staleLines }) {
   const platforms = Object.keys(engine.assets);
   const fileRows = platforms.flatMap((platform) =>
     update.files[platform].map((file) => `| ${platform} | \`${file.name}\` | ${file.size.toLocaleString('en-US')} バイト | \`${file.sha256}\` |`),
@@ -94,6 +95,7 @@ function prBody({ engine, release, update, splits, voiceLines, staleLines }) {
     [
       `- \`scripts/engines/catalog.js\` の ${engine.displayName} の版を ${engine.version} から ${update.version} にし、配布物の名前・大きさ・sha256（GitHub の API が返す digest）と、説明の大きさ \`sizes.download\`${download}を書き換えた`,
       '- `README.md` の版の表の行と、手で起動するコマンドの例（Mac と Windows）の版を書き換えた',
+      `- \`.claude-plugin/plugin.json\` のプラグインの版を ${pluginVersion.from} から ${pluginVersion.to} に上げた（merge すると、使う人のプラグインの更新で届く）`,
     ].join('\n'),
     ['| OS と CPU | 配布物 | 大きさ | sha256 |', '| :- | :- | -: | :- |', ...fileRows].join('\n'),
     ['| OS と CPU | 今の版の大きさの合計 | 新しい版の大きさの合計 | 増え方 |', '| :- | -: | -: | -: |', ...sizeRows].join('\n'),
@@ -127,7 +129,6 @@ function prBody({ engine, release, update, splits, voiceLines, staleLines }) {
     '- 自動では書き換えていないもの：展開しないと分からない値（`root`、`longestPath`、`sizes.extracted`、`freeSpace`）、起動して測る値（`memory`、`measuredSpeeds`、`firstRun`、`voices`）、`minOs`、記録の行（「（前の版）で測った値」など）。real-engine で表の値を超えたものがあれば、手で直す',
   ];
   if (staleLines.length > 0) checks.push(`- README で、前の大きさ（${engine.sizes.download}）が出てくる行（書き換えていない）：${staleLines.join('、')} 行目`);
-  checks.push('- プラグインの版（`.claude-plugin/plugin.json`）は上げていない（#52 で上げる）');
   sections.push('## 確かめること', checks.join('\n'), prMarker(engine.name, update.version));
   return `${sections.join('\n\n')}\n`;
 }

@@ -3,6 +3,7 @@
  *
  * 本物の GitHub にはつながない。API は偽の GitHub の API（fixtures/fake-github-api.js）、.7z.txt は偽の GitHub（fixtures/fake-github.js）が返す。
  * 新しい版は、エンジンの表（scripts/engines/catalog.js）の版から作る（テストに版を書くと、表の版を上げたときに落ちるため。issue #54）。
+ * プラグインの版も、本物の .claude-plugin/plugin.json の版から作る（issue #52 で、自動の PR がプラグインの版を上げるようになった）。
  * .github/scripts/ は scripts/ の外なので、カバレッジ（npm run test:coverage）の数には入らない。
  */
 'use strict';
@@ -16,7 +17,7 @@ const { test, describe } = require('node:test');
 const { findEngine, ENGINES } = require('../scripts/engines/catalog');
 const { startFakeGitHub } = require('./fixtures/fake-github');
 const { startFakeGitHubApi } = require('./fixtures/fake-github-api');
-const { makeWorkDir, lookup, newerVersion } = require('./helpers');
+const { makeWorkDir, lookup, newerVersion, unparsableVersion } = require('./helpers');
 
 const SCRIPTS = path.join(__dirname, '..', '.github', 'scripts', 'engine-update');
 const { applyPlan } = require(path.join(SCRIPTS, 'apply'));
@@ -26,13 +27,17 @@ const { decideEngine, decideAll } = require(path.join(SCRIPTS, 'decide'));
 const { createGitHub } = require(path.join(SCRIPTS, 'github'));
 const { scanNotes } = require(path.join(SCRIPTS, 'notes'));
 const { pickLatest, compareVersions, oddTags } = require(path.join(SCRIPTS, 'releases'));
-const { rewriteCatalog, rewriteReadme, staleSizeLines, loadCatalog, verifyCatalog, replaceOnce } = require(path.join(SCRIPTS, 'rewrite'));
+const { rewriteCatalog, rewriteReadme, staleSizeLines, bumpPluginVersion, loadCatalog, verifyCatalog, replaceOnce } = require(path.join(SCRIPTS, 'rewrite'));
 const text = require(path.join(SCRIPTS, 'text'));
 
 const REPO = 'mg1986jp/claude-voice-reply';
 const ROOT = path.join(__dirname, '..');
 const CATALOG_SOURCE = fs.readFileSync(path.join(ROOT, 'scripts', 'engines', 'catalog.js'), 'utf8');
 const README = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+const PLUGIN_JSON = fs.readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8');
+/** 今のプラグインの版と、自動の PR が上げる版（3 つ目の数を 1 つ上げた版） */
+const PLUGIN_VERSION = JSON.parse(PLUGIN_JSON).version;
+const NEXT_PLUGIN_VERSION = newerVersion(PLUGIN_VERSION);
 /** リリースの出た日時を作るもとの時刻と、1 日の長さ（engine-update は出てからの日数を見ないが、リリースの並びを作るのに使う） */
 const NOW = Date.parse('2026-12-14T00:00:00Z');
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -105,8 +110,12 @@ async function startGitHub(t, { releasesFor = {}, ...apiState } = {}) {
   return { api, github, app };
 }
 
-/** 1 つのエンジンについて決める（表と README は本物のもの） */
-const decide = (engine, github) => decideEngine({ engine, catalogSource: CATALOG_SOURCE, readme: README, github, repo: REPO });
+/** 1 つのエンジンについて決める（表、README、plugin.json は本物のもの） */
+const decide = (engine, github) => decideEngine({ engine, catalogSource: CATALOG_SOURCE, readme: README, pluginJson: PLUGIN_JSON, github, repo: REPO });
+/** すべてのエンジンについて決める（表、README は本物のもの。plugin.json は書かなければ本物のもの） */
+const decideBoth = (github, pluginJson = PLUGIN_JSON) => decideAll({ engines: ENGINES, catalogSource: CATALOG_SOURCE, readme: README, pluginJson, github, repo: REPO });
+/** 表の版より新しい版（PR を作ると決まる）のリリースの並び */
+const freshReleases = (engine, url) => [buildRelease(engine, newerVersion(engine.version), url), currentRelease(engine, url)];
 
 const writes = (api) => api.requests.filter((request) => request.method !== 'GET');
 
@@ -361,6 +370,29 @@ describe('表と README の書き換え（rewrite.js）', () => {
     assert.deepEqual(staleSizeLines(readme, '大きい', '約 2.0 GB'), []);
   });
 
+  test('plugin.json は、プラグインの版の 3 つ目の数を 1 つ上げ、版の行のほかは変えない（改行が CRLF でも）', () => {
+    const bumped = bumpPluginVersion(PLUGIN_JSON);
+    assert.deepEqual([bumped.from, bumped.to], [PLUGIN_VERSION, NEXT_PLUGIN_VERSION]);
+    assert.equal(bumped.content, PLUGIN_JSON.replace(`"version": "${PLUGIN_VERSION}"`, `"version": "${NEXT_PLUGIN_VERSION}"`));
+    assert.equal(changedLines(PLUGIN_JSON, bumped.content), 1);
+    assert.deepEqual(JSON.parse(bumped.content), { ...JSON.parse(PLUGIN_JSON), version: NEXT_PLUGIN_VERSION });
+    // 桁が上がっても、数で上げる（文字で上げない）
+    assert.equal(bumpPluginVersion('{\n  "name": "x",\n  "version": "1.9.9"\n}\n').content, '{\n  "name": "x",\n  "version": "1.9.10"\n}\n');
+    const crlf = PLUGIN_JSON.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n');
+    assert.equal(bumpPluginVersion(crlf).content, bumped.content.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n'));
+  });
+
+  test('plugin.json の版が 数字.数字.数字 でないとき、版の行が 1 か所でないとき、ほかの値が変わるときは、書き換えずに失敗にする', () => {
+    const cases = [
+      ['版が 数字.数字.数字 でない', '{ "version": "1.2.3-dev" }', /plugin\.json の版（1\.2\.3-dev）が 数字\.数字\.数字 でない/],
+      ['版がない', '{ "name": "x" }', /plugin\.json の版（undefined）が 数字\.数字\.数字 でない/],
+      ['版の行の書き方が違う（空白がない）', '{ "version":"1.2.3" }', /plugin\.json の版の行（"version": "1\.2\.3"）が 0 か所ある/],
+      ['同じ版の行が 2 か所ある', '{ "version": "1.2.3", "engine": { "version": "1.2.3" } }', /plugin\.json の版の行（"version": "1\.2\.3"）が 2 か所ある/],
+      ['置き換わるのが別の値の版の行', '{ "version":"1.2.3", "engine": { "version": "1.2.3" } }', /書き換えた plugin\.json の、版のほかの値が変わった/],
+    ];
+    for (const [label, json, message] of cases) assert.throws(() => bumpPluginVersion(json), message, label);
+  });
+
   test('置き換える場所は、ちょうど 1 か所でなければ失敗にする', () => {
     assert.equal(replaceOnce('a-b-c', 'b', '$&x', 'ラベル'), 'a-$&x-c');
     assert.throws(() => replaceOnce('a-b-b', 'b', 'x', 'ラベル'), /ラベル（b）が 2 か所ある/);
@@ -411,7 +443,7 @@ describe('決め方（decide.js）', () => {
     assert.ok(!decision.pr.body.includes('日たっている'));
   });
 
-  test('決まりに当たらなければ、表と README を書き換えた PR を作ると決める（本文に配布物と決まりに当てた結果を書く）', async (t) => {
+  test('決まりに当たらなければ、表と README を書き換え、プラグインの版を上げた PR を作ると決める（本文に配布物と決まりに当てた結果を書く）', async (t) => {
     const version = newerVersion(AIVIS.version);
     let built;
     const releasesFor = { aivisspeech: (engine, url) => [(built = buildRelease(engine, version, url)), currentRelease(engine, url)] };
@@ -420,9 +452,11 @@ describe('決め方（decide.js）', () => {
     assert.equal(decision.action, text.ACTION.pr);
     assert.equal(decision.pr.branch, `engine-update/aivisspeech-${version}`);
     assert.equal(decision.pr.title, `エンジンの表の AivisSpeech Engine を ${AIVIS.version} から ${version} に上げる`);
-    assert.equal(decision.pr.commitMessage, `chore: エンジンの表の AivisSpeech Engine を ${version} に上げる`);
+    assert.equal(decision.pr.commitMessage, `chore: エンジンの表の AivisSpeech Engine を ${version} に上げ、プラグインの版を ${NEXT_PLUGIN_VERSION} にする`);
     assert.deepEqual(decision.pr.close, []);
-    assert.deepEqual(decision.pr.files.map((file) => file.path), ['scripts/engines/catalog.js', 'README.md']);
+    assert.deepEqual(decision.pr.files.map((file) => file.path), ['scripts/engines/catalog.js', 'README.md', '.claude-plugin/plugin.json']);
+    assert.deepEqual(decision.pr.pluginVersion, { from: PLUGIN_VERSION, to: NEXT_PLUGIN_VERSION });
+    assert.equal(decision.pr.files[2].content, bumpPluginVersion(PLUGIN_JSON).content);
     const engine = loadCatalog(decision.pr.files[0].content).ENGINES.find((e) => e.name === AIVIS.name);
     assert.equal(engine.version, version);
     assert.ok(decision.pr.files[1].content.includes(`| \`aivisspeech\` | ${version} |`));
@@ -432,9 +466,13 @@ describe('決め方（decide.js）', () => {
     }
     assert.ok(decision.pr.body.includes('リリースノートに、ライセンスやクレジットに関わる言葉はない'));
     assert.ok(decision.pr.body.includes('リリースノートに、声が増えた行はない'));
-    assert.ok(decision.pr.body.includes('プラグインの版（`.claude-plugin/plugin.json`）は上げていない（#52 で上げる）'));
+    assert.ok(decision.pr.body.includes(`- \`.claude-plugin/plugin.json\` のプラグインの版を ${PLUGIN_VERSION} から ${NEXT_PLUGIN_VERSION} に上げた（merge すると、使う人のプラグインの更新で届く）`));
+    assert.ok(!decision.pr.body.includes('#52 で上げる'));
     assert.ok(decision.pr.body.endsWith(`${text.prMarker('aivisspeech', version)}\n`));
-    assert.match(text.summaryLine(decision), new RegExp(`${AIVIS.version} から ${version} に上げる PR を作る`));
+    assert.equal(
+      text.summaryLine(decision),
+      `AivisSpeech Engine：${AIVIS.version} から ${version} に上げる PR を作る（ブランチ engine-update/aivisspeech-${version}。プラグインの版は ${PLUGIN_VERSION} から ${NEXT_PLUGIN_VERSION}）`,
+    );
     assert.deepEqual(writes(api), []);
   });
 
@@ -550,7 +588,10 @@ describe('決め方（decide.js）', () => {
     const decision = await decide(AIVIS, github);
     assert.equal(decision.action, text.ACTION.pr);
     assert.equal(decision.pr.recreateBranch, true);
-    assert.equal(text.summaryLine(decision), `AivisSpeech Engine：${AIVIS.version} から ${version} に上げる PR を作る（ブランチ ${branch}。PR なしで残っていたブランチを作り直す）`);
+    assert.equal(
+      text.summaryLine(decision),
+      `AivisSpeech Engine：${AIVIS.version} から ${version} に上げる PR を作る（ブランチ ${branch}。PR なしで残っていたブランチを作り直す。プラグインの版は ${PLUGIN_VERSION} から ${NEXT_PLUGIN_VERSION}）`,
+    );
     const { github: clean } = await startGitHub(t, { releasesFor: { aivisspeech: (engine, url) => [buildRelease(engine, version, url)] } });
     assert.equal((await decide(AIVIS, clean)).pr.recreateBranch, false);
   });
@@ -574,9 +615,17 @@ describe('決め方（decide.js）', () => {
     assert.match(text.summaryLine(decision), /開いている古い版の PR #11、#12 は、新しい PR を案内して閉じる/);
   });
 
+  test('plugin.json の版が 数字.数字.数字 でなければ、PR を作るエンジンは決められなかったことにする（ほかのエンジンは決める）', async (t) => {
+    const { github } = await startGitHub(t, { releasesFor: { aivisspeech: freshReleases } });
+    const broken = PLUGIN_JSON.replace(`"version": "${PLUGIN_VERSION}"`, `"version": "${unparsableVersion(PLUGIN_VERSION)}"`);
+    const decisions = await decideBoth(github, broken);
+    assert.deepEqual(decisions.map((d) => [d.engine, d.action]), [['aivisspeech', text.ACTION.error], ['voicevox', text.ACTION.none]]);
+    assert.equal(decisions[0].message, `plugin.json の版（${unparsableVersion(PLUGIN_VERSION)}）が 数字.数字.数字 でない`);
+  });
+
   test('1 つのエンジンで決められなくても、ほかのエンジンは決める（決められなかったエンジンは error）', async (t) => {
     const { github } = await startGitHub(t, { failures: { [`GET /repos/${AIVIS.repository}/releases`]: 500 } });
-    const decisions = await decideAll({ engines: ENGINES, catalogSource: CATALOG_SOURCE, readme: README, github, repo: REPO });
+    const decisions = await decideBoth(github);
     assert.deepEqual(decisions.map((d) => [d.engine, d.action]), [['aivisspeech', text.ACTION.error], ['voicevox', text.ACTION.none]]);
     assert.match(decisions[0].message, /GitHub の API（GET \/repos\/Aivis-Project\/AivisSpeech-Engine\/releases\?per_page=100）が 500 を返した：injected failure/);
     assert.match(text.summaryLine(decisions[0]), /AivisSpeech Engine：決められなかった（GitHub の API/);
@@ -593,7 +642,7 @@ describe('決め方（decide.js）', () => {
 describe('作り方（apply.js）', () => {
   /** decide で決めたこと（plan）を作る */
   async function planFor(github) {
-    const decisions = await decideAll({ engines: ENGINES, catalogSource: CATALOG_SOURCE, readme: README, github, repo: REPO });
+    const decisions = await decideBoth(github);
     return { repo: REPO, baseSha: BASE_SHA, baseBranch: 'main', decisions };
   }
   const logs = () => {
@@ -804,12 +853,16 @@ describe('入り口（check-updates.js）', () => {
     assert.equal(await main(['decide', '--plan', planFile], envFor(api, dir), log), 0);
     const version = newerVersion(AIVIS.version);
     assert.equal(log.lines[0], '試し（PR も issue も作らない）');
-    assert.ok(log.lines.includes(`AivisSpeech Engine：${AIVIS.version} から ${version} に上げる PR を作る（ブランチ engine-update/aivisspeech-${version}）`));
+    const prLine = `AivisSpeech Engine：${AIVIS.version} から ${version} に上げる PR を作る（ブランチ engine-update/aivisspeech-${version}。プラグインの版は ${PLUGIN_VERSION} から ${NEXT_PLUGIN_VERSION}）`;
+    assert.ok(log.lines.includes(prLine));
     assert.ok(log.lines.includes(`VOICEVOX ENGINE：表の版 ${VOICEVOX.version} が最新なので、何もしない（正式な版で一番大きい版：${VOICEVOX.version}）`));
     assert.ok(log.lines.includes('::group::AivisSpeech Engine の PR で書き換える差分'));
     assert.ok(log.lines.includes(`-    version: '${AIVIS.version}',`));
     assert.ok(log.lines.includes(`+    version: '${version}',`));
     assert.ok(log.lines.includes('--- a/README.md'));
+    assert.ok(log.lines.includes('--- a/.claude-plugin/plugin.json'));
+    assert.ok(log.lines.includes(`-  "version": "${PLUGIN_VERSION}",`));
+    assert.ok(log.lines.includes(`+  "version": "${NEXT_PLUGIN_VERSION}",`));
     const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
     assert.deepEqual(Object.keys(plan), ['repo', 'baseSha', 'baseBranch', 'decisions']);
     assert.deepEqual([plan.repo, plan.baseSha, plan.baseBranch], [REPO, BASE_SHA, 'main']);
@@ -817,7 +870,7 @@ describe('入り口（check-updates.js）', () => {
     assert.equal(fs.readFileSync(path.join(dir, 'output'), 'utf8'), 'pr=true\nissue=false\n');
     const summary = fs.readFileSync(path.join(dir, 'summary'), 'utf8');
     assert.ok(summary.startsWith('## エンジンの新しい版（試し。PR も issue も作らない）'));
-    assert.ok(summary.includes(`| AivisSpeech Engine | ${AIVIS.version} | ${version} | ${AIVIS.version} から ${version} に上げる PR を作る（ブランチ engine-update/aivisspeech-${version}） |`));
+    assert.ok(summary.includes(`| AivisSpeech Engine | ${AIVIS.version} | ${version} | ${prLine.split('：').slice(1).join('：')} |`));
     assert.ok(summary.includes('<details><summary>AivisSpeech Engine の PR で書き換える差分</summary>'));
     assert.deepEqual(writes(api), []);
   });
