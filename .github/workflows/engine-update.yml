@@ -72,7 +72,8 @@ jobs:
       # App のトークンは、PR を作るか、古い版の PR を閉じるときだけ作る（decide の出力 pr）。権限は、ブランチとコミットを作る contents: write と、
       # PR を作って閉じる pull-requests: write に絞る。
       # 1 つのエンジンで決められなくても（decide が失敗しても）、もう 1 つのエンジンの PR は作る（ジョブは失敗のまま終わる）。
-      # 入力は client-id（v3.4.0 では app-id が廃止予定で、使うと警告が出る）と private-key。値は、リポジトリの Secrets の CLIENT_ID
+      # 入力は client-id と private-key。古い app-id も今は受け付けるが、公式の README は client-id をすすめている（v3.4.0 の action.yml では、
+      # app-id を使うと「Use 'client-id' instead.」という警告が実行のログに出る）。値は、リポジトリの Secrets の CLIENT_ID
       # （App の設定ページの General にある Client ID。Iv で始まる文字で、App の番号（App ID）ではない）と、CLIENT_PRIVATE_KEY（App の鍵の .pem の中身）
       - id: app-token
         name: App のトークンを作る（PR を作るか閉じるときだけ）
