@@ -332,18 +332,16 @@ test('install は、表の版より新しい版か、比べられない版が入
   }
 });
 
-test('一覧は、表の版より新しい版か、比べられない版が入っているときは、自動では入れ替えないことと、表の版に入れ直すコマンドを、データフォルダから集めて出す（issue #58）', async (t) => {
-  // [説明, 版, 表の版に入れ直すコマンドの行]
-  const cases = [
-    ['表の版より新しい版', h.newerVersion(AIVISSPEECH.version), `${AIVISSPEECH.version} に戻す（表の版に戻すときだけ）`],
-    ['比べられない版', h.unparsableVersion(AIVISSPEECH.version), `${AIVISSPEECH.version} に入れ直す`],
-  ];
-  for (const [label, version, commandLabel] of cases) {
+test('一覧は、表の版より新しい版か、比べられない版が入っているときは、入っている版と入れ替えの行を、データフォルダから集めて出す（issue #58）', async (t) => {
+  // 入れ替えの行は、自動で起動できるか（autoStart）で変わる（できなければ、その事情を出す）。autoStart は、ソケットのパスの長さで、
+  // テストを流している PC の一時フォルダによって変わるので、ここでは setup.js と同じく canAutoStart() で決めた様子と比べる。
+  // 行の中身は setup-text.test.js で確かめる
+  for (const [label, version] of NOT_OLDER_VERSIONS) {
     const dataDir = newDataDir(t);
     const paths = plantVersion(dataDir, version);
     const message = messageOf(await runSetup(t, { dataDir }));
     assert.equal(message, text.listText([viewOf(AIVISSPEECH, dataDir, { state: readState(paths) }), viewOf(VOICEVOX, dataDir)], MACHINE), label);
-    assert.ok(message.includes(`  ${commandLabel}：/voice-reply:setup aivisspeech install`), `${label}: ${message}`);
+    assert.ok(message.includes(`AivisSpeech Engine（${version} を入れた・`), `${label}: ${message}`);
   }
 });
 

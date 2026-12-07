@@ -687,6 +687,34 @@ test('一覧と status は、表の版より新しい版か、比べられない
   }
 });
 
+test('一覧と status は、表の版より新しい版か、比べられない版が入っていても、自動では入れ替えない事情（URL を変えている、ほかのものがポートを使っている、手で起動したものが動いている、今の設定では自動で起動しない）があれば、事情を出し、入っている版で読むことと、表の版に入れ直すコマンドは出さない（issue #58）', () => {
+  // [説明, 様子に足すもの, 事情の行（入っている版を受け取る）]
+  const reasons = [
+    ['URL を変えている', { customUrl: true, autoStart: false }, (version) => [`  このプラグインの版では ${AIVISSPEECH.version} を使うが、VOICE_REPLY_AIVIS_URL を初期値から変えているので、入れ替えない（${version} のまま）`]],
+    ['ほかのものがポートを使っている', { port: PortState.OTHER }, () => [`  ポート 10101 をほかのものが使っている間は、自動では入れ替えない（このプラグインの版では ${AIVISSPEECH.version} を使う）`]],
+    ['手で起動したものが動いている', { port: PortState.RUNNING }, () => MANUAL_NO_REPLACE],
+    ['今の設定では自動で起動しない', { autoStart: false }, () => [`  今の設定では自動で起動しないので、自動では入れ替えない（このプラグインの版では ${AIVISSPEECH.version} を使う）`, REPLACE_NOW]],
+  ];
+  // [説明, 入っている版]
+  const versions = [
+    ['新しい版', NEWER],
+    ['比べられない版', UNPARSABLE],
+  ];
+  for (const [versionLabel, version] of versions) {
+    for (const [reasonLabel, fields, reasonLines] of reasons) {
+      const label = `${versionLabel}、${reasonLabel}`;
+      const expected = reasonLines(version);
+      const view = installedView(version, fields);
+      const list = listBlock(view);
+      const status = text.statusText([view], MAC).split('\n');
+      assert.deepEqual(list.filter((line) => expected.includes(line)), expected, `${label}: 一覧`);
+      assert.deepEqual(status.filter((line) => expected.includes(line)), expected, `${label}: status`);
+      const notReplaced = (line) => line.includes(`${version} で読む`) || /戻す|入れ直す|より新しいので|比べられないので/.test(line);
+      assert.deepEqual([...list, ...status].filter(notReplaced), [], `${label}: 入っている版で読むことと、表の版に入れ直すコマンドは出さない`);
+    }
+  }
+});
+
 test('一覧は、入れ替えたあと、いつ、どの版から入れ替えたかと、選んだ声を選び直したときはその声、古い版のフォルダを消せなかったときはその理由を出す', () => {
   const done = { version: AIVISSPEECH.version, status: 'done', from: OLD, oldInstallDir: OLD_PATHS.install, finishedAt: localIso(9, 5, 0), voice: { result: 'kept' }, oldRemoveError: null };
   const replaced = `  12月3日 9:05 に ${OLD} から ${AIVISSPEECH.version} に入れ替えた`;

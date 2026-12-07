@@ -13,13 +13,17 @@
  * 入っているエンジンには、入れ終えたときに読み上げの声をどうしたか（state.json の voice。engines/initial-voice.js）も出す。
  * 声を書かなかったときは、そのエンジンの声で読みたいときの環境変数（VOICE_REPLY_ENGINE）を出す。
  * 入れ替え（プラグインの更新で表の版が上がったとき。engines/replacer.js）の様子も出す（replaceLines()）:
- *   表の版より新しい版か、比べられない版が入っている
+ *   自動では入れ替えない事情がある
+ *                               入れ替えないことと、その理由（入れ替えられるときは、そのコマンドも）。事情は、URL を変えている、
+ *                               手で起動したエンジンかほかのものがポートで動いている、今の設定では自動で起動しない。入っている版が
+ *                               表の版より古くても、新しくても、比べられなくても、事情を出す（issue #58。事情があると、見張り役は入っている版を
+ *                               起動しないので、入っている版で読むとは出さない）
+ *   表の版より新しい版か、比べられない版が入っている（事情がないとき）
  *                               自動では入れ替えないこと（issue #58）。新しい版なら、多くは、新しいプラグインのセッションが入れ替えたあとに、
  *                               更新する前から開いているタブで setup を打ったときなので、起動し直せば新しいプラグインで動くことも出す。
  *                               表の版に入れ直すコマンドも出す（表を古い版に戻したときに使う）
- *   古い版が入っている          読み上げで使うときに、裏で入れ替えること（今すぐ入れ替えるコマンドも）。ただし、自動では入れ替えない
- *                               とき（URL を変えている、手で起動したエンジンかほかのものがポートで動いている、今の設定では自動で起動しない）は、
- *                               入れ替えないことと、その理由（入れ替えられるときは、そのコマンドも）
+ *   古い版が入っている（事情がないとき）
+ *                               読み上げで使うときに、裏で入れ替えること（今すぐ入れ替えるコマンドも）
  *   入れ替えている途中          入れ替えている間も古い版で読むことと、進み具合のコマンド
  *   前提が足りない（blocked）   理由と、古い版で読み続けること
  *   失敗した                    理由と、古い版で読み続けること、いつやり直すか
@@ -242,6 +246,7 @@ function replacedLines(view) {
 
 /**
  * 表の版より新しい版か、比べられない版が入っているときの行（自動では入れ替えない。replacer.js の replaceNeeded() と issue #58）。
+ * 自動では入れ替えない事情（URL を変えているなど）があるときは使わない（replaceLines() が事情を出す）。
  * 表の版に入れ直すコマンドの見出しは、新しい版が入っているときは「戻す」にし、表を古い版に戻したときだけ使うものだと分かるようにする
  */
 function notReplacedLines(view) {
@@ -269,11 +274,13 @@ function replaceLines(view) {
   if (isReplacingView(view)) return [replacingNote(view), ...commandLines([['進み具合', STATUS_COMMAND]])];
   if (current === null) return [];
   if (current.engine.version === engine.version) return replacedLines(view);
-  if (!isNewerVersion(engine.version, current.engine.version)) return notReplacedLines(view);
-  const old = current.engine.version;
+  const installed = current.engine.version;
+  // 自動では入れ替えない事情（URL を変えている、手で起動したエンジンかほかのものがポートで動いている、今の設定では自動で起動しない）が
+  // あれば、入っている版が表の版より古くても、新しくても、比べられなくても、その事情を出す（issue #58。事情があると、見張り役は入っている版を
+  // 起動しないので、入っている版で読むとは出さない）
   // URL を変えているエンジンには触らない（install でも入れ替えない）
   if (view.customUrl) {
-    return [`  このプラグインの版では ${engine.version} を使うが、${urlEnvName(engine)} を初期値から変えているので、入れ替えない（${old} のまま）`];
+    return [`  このプラグインの版では ${engine.version} を使うが、${urlEnvName(engine)} を初期値から変えているので、入れ替えない（${installed} のまま）`];
   }
   // 利用者が起動したエンジンには触らない（見張り役を起動しないので、入れ替えも始まらない。install も、止めるまでは入れ替えない）
   if (view.keeper === null && view.port === PortState.RUNNING) {
@@ -290,22 +297,24 @@ function replaceLines(view) {
   if (!view.autoStart) {
     return [`  今の設定では自動で起動しないので、自動では入れ替えない（このプラグインの版では ${engine.version} を使う）`, ...commandLines(now)];
   }
+  // 表の版より新しい版か、比べられない版が入っていれば、自動では入れ替えない（replacer.js の replaceNeeded()）
+  if (!isNewerVersion(engine.version, installed)) return notReplacedLines(view);
   const replace = view.replace?.version === engine.version ? view.replace : null;
   if (replace?.status === 'blocked') {
     return [
-      `  このプラグインの版では ${engine.version} を使うが、入れ替えられない。${old} で読み続け、${retryText(view, 'また確かめる')}`,
+      `  このプラグインの版では ${engine.version} を使うが、入れ替えられない。${installed} で読み続け、${retryText(view, 'また確かめる')}`,
       ...bullets(Array.isArray(replace.problems) ? replace.problems : []),
     ];
   }
   if (replace?.status === 'failed') {
     return [
-      `  ${engine.version} に入れ替えられなかった。${old} で読み続け、${retryText(view, 'やり直す')}`,
+      `  ${engine.version} に入れ替えられなかった。${installed} で読み続け、${retryText(view, 'やり直す')}`,
       `    理由：${replace.error}`,
       ...commandLines(now),
     ];
   }
   return [
-    `  このプラグインの版では ${engine.version} を使う。読み上げで使うときに、裏で自動で入れ替える（入れ替えている間は ${old} で読む）`,
+    `  このプラグインの版では ${engine.version} を使う。読み上げで使うときに、裏で自動で入れ替える（入れ替えている間は ${installed} で読む）`,
     ...commandLines(now),
   ];
 }
