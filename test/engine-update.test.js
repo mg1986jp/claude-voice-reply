@@ -213,11 +213,14 @@ describe('配布物の照らし方（asset-plan.js）', () => {
 
   test('分ける数だけが変わったときは、知らせずに、分けたファイルを番号の順に並べる', async () => {
     const [platform] = Object.keys(VOICEVOX.assets);
-    const built = buildRelease(VOICEVOX, newerVersion(VOICEVOX.version), 'https://github.com', { splits: { [platform]: 2 } });
+    // 分ける数は、今の表の数より 1 つ多くする（表で分ける数が変わっても、「変わった」ことを確かめられるように）
+    const from = VOICEVOX.assets[platform].files.length;
+    const to = from + 1;
+    const built = buildRelease(VOICEVOX, newerVersion(VOICEVOX.version), 'https://github.com', { splits: { [platform]: to } });
     const result = await plan(VOICEVOX, built);
     assert.deepEqual(result.problems, []);
-    assert.deepEqual(result.splits, [{ platform, from: VOICEVOX.assets[platform].files.length, to: 2 }]);
-    assert.deepEqual(result.files[platform].map((file) => file.name.slice(-4)), ['.001', '.002']);
+    assert.deepEqual(result.splits, [{ platform, from, to }]);
+    assert.deepEqual(result.files[platform].map((file) => file.name.slice(-4)), Array.from({ length: to }, (_, i) => `.${String(i + 1).padStart(3, '0')}`));
   });
 
   test('知らせる理由：.7z.txt がない、並ぶ名前の形が違う、並んだ配布物がない（名前の形）、digest が sha256 でない（sha256）', async () => {
@@ -453,12 +456,13 @@ describe('決め方（decide.js）', () => {
     const version = newerVersion(VOICEVOX.version);
     const [platform] = Object.keys(VOICEVOX.assets);
     const voice = '* キャラクター「新しい声」を追加';
-    const releasesFor = { voicevox: (engine, url) => [buildRelease(engine, version, url, { splits: { [platform]: 2 }, body: `${voice}\n* 不具合を修正` }), currentRelease(engine, url)] };
+    const to = VOICEVOX.assets[platform].files.length + 1;
+    const releasesFor = { voicevox: (engine, url) => [buildRelease(engine, version, url, { splits: { [platform]: to }, body: `${voice}\n* 不具合を修正` }), currentRelease(engine, url)] };
     const { github } = await startGitHub(t, { releasesFor });
     const decision = await decide(VOICEVOX, github);
     assert.equal(decision.action, text.ACTION.pr);
     assert.ok(decision.pr.body.includes('### 配布物の分ける数が変わった'));
-    assert.ok(decision.pr.body.includes(`- ${platform}：${VOICEVOX.assets[platform].files.length} 個から 2 個`));
+    assert.ok(decision.pr.body.includes(`- ${platform}：${VOICEVOX.assets[platform].files.length} 個から ${to} 個`));
     assert.ok(decision.pr.body.includes('### 声が増えた'));
     assert.ok(decision.pr.body.includes(`> ${voice}`));
     assert.ok(decision.pr.body.includes('本物の人数とスタイル数は、この PR で動く本物のエンジンの確かめ（real-engine）の「4 確かめる」が、ログとジョブの概要に出す'));
