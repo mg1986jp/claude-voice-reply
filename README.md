@@ -142,7 +142,7 @@ Claude Code のセッションで、次の2つを順に実行します。
 
 | エンジン | コマンドで使う名前 | 入れる版 | 声 | 外に送るもの |
 | :- | :- | :- | :- | :- |
-| [AivisSpeech Engine](https://github.com/Aivis-Project/AivisSpeech-Engine) | `aivisspeech` | 1.3.0 | 初めての起動で、初期の声（まお、コハク）が入ります。あとから AivisHub の声を足せます | 起動のたびに、AivisHub へ起動の知らせを送ります（「外に送るもの」を参照） |
+| [AivisSpeech Engine](https://github.com/Aivis-Project/AivisSpeech-Engine) | `aivisspeech` | 1.3.1 | 初めての起動で、初期の声（まお、コハク）が入ります。あとから AivisHub の声を足せます | 起動のたびに、AivisHub へ起動の知らせを送ります（「外に送るもの」を参照） |
 | [VOICEVOX ENGINE](https://github.com/VOICEVOX/voicevox_engine) | `voicevox` | 0.26.2 | 44人・128スタイルの声が初めから入っています（足したり消したりはできません） | 何も送りません |
 
 - **入れたときの声**：まだ声を選んでいなければ（データフォルダに `current-voice.json` がなければ）、入れたエンジンの初期の声（AivisSpeech Engine はまお／ノーマル、VOICEVOX ENGINE はずんだもん／ノーマル）を選びます。ただし、AivisSpeech Engine（アプリを含む）が動いているときに、ほかのエンジンを入れたときは、今までの AivisSpeech の声のままにします。すでに選んでいる声は変えません（「どの声で読むか」を参照）
@@ -204,7 +204,7 @@ Mac（ターミナル）：
 
 ```bash
 # AivisSpeech Engine
-'（データフォルダ）/engines/aivisspeech/1.3.0/run' --port 10101 --disable_sentry
+'（データフォルダ）/engines/aivisspeech/1.3.1/run' --port 10101 --disable_sentry
 # VOICEVOX ENGINE
 '（データフォルダ）/engines/voicevox/0.26.2/run' --port 50021
 ```
@@ -213,7 +213,7 @@ Windows（PowerShell）：
 
 ```powershell
 # AivisSpeech Engine
-& '（データフォルダ）\engines\aivisspeech\1.3.0\run.exe' --port 10101 --disable_sentry
+& '（データフォルダ）\engines\aivisspeech\1.3.1\run.exe' --port 10101 --disable_sentry
 # VOICEVOX ENGINE
 & '（データフォルダ）\engines\voicevox\0.26.2\run.exe' --port 50021
 ```
