@@ -30,17 +30,33 @@ Mac と Windows 以外の OS では、読み上げは動きません。要約の
 
 ## 入れ方
 
-Claude Code のセッションで、次の2つを順に実行します。
+ターミナルで、次の2つを順に実行します（Mac と Windows で同じです）。
 
-```text
-/plugin marketplace add mg1986jp/claude-voice-reply
-/plugin install voice-reply@mg1986jp
+```bash
+claude plugin marketplace add mg1986jp/claude-plugins
+claude plugin install voice-reply@mg1986jp
 ```
 
-- 1行目で、このリポジトリをマーケットプレイス `mg1986jp` として登録します
-- 2行目でプラグインの画面が開くので、インストールします。画面を閉じると、Claude Code がプラグインを読み込み直します
+- 1行目で、mg1986jp のプラグインの一覧（[mg1986jp/claude-plugins](https://github.com/mg1986jp/claude-plugins)）を、マーケットプレイス `mg1986jp` として登録します。PC ごとに1回だけです
+- 2行目で、voice-reply を入れます
+- Claude Code のセッションの中では、`/plugin marketplace add mg1986jp/claude-plugins` と `/plugin install voice-reply@mg1986jp` を順に実行します
 - **実行結果**：次の返事から読み上げが始まります
 - **要約の指示について**：要約の指示はセッションの始めに渡すため、インストールした時点で開いていたセッションには届いていないことがあります。届いていないセッションでは、返事の全文（Markdown の記号を除いたもの）を読みます。要約を読ませたいときは、`/clear` を実行するか、新しいセッションを始めてください
+- **うまくいかないとき**：入れるときにエラーが出て入らなかったときは、GitHub につながることを確かめてから、もう一度2行目を実行してください。それでも入らないときは、このリポジトリの issue で知らせてください
+
+## 更新の仕方
+
+voice-reply の新しい版が出たら、各 PC で次の2つを順に実行します。
+
+```bash
+claude plugin marketplace update mg1986jp
+claude plugin update voice-reply@mg1986jp
+```
+
+- 1行目で一覧を新しくし、2行目で voice-reply を新しい版にします
+- **実行結果**：次に起動した Claude Code から、新しい版が使えます。起動中のセッションでは、`/reload-plugins` を実行します
+- **新しい版が届かないとき**：`is already at the latest version` と出るときは、入っているものがすでに一番新しい版です。そのまま使えます
+- **自動の更新**：公式のもの以外のマーケットプレイスは、初めは自動で更新されません。自動で更新したいときは、Claude Code の `/plugin` の Marketplaces で、`mg1986jp` の自動の更新をオンにします
 
 ## 使い方
 
