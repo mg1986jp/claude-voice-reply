@@ -1,0 +1,14 @@
+# ----- macOS -----
+.DS_Store
+
+# ----- Windows -----
+Thumbs.db
+desktop.ini
+
+# ----- IDE -----
+.idea/
+.vscode/
+*.swp
+
+# ----- Claude Code -----
+.claude/settings.local.json
