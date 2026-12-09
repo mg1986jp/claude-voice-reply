@@ -203,13 +203,17 @@ export function findSpeaker(list: PickerList | null, view: Extract<PaneView, { k
 
 /** スタイルの一覧の行。withBack なら、一番上に「‹ 戻る」を置く（Esc で戻れない Desktop と VS Code） */
 export function styleRows(list: PickerList | null, view: Extract<PaneView, { kind: 'styles' }>, withBack: boolean): Row[] {
-  const rows: Row[] = withBack ? [{ kind: 'back', key: BACK_KEY }] : []
+  const back: Row[] = withBack ? [{ kind: 'back', key: BACK_KEY }] : []
   const speaker = findSpeaker(list, view)
-  for (const style of speaker?.styles ?? []) {
-    const isCurrent = list?.current?.engine === view.engine && list.current.styleId === style.id
-    rows.push({ kind: 'style', key: styleKey(view.engine, style.id), engine: view.engine, style, isCurrent })
-  }
-  return rows
+  return [...back, ...(speaker === null ? [] : speakerStyleRows(list, view.engine, speaker))]
+}
+
+/** そのキャラクターのスタイルの行（「‹ 戻る」を除く）。選んでいる声のスタイルの行は isCurrent */
+function speakerStyleRows(list: PickerList | null, engine: string, speaker: PickerSpeaker): Row[] {
+  return speaker.styles.map(style => {
+    const isCurrent = list?.current?.engine === engine && list.current.styleId === style.id
+    return { kind: 'style', key: styleKey(engine, style.id), engine, style, isCurrent }
+  })
 }
 
 export function isFocusRow(row: Row): row is FocusRow {
@@ -482,9 +486,9 @@ export function contentColumns(state: PaneState, list: PickerList | null): numbe
   const widths = [...texts.map(displayWidth), ...characters.map(rowColumns)]
   for (const engine of list?.engines ?? []) {
     for (const speaker of engine.speakers) {
-      // スタイルの一覧：見出し（キャラクターの名前）と、スタイルの行（ターミナルには「‹ 戻る」がない）
-      const view = { kind: 'styles' as const, engine: engine.engine, speakerKey: speakerKey(engine.engine, speaker), speakerName: speaker.name }
-      widths.push(displayWidth(speaker.name), ...styleRows(list, view, false).map(rowColumns))
+      // スタイルの一覧：見出し（キャラクターの名前）と、スタイルの行（ターミナルには「‹ 戻る」がない）。キャラクターはもう分かっているので、
+      // 一覧から探し直さない（styleRows() と同じ行を作り、同じ rowColumns() で測る）
+      widths.push(displayWidth(speaker.name), ...speakerStyleRows(list, engine.engine, speaker).map(rowColumns))
     }
   }
   return Math.max(...widths)
