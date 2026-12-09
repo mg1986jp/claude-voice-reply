@@ -359,11 +359,13 @@ async function readAnswers($: EngineInterface, h: Helper, exited: () => void): P
 async function onAnswer($: EngineInterface, h: Helper, answer: Answer | null): Promise<void> {
   switch (answer?.type) {
     case 'list': {
+      // 前の開き方の係（閉じたあとの片付けの途中）の一覧は、今の画面の一覧ではない
+      if (h.paneId !== paneId) return
       const list = toList(answer)
       // 届く前に描いていた行（焦点の行の位置が変わったかを見る。この一覧はまだ描かれていないので、前の一覧の行）
       const before = drawn?.rows ?? []
       await update($, voices, () => list)
-      if (paneOpen && h.paneId === paneId) syncSpinner($, list)
+      if (paneOpen) syncSpinner($, list)
       await realignFocus($, h, before)
       await syncColumns($)
       return

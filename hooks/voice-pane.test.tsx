@@ -459,6 +459,24 @@ test('人がペインを閉じたら（Esc、✕）、係に close を送り、�
   expect(world.sent.at(-1)).toEqual({ type: 'list' })
 })
 
+test('閉じてすぐに開き直したとき、前の係（片付けの途中）から届いた一覧は、新しい画面に出さない', { plugins: [CLOSER] }, async ($, on) => {
+  const world = setUp(on)
+  await openPane($, world)
+  await $.command.run({ command: 'close-voice', ...TYPED })
+  await openPane($, world)
+  await world.answer(list())
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: PANE, props: PANE_PROPS })
+  expect((await ui.find({ type: 'Text', text: '読み込んでいます' }))?.text).toBe('読み込んでいます')
+  expect(await ui.findAll({ type: 'Button' })).toEqual([])
+  // 前の係が終わってから起動した、新しい係の一覧は出す
+  await world.answer({ type: 'done' })
+  await world.exit()
+  await world.clock.settle()
+  await world.answer(list(), 'helper-2')
+  expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([KEY.mao, KEY.anna, KEY.kyoko])
+  await ui.unmount()
+})
+
 test('名前で絞り込むと、当てはまる行だけを描き、何もなければ「見つからない」と出す', async ($, on) => {
   const world = setUp(on)
   await openPane($, world)
