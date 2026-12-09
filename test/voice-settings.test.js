@@ -1,9 +1,11 @@
 /**
- * 選んだ声（scripts/lib/voice-settings.js）のテスト: current-voice.json の読み方と、setup の worker の書き方（上書きしない）
+ * 選んだ声（scripts/lib/voice-settings.js）のテスト: current-voice.json の読み方と、setup の worker の書き方（上書きしない）と、
+ * 声を選ぶ画面の書き方（置き換える）
  *   node --test test/*.test.js
  *
- * 声を選ぶ画面（#29）はまだないので、その書き方（別の名前に書いてから rename で置き換える。lib/voice-settings.js の頭の説明）を
- * このテストの中で真似て、worker の書き方と入り混じっても、画面で選んだ声が残ることを確かめる。
+ * worker と画面が同時に書くときは、画面の書き方（writeVoice()。別の名前に書いてから rename で置き換える。lib/voice-settings.js の
+ * 頭の説明）を、このテストの中で 2 つの段に分けて真似て、worker の書き方と入り混じっても、画面で選んだ声が残ることを確かめる
+ * （一時ファイルの名前は pid で決まり、同じプロセスの中では worker と重なるので、真似るときは別の名前にする）。
  */
 'use strict';
 
@@ -12,10 +14,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
-const { readVoice, hasVoiceFile, writeVoiceIfAbsent } = require('../scripts/lib/voice-settings');
+const { readVoice, hasVoiceFile, writeVoiceIfAbsent, writeVoice } = require('../scripts/lib/voice-settings');
 
 const voiceFile = (dataDir) => path.join(dataDir, 'current-voice.json');
-/** writeVoiceIfAbsent() が使う一時ファイル */
+/** writeVoiceIfAbsent() と writeVoice() が使う一時ファイル */
 const workerTemp = (dataDir) => path.join(dataDir, `current-voice.json.${process.pid}.tmp`);
 
 /** setup の worker が書く声（VOICEVOX ENGINE の初期の声） */
@@ -26,7 +28,10 @@ const CHOSEN = { engine: 'aivisspeech', speakerUuid: 'mao-uuid', styleId: 888753
 /** readVoice() が返す形（osVoice がないときは null） */
 const asRead = (voice) => ({ osVoice: null, ...voice });
 
-/** 声を選ぶ画面（#29）の書き方を真似る。別の名前に書く段（write）と、rename で current-voice.json に置き換える段（rename）を分けて返す */
+/**
+ * 声を選ぶ画面の書き方（writeVoice()）を真似る。別の名前に書く段（write）と、rename で current-voice.json に置き換える段（rename）を
+ * 分けて返す（一時ファイルは、worker と重ならない名前にする）
+ */
 function screenWriter(dataDir, voice) {
   const temp = path.join(dataDir, 'current-voice.json.screen.tmp');
   return {
@@ -117,6 +122,48 @@ test('前の worker が、current-voice.json を作ったあと一時ファイ�
   assert.equal(writeVoiceIfAbsent(leftoverOnly, ZUNDAMON), true);
   assert.deepEqual(readVoice(leftoverOnly), asRead(ZUNDAMON));
   assert.deepEqual(fs.readdirSync(leftoverOnly), ['current-voice.json']);
+});
+
+test('writeVoice() は、current-voice.json がなければ書き、あれば（中身が読めなくても）置き換える（データフォルダがなければ作る）。一時ファイルは残さない', (t) => {
+  /** データフォルダを作り、content の current-voice.json を置く */
+  const place = (content) => (dataDir) => {
+    fs.mkdirSync(dataDir);
+    fs.writeFileSync(voiceFile(dataDir), content);
+  };
+  // [説明, 前からあるものを用意する関数（データフォルダを受け取る）]
+  const cases = [
+    ['データフォルダがない', () => {}],
+    ['選んだ声がある', place(JSON.stringify(ZUNDAMON))],
+    ['読めない current-voice.json がある', place('{')],
+  ];
+  for (const [label, prepare] of cases) {
+    const dataDir = path.join(h.makeWorkDir(t), 'data');
+    prepare(dataDir);
+    assert.equal(writeVoice(dataDir, CHOSEN), undefined, label);
+    assert.equal(fs.readFileSync(voiceFile(dataDir), 'utf8'), `${JSON.stringify(CHOSEN, null, 2)}\n`, label);
+    assert.deepEqual(readVoice(dataDir), CHOSEN, label);
+    assert.deepEqual(fs.readdirSync(dataDir), ['current-voice.json'], `${label}: 一時ファイルを残さない`);
+  }
+});
+
+test('writeVoice() は、前の処理が残した同じ pid の一時ファイル（current-voice.json へのハードリンク）があっても、書いて置き換え、一時ファイルを残さない', (t) => {
+  const dataDir = h.makeWorkDir(t);
+  fs.writeFileSync(voiceFile(dataDir), `${JSON.stringify(ZUNDAMON)}\n`);
+  fs.linkSync(voiceFile(dataDir), workerTemp(dataDir));
+  writeVoice(dataDir, CHOSEN);
+  assert.deepEqual(readVoice(dataDir), CHOSEN);
+  assert.deepEqual(fs.readdirSync(dataDir), ['current-voice.json']);
+});
+
+test('writeVoice() は、置き換えられないときは例外を投げ、current-voice.json を変えず、一時ファイルを残さない', (t) => {
+  const dataDir = h.makeWorkDir(t);
+  fs.writeFileSync(voiceFile(dataDir), `${JSON.stringify(ZUNDAMON)}\n`);
+  const restore = h.hookFs('renameSync', { [workerTemp(dataDir)]: { other: h.throws('EPERM') } });
+  t.after(restore);
+  assert.throws(() => writeVoice(dataDir, CHOSEN), { code: 'EPERM' });
+  restore();
+  assert.deepEqual(readVoice(dataDir), asRead(ZUNDAMON), '前の声のまま');
+  assert.deepEqual(fs.readdirSync(dataDir), ['current-voice.json'], '一時ファイルを残さない');
 });
 
 test('setup の worker と声を選ぶ画面が同時に書いても、どちらの順でも、画面で選んだ声が残る', (t) => {

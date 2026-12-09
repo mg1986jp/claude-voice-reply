@@ -8,7 +8,8 @@
  *
  * 流れ（run()）:
  *   1. 入っていて（engine-files.js の isInstalled()）、入れている途中でなく、読み上げがオンで、エンジンの URL を環境変数で変えていない
- *      ときだけ動く（canKeep()）。動かすエンジンの版は、scripts/engine-keeper.js が決める（表の版が入っていればそれ、新しい版に入れ替え終わる
+ *      ときだけ動く（canKeep()）。声を選ぶ画面から起動したとき（forPicker）は、読み上げがオフでも動く（#29。画面を開いたら、
+ *      オン・オフに関係なく、入っているエンジンを全部起動する）。動かすエンジンの版は、scripts/engine-keeper.js が決める（表の版が入っていればそれ、新しい版に入れ替え終わる
  *      までは、入っている古い版。engine-files.js の runnableEngine()）。
  *   2. 待ち受けを始める（Mac は Unix ドメインソケット、Windows は名前付きパイプ。engine-files.js の keeperSocket）。待ち受けられるのは
  *      1 つだけなので、タブがいくつあっても、1 つのエンジンの見張り役は 1 つだけになる。ほかの見張り役が待ち受けていれば、何もせずに終わる。
@@ -37,26 +38,32 @@
  *                                         それより後に始まった作業（次の入力の begin が、hold より先に届いたとき）があれば、上書きも終わらせもしない。
  *                                         止めている途中なら、止め終えるまでつないでおく（読み上げは、切れたのを見てから起動し直す）。
  *                                         状態が変わるたびに、{ state } の行を送る。読み上げのプロセスが落ちても、OS がつながりを切るので残らない
- *   { type: 'wait' }                      起動している途中なら、起動し終わる（か、止まる）まで待ってから答える
  *   { type: 'release', session }          そのセッションは、もうこのエンジンを使わない（使う声が、ほかのエンジンの声に変わった）。
  *                                         ほかのタブが、作業中でなく、止めるまでの時間のうちにこのエンジンを使ってもいなければ、すぐ止める
  *                                         （設定の違うタブが 2 つあるときに、互いに止めて起動し直し続けないため）。
  *                                         このエンジンを使ったことのないセッションからも受ける（新しいタブで声を変えたときも、
  *                                         ほかに使っているタブがなければ止めるため）
  *   { type: 'stop', reason }              止める（/voice-reply:toggle off、声を選ぶ画面で声を決めたとき。ほかのタブが使っていても止める）
+ *   { type: 'pick' }                      声を選ぶ画面を開いている間、つながったままにする（#29。画面の係が、engines/keeper-client.js の
+ *                                         startEngines() でつなぐ）。つながっている間は、読み上げがオフでも、使われない時間が過ぎても止めず、
+ *                                         stop を受けても、切れてから止める（release では止めない）。作業中としては数えない。
+ *                                         切れたら、そこから止めるまでの時間を数える（読み上げがオフなら、次の時間の確かめで止める）。
+ *                                         止めている途中なら、止め終えるまでつないでおく（画面は、切れたのを見てから起動し直す）。
+ *                                         状態が変わるたびに、{ state } の行を送る。画面の係のプロセスが落ちても、OS がつながりを切るので残らない
  *
  * 時間の数え方:
- *   作業中のセッション（begin から end まで）も、読み上げ（hold）もないときだけ、最後に使った時刻から、壁時計で数える
+ *   作業中のセッション（begin から end まで）も、読み上げ（hold）も、声を選ぶ画面（pick）もないときだけ、最後に使った時刻から、壁時計で数える
  *   （長いスリープから戻ったあとは、すぐ止まってよい）。止めるまでの時間は、表の idleMinutes（VOICE_REPLY_ENGINE_IDLE_MINUTES で変えられる）。
  *   end が来ないまま（Claude Code を閉じた、落ちた、Esc で作業を止めたなど）でも止まるよう、作業中の知らせは、begin から
  *   作業の上限の時間（VOICE_REPLY_ENGINE_MAX_WORK_MINUTES、初期値 60 分）が過ぎたら、作業が終わったものとする。
  *
  * 止めるとき:
  *   止めている途中も待ち受けを続け、エンジンが終わって記録を書いてから閉じる（#stop()）。
- *   止めることが決まっても、読み上げの途中（hold がある）なら、読み終わってから止める。起動している途中なら、起動し終えてから止める
+ *   止めることが決まっても、読み上げの途中（hold がある）か、声を選ぶ画面を開いている（pick がある）なら、切れてから止める。
+ *   起動している途中なら、起動し終えてから止める
  *   （AivisSpeech Engine の初めての起動は、声やモデルを落としている途中なので、Windows の強制終了で壊さないため）。
  *   読み上げがオフになったとき（データフォルダの disabled）も、時間の確かめのついでに止める（toggle off の stop が、
- *   見張り役が待ち受けを始める前に届いたときのため）。
+ *   見張り役が待ち受けを始める前に届いたときのため）。ただし、声を選ぶ画面を開いている間は止めない。
  *   SIGTERM・SIGHUP・SIGINT を受けたら、すぐにエンジンを止めてから終わる。強制終了されたときは、Mac ではエンジンが取り残されるので、
  *   次の見張り役か、SessionStart か、読み上げが片付ける（engines/keeper-record.js）。Windows では、見張り役が終わると OS がエンジンも
  *   終わらせる。AivisSpeech Engine が起動の途中に動かす子のプロセスは、このジョブの外にあるかもしれないが、約 4.4 秒で自分で終わり、
@@ -109,6 +116,8 @@ const MAX_REASON_CHARS = 200;
 const ORPHAN_STOP_MS = STOP_TIMEOUT_MS;
 /** 見張り役が受けたら、エンジンを止めて終わるシグナル */
 const STOP_SIGNALS = ['SIGTERM', 'SIGHUP', 'SIGINT'];
+/** scripts/engine-keeper.js の引数で、声を選ぶ画面から起動したことを示すもの（読み上げがオフでも動く。ファイルの頭の流れの 1） */
+const FOR_PICKER_ARG = '--for-picker';
 
 /** 分の設定。MINUTES_MIN〜MINUTES_MAX の数でなければ fallback（設定がないときは NaN になり、fallback を使う） */
 function parseMinutes(value, fallback) {
@@ -208,8 +217,8 @@ class EngineKeeper {
   #lastUse = new Map();
   /** 読み上げの間つながっている hold のつながり */
   #holds = new Set();
-  /** 起動し終わるのを待っている wait のつながり */
-  #waiters = new Set();
+  /** 声を選ぶ画面を開いている間つながっている pick のつながり */
+  #picks = new Set();
   /** 最後に使われた時刻（作業の始まりと終わり、作業中の知らせの上限が過ぎたとき） */
   #lastActivity = Date.now();
   /** 止めることが決まった理由（読み上げや起動が終わるのを待っている間）。決まっていなければ null */
@@ -239,9 +248,10 @@ class EngineKeeper {
    * 見張る。動かせないとき、ほかの見張り役がいるときはすぐに、動かしたときはエンジンを止めてから resolve する（reject しない）。
    * 見張っている間だけ、シグナル（STOP_SIGNALS）を受ける
    * @param {string} session  起動を頼んだセッション（作業中として数える）。ないときは ''（読み上げから起動したとき、声を選ぶ画面から全部起動したときなど）
+   * @param {{ forPicker?: boolean }} options  forPicker は、声を選ぶ画面から起動したか（読み上げがオフでも動く）
    */
-  async run(session = '') {
-    if (!this.#canKeep() || !(await this.#listen())) return;
+  async run(session = '', { forPicker = false } = {}) {
+    if (!this.#canKeep(forPicker) || !(await this.#listen())) return;
     const finished = new Promise((resolve) => {
       this.#onFinished = resolve;
     });
@@ -258,12 +268,12 @@ class EngineKeeper {
     this.#launched?.killNow();
   }
 
-  /** 見張り役が動けるか（ファイルの頭の流れの 1） */
-  #canKeep() {
+  /** 見張り役が動けるか（ファイルの頭の流れの 1）。forPicker は、声を選ぶ画面から起動したか */
+  #canKeep(forPicker) {
     return (
       isInstalled(this.#paths, this.#engine) &&
       !isInstalling(this.#paths) &&
-      isEnabled(this.#dataDir) &&
+      (forPicker || isEnabled(this.#dataDir)) &&
       keeperSocketUsable(this.#paths) &&
       !engineVoice.usesCustomUrl(this.#engine, this.#env)
     );
@@ -439,15 +449,15 @@ class EngineKeeper {
       case 'hold':
         this.#hold(session, socket, requestTime(request) ?? Infinity);
         return;
-      case 'wait':
-        this.#wait(socket);
-        return;
       case 'release':
         reply(socket, { state: this.#state, stopping: this.#release(session) });
         return;
       case 'stop':
         this.#requestStop(typeof request.reason === 'string' ? request.reason.slice(0, MAX_REASON_CHARS) : 'ほかの処理から止めるように頼まれた');
         reply(socket, { state: this.#state });
+        return;
+      case 'pick':
+        this.#pick(socket);
         return;
       default:
         socket.destroy();
@@ -456,7 +466,7 @@ class EngineKeeper {
 
   /** 状態（status の答え） */
   #status() {
-    const idle = this.#state === KeeperState.READY && this.#work.size === 0 && this.#holds.size === 0;
+    const idle = this.#state === KeeperState.READY && !this.#inUse();
     return {
       state: this.#state,
       engine: this.#engine.name,
@@ -466,6 +476,7 @@ class EngineKeeper {
       maxWorkMinutes: this.#minutes.maxWork,
       working: this.#work.size,
       holds: this.#holds.size,
+      picks: this.#picks.size,
       idleSeconds: idle ? Math.floor((Date.now() - this.#lastActivity) / 1000) : null,
       readyAt: this.#readyAt,
     };
@@ -519,19 +530,29 @@ class EngineKeeper {
     });
   }
 
-  /** 起動し終わる（か、止まる）まで待ってから答える */
-  #wait(socket) {
-    if (this.#state !== KeeperState.STARTING) {
-      reply(socket, { state: this.#state });
-      return;
-    }
-    this.#waiters.add(socket);
-    socket.once('close', () => this.#waiters.delete(socket));
+  /**
+   * 声を選ぶ画面を開いている間、つながったままにする（ファイルの頭の「命令」の pick）。つながりが切れたら、そこから止めるまでの時間を数え、
+   * 止めることが決まっていれば止める。止めている途中なら、stopping を知らせ、止め終えるまでつないでおく
+   */
+  #pick(socket) {
+    this.#picks.add(socket);
+    send(socket, { state: this.#state });
+    socket.once('close', () => {
+      this.#picks.delete(socket);
+      this.#lastActivity = Date.now();
+      this.#stopIfPending();
+    });
+  }
+
+  /** 使われている途中か（作業中のセッション、読み上げの hold、声を選ぶ画面の pick のどれかがある） */
+  #inUse() {
+    return this.#work.size > 0 || this.#holds.size > 0 || this.#picks.size > 0;
   }
 
   /**
    * そのセッションは、もうこのエンジンを使わない。ほかのタブが作業中でなく、止めるまでの時間のうちに使ってもいなければ、止める
-   * （読み上げの途中なら、読み終わってから）。このエンジンを使ったことのないセッションからも受ける。止めることにしたら true
+   * （読み上げの途中なら、読み終わってから）。声を選ぶ画面を開いている間は止めない。
+   * このエンジンを使ったことのないセッションからも受ける。止めることにしたら true
    */
   #release(session) {
     if (this.#state === KeeperState.STOPPING) return false;
@@ -539,22 +560,25 @@ class EngineKeeper {
     this.#lastUse.delete(session);
     const now = Date.now();
     const idleMs = this.#minutes.idle * 60 * 1000;
-    const othersUse = this.#work.size > 0 || [...this.#lastUse.values()].some((time) => now - time < idleMs);
+    const othersUse =
+      this.#work.size > 0 || this.#picks.size > 0 || [...this.#lastUse.values()].some((time) => now - time < idleMs);
     if (othersUse) return false;
     this.#requestStop('使う声が、ほかのエンジンの声に変わった');
     return true;
   }
 
-  /** 止めることを決める。読み上げの途中、起動している途中なら、終わってから止める */
+  /** 止めることを決める。読み上げの途中、声を選ぶ画面を開いている途中、起動している途中なら、終わってから止める */
   #requestStop(reason) {
     if (this.#state === KeeperState.STOPPING) return;
     this.#pendingStop ??= reason;
     this.#stopIfPending();
   }
 
-  /** 止めることが決まっていて、動いていて（起動し終えていて）、読み上げの途中でなければ止める */
+  /** 止めることが決まっていて、動いていて（起動し終えていて）、読み上げの途中でも、声を選ぶ画面を開いている途中でもなければ止める */
   #stopIfPending() {
-    if (this.#pendingStop !== null && this.#state === KeeperState.READY && this.#holds.size === 0) this.#stop(this.#pendingStop);
+    if (this.#pendingStop !== null && this.#state === KeeperState.READY && this.#holds.size === 0 && this.#picks.size === 0) {
+      this.#stop(this.#pendingStop);
+    }
   }
 
   /** 時間を確かめる（CHECK_INTERVAL_MS ごと） */
@@ -571,17 +595,17 @@ class EngineKeeper {
     for (const [session, time] of this.#lastUse) {
       if (!this.#work.has(session) && now - time >= idleMs) this.#lastUse.delete(session);
     }
-    if (!isEnabled(this.#dataDir)) this.#requestStop('読み上げがオフになった');
-    if (this.#state !== KeeperState.READY || this.#work.size > 0 || this.#holds.size > 0) return;
+    // 声を選ぶ画面を開いている間は、読み上げがオフでも止めない（画面を閉じたら、次の確かめで止める）
+    if (this.#picks.size === 0 && !isEnabled(this.#dataDir)) this.#requestStop('読み上げがオフになった');
+    if (this.#state !== KeeperState.READY || this.#inUse()) return;
     if (now - this.#lastActivity >= idleMs) this.#stop(`${this.#minutes.idle} 分のあいだ使われなかった`);
   }
 
-  /** 状態を変え、hold と wait のつながりに知らせる */
+  /** 状態を変え、hold と pick のつながりに知らせる */
   #setState(state) {
     this.#state = state;
     for (const socket of this.#holds) send(socket, { state });
-    for (const socket of this.#waiters) reply(socket, { state });
-    this.#waiters.clear();
+    for (const socket of this.#picks) send(socket, { state });
   }
 
   /** 見張り役の記録に fields を足して書く */
@@ -615,8 +639,9 @@ class EngineKeeper {
     });
     this.#server.close();
     for (const socket of this.#holds) socket.destroy();
+    for (const socket of this.#picks) socket.destroy();
     this.#onFinished();
   }
 }
 
-module.exports = { EngineKeeper, KeeperState, keeperMinutes, isListening };
+module.exports = { EngineKeeper, KeeperState, FOR_PICKER_ARG, keeperMinutes, isListening };

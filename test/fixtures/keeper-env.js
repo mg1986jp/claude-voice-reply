@@ -15,8 +15,8 @@
  *     answers                       命令の type ごとの応え方（下の ANSWER の関数。(socket) => void）。表にない type は ANSWER.reply('ready')
  *
  * 応え方（ANSWER）:
- *   reply(state)  { state } の 1 行を送って閉じる（本物の status、begin、end、release、stop、wait の答えと同じ形）
- *   send(state)   { state } の 1 行を送り、つながったままにする（本物の hold と同じ形。あとで writeState() で状態を送れる）
+ *   reply(state)  { state } の 1 行を送って閉じる（本物の status、begin、end、release、stop の答えと同じ形）
+ *   send(state)   { state } の 1 行を送り、つながったままにする（本物の hold、pick と同じ形。あとで writeState() で状態を送れる）
  *   lines(text)   text をそのまま送って閉じる（JSON でない行、1 行に 2 つの答え、などを確かめる）
  *   silent        何も送らず、つながったままにする（答えが来ないときを確かめる）
  *   close         何も送らずに閉じる
