@@ -122,6 +122,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - ファイルの指定なしの `node --test` は使わない。Node は、場所の指定がないと `test/` の下の `.js` をすべて拾い、`test/fixtures/` の偽物のスクリプトまでテストとして流して失敗する。
 - `npm run test:coverage` は、Node.js 26.7 以上で流す。テストが一度も読み込まないファイルも表に出すオプション（`--test-coverage-include-all`）が、26.7.0 で入ったため。
 - PR では、GitHub Actions（`.github/workflows/test.yml`）が Mac（`macos-latest`）と Windows（`windows-latest`）で `npm run test:coverage` を流す。Node の版は開発用の PC と同じ 26.13.1 に固定しているので、PC の Node を上げるときは、ワークフローの `node-version` も合わせて上げる。
+- `npm run test:mod` は、同じワークフローの「plugin-test」のジョブが Linux で流す。Claude Code の版は、ワークフローに固定している（mod の API とテストの道具が版で変わるため）。手元の Claude Code を上げて `npm run test:mod` が通ったら、ワークフローの版も合わせて上げる。
 - プラグイン本体は Node.js 18 以上で動くが、古い版でテストを動かす仕組み（テストのファイルを自分で探して並べ、Node に渡すスクリプトなど）は足さない。テストを流すのは開発する人だけなので、新しい版で流せば足りる。`test/run.js` はオプションの順番を並べ直すだけで、ファイルは Node に探させる。
 - Windows の PowerShell から流すときも、`npm test` と `npm run test:coverage` のままで動く。`--` も、引用符で囲まずにそのまま書いてよい（PowerShell 7 で確かめた）。
 - 名前で絞ると、当たるテストがないファイルも、ファイルごとに1件と数えられる（たとえば1件に絞ると、テストは1件だけ流れ、件数は `tests 18` と出る）。

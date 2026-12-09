@@ -45,3 +45,27 @@ jobs:
           package-manager-cache: false
       # package.json に依存がないので、npm ci（npm install）はしない
       - run: npm run test:coverage
+
+  # 声を選ぶ画面の mod のテスト（npm run test:mod、つまり claude plugin test .。hooks/*.test.tsx）
+  # Claude Code を入れるだけで動く。テストは Claude Code の中のテストの道具で mod を動かし、Anthropic の API も
+  # ログインも使わないので、秘密の値は渡さない。mod は OS の違いを持たない（ファイル、ネットワーク、プロセスを使わない）ので、Linux だけで流す
+  plugin-test:
+    name: plugin-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      # Claude Code の版は、テストを書いて確かめた版に固定する（mod の API とテストの道具は、Claude Code の版で変わるため。
+      # mod は v2.1.333 以上で動く）。上げるときは、手元で npm run test:mod が通ることを確かめてから、ここも上げる
+      - run: npm install --global @anthropic-ai/claude-code@2.1.340
+      - run: npm run test:mod
+        env:
+          # 自分を新しい版に上げない。使い方の記録やエラーの報告を送らない
+          DISABLE_AUTOUPDATER: '1'
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
