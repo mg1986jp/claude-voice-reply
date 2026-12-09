@@ -205,20 +205,25 @@ test('render() は、鳴らさずに、読み上げと同じ声と速さで say 
   assert.equal(child.options.signal, signal);
 });
 
-test('render() は、書けなかったとき（0 以外で終わった）、起動できないときと signal で取りやめたとき（error）は false を返す。say が先に終わって標準入力に書けなくても（EPIPE）例外にしない', async () => {
-  // [説明, 偽の say の動き]
+test('render() は、書けなかったとき（0 以外で終わった）、起動できないとき（error）、signal で取りやめたとき（say を止める）は false を返す。say が先に終わって標準入力に書けなくても（EPIPE）例外にしない', async () => {
+  // [説明, 偽の say の動き（起動した子プロセスと、render() に渡した signal の AbortController を受け取る）, 子プロセスを止めたシグナル]
   const cases = [
-    ['0 以外で終わった', (child) => child.once('input-end', () => setImmediate(() => child.finish(1)))],
+    ['0 以外で終わった', (child) => child.once('input-end', () => setImmediate(() => child.finish(1))), []],
     [
-      '起動できない、取りやめた（error）',
+      '起動できない（error）。標準入力に書けない（EPIPE）',
       (child) => setImmediate(() => {
         child.stdin.emit('error', new Error('EPIPE: injected by test'));
-        child.emit('error', new Error('AbortError: injected by test'));
+        child.emit('error', new Error('ENOENT: injected by test'));
       }),
+      [],
     ],
+    ['取りやめた（signal）', (_child, controller) => setImmediate(() => controller.abort()), ['SIGTERM']],
   ];
-  for (const [label, behavior] of cases) {
-    fake.onSpawn = behavior;
-    assert.equal(await macSay.createNamed({}, 'Kyoko').render('読みます。', '/tmp/preview/0.wav', new AbortController().signal), false, label);
+  for (const [label, behavior, kills] of cases) {
+    const controller = new AbortController();
+    fake.spawned.length = 0;
+    fake.onSpawn = (child) => behavior(child, controller);
+    assert.equal(await macSay.createNamed({}, 'Kyoko').render('読みます。', '/tmp/preview/0.wav', controller.signal), false, label);
+    assert.deepEqual(fake.spawned[0].kills, kills, label);
   }
 });
