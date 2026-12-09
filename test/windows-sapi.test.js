@@ -245,14 +245,18 @@ test('render() は、読み上げと同じスクリプトを、WAV のパス（V
   );
 });
 
-test('render() は、書けなかったとき（0 以外で終わった）、起動できないときと signal で取りやめたとき（error）は false を返す', async () => {
-  // [説明, 偽の PowerShell の動き]
+test('render() は、書けなかったとき（0 以外で終わった）、起動できないとき（error）、signal で取りやめたとき（PowerShell を止める）は false を返す', async () => {
+  // [説明, 偽の PowerShell の動き（起動した子プロセスと、render() に渡した signal の AbortController を受け取る）, 子プロセスを止めたシグナル]
   const cases = [
-    ['0 以外で終わった', (child) => child.once('input-end', () => setImmediate(() => child.finish(1)))],
-    ['起動できない、取りやめた（error）', (child) => setImmediate(() => child.emit('error', new Error('AbortError: injected by test')))],
+    ['0 以外で終わった', (child) => child.once('input-end', () => setImmediate(() => child.finish(1))), []],
+    ['起動できない（error）', (child) => setImmediate(() => child.emit('error', new Error('ENOENT: injected by test'))), []],
+    ['取りやめた（signal）', (_child, controller) => setImmediate(() => controller.abort()), ['SIGTERM']],
   ];
-  for (const [label, behavior] of cases) {
-    fake.onSpawn = behavior;
-    assert.equal(await windowsSapi.createNamed({}, 'Microsoft Haruka Desktop').render('読みます。', 'C:\\preview\\0.wav', new AbortController().signal), false, label);
+  for (const [label, behavior, kills] of cases) {
+    const controller = new AbortController();
+    fake.spawned.length = 0;
+    fake.onSpawn = (child) => behavior(child, controller);
+    assert.equal(await windowsSapi.createNamed({}, 'Microsoft Haruka Desktop').render('読みます。', 'C:\\preview\\0.wav', controller.signal), false, label);
+    assert.deepEqual(fake.spawned[0].kills, kills, label);
   }
 });

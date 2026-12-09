@@ -19,6 +19,9 @@
  *   イベント input          標準入力に書かれるたびに、書かれた文字列で出す
  *   イベント input-end      標準入力が閉じられたときに出す
  *
+ * spawn に options.signal を渡すと、本物の spawn と同じく、取りやめたときに子プロセスを止め（kill()。SIGTERM）、
+ * error（AbortError）を出す。spawn の前に取りやめていれば、すぐあとに止める。終わったら（exit）、取りやめを見るのをやめる。
+ *
  * spawn した側が 'close' などを受け取れるのは spawn() から戻ったあとなので、onSpawn の中ですぐに終わらせるときは setImmediate() を使う。
  *
  * FakeChild は、ほかの偽物（fake-say.js の偽の osascript）でも使う。
@@ -26,8 +29,9 @@
 'use strict';
 
 const childProcess = require('node:child_process');
-const { EventEmitter } = require('node:events');
+const { EventEmitter, addAbortListener } = require('node:events');
 const { PassThrough, Writable } = require('node:stream');
+const { lookup } = require('../helpers');
 
 class FakeChild extends EventEmitter {
   constructor(command, args, options) {
@@ -71,12 +75,22 @@ class FakeChild extends EventEmitter {
   }
 }
 
+/** signal で取りやめたら、本物の spawn と同じく、子プロセスを止めてから error（AbortError）を出す（ファイルの頭の説明） */
+function stopOnAbort(child, signal) {
+  const watching = addAbortListener(signal, () => {
+    child.kill();
+    child.emit('error', Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' }));
+  });
+  child.once('exit', () => watching[Symbol.dispose]());
+}
+
 /** child_process.spawn を偽物に差し替える */
 function install() {
   const fake = { spawned: [], onSpawn: () => {} };
   childProcess.spawn = (command, args, options) => {
     const child = new FakeChild(command, args, options);
     fake.spawned.push(child);
+    lookup({ true: () => stopOnAbort(child, options.signal) }, String(options?.signal !== undefined), () => {})();
     fake.onSpawn(child);
     return child;
   };

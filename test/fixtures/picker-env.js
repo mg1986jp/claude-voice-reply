@@ -12,7 +12,7 @@
  * - child_process.spawn を偽物にする（test/fixtures/fake-spawn.js）
  *     say -v ?           FAKE_OS_VOICES（say -v '?' の出力）を書いて終わる。FAKE_OS_LIST が fail なら、終了コード 1 で終わる（一覧を取れない）。
  *                        FAKE_OS_LIST_AFTER_ABORT を付けると、startEngines() の signal で取りやめたあと（係が save か close に入ったあと）に終わる
- *     say -o（ファイル）  文を受け取ったら、ファイルに「WAV:（声）:（文）」を書いて終わる。取りやめたら（signal）、書かずに終わる
+ *     say -o（ファイル）  文を受け取ったら、ファイルに「WAV:（声）:（文）」を書いて終わる。取りやめたら（signal。偽の spawn が止める）、書かずに終わる
  *     osascript          再生のプロセス（test/fixtures/fake-osascript.js）。鳴らす WAV の中身に、FAKE_PLAY（文字から応え方の名前への表の JSON。
  *                        HOLD、FAIL、EXIT_AFTER_START など）の文字が入っていれば、その応え方で応える。なければ PLAY
  * - 出来事を FAKE_LOG に、1 行に 1 つの JSON で書き足す
@@ -75,18 +75,6 @@ globalThis.fetch = routedFetch(JSON.parse(env.FAKE_ROUTES || '{}'), env.FAKE_BLO
 
 // 偽の子プロセス
 const isRunning = (child) => child.exitCode === null && child.signalCode === null;
-/** 取りやめたら、本物の spawn と同じく、error を出してから終わる（もう終わっていれば何もしない） */
-const abortWith = (child) => () =>
-  lookup(
-    {
-      true: () => {
-        child.emit('error', Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
-        child.finish(null, 'SIGTERM');
-      },
-    },
-    String(isRunning(child)),
-    () => {},
-  )();
 
 /** say -v ? が終わるまで待つもの */
 const listWaits = lookup({ true: () => aborted }, has('FAKE_OS_LIST_AFTER_ABORT'), () => Promise.resolve());
@@ -101,9 +89,8 @@ const listVoices = (child) =>
     ),
   );
 
-/** say -o の動き: 文を受け取ったら、WAV のつもりのファイルを書いて終わる（その前に取りやめられていたら、本物と同じく、書かない） */
+/** say -o の動き: 文を受け取ったら、WAV のつもりのファイルを書いて終わる（その前に取りやめられていたら（偽の spawn が止める）、本物と同じく、書かない） */
 const renderWav = (child) => {
-  child.options.signal.addEventListener('abort', abortWith(child), { once: true });
   const write = () => {
     const voice = child.args[1];
     const file = child.args[child.args.indexOf('-o') + 1];
