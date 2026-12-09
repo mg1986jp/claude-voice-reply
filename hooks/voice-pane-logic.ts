@@ -157,7 +157,7 @@ export function characterRows(list: PickerList | null, query: string): Row[] {
         speaker,
         detail: current?.name ?? null,
         // 焦点が当たったら、選んでいるスタイル（ほかのキャラクターは最初のスタイル）で試し聞きする
-        previewStyleId: current?.id ?? speaker.styles[0]?.id ?? 0,
+        previewStyleId: current?.id ?? speaker.styles[0].id,
       })
     }
   }

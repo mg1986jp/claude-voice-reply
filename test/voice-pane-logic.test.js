@@ -93,8 +93,6 @@ test('characterRows: 選んでいる声の行は、detail に選んでいるス�
   assert.equal(L.currentFocusKey(blankRows), 'speaker:aivisspeech:u-blank', '一覧が届いたら、その行に焦点を置く');
   const os = L.characterRows(list({ current: KYOKO_CURRENT }), '');
   assert.deepEqual([os[6].isCurrent, os[7].isCurrent], [true, false]);
-  const empty = { uuid: 'u-empty', name: '空', styles: [] };
-  assert.equal(L.characterRows(list({ engines: [aivis({ speakers: [empty] })] }), '')[1].previewStyleId, 0, 'スタイルのないキャラクター');
 });
 
 test('characterRows: エンジンの状態は見出しに添え（起動の途中は印を回す）、入っていない・起動できなかったときは案内を出す', () => {
@@ -411,7 +409,7 @@ test('contentColumns: 一番広い行の桁数。一覧がなければキーの�
   for (const [label, state] of same) assert.equal(L.contentColumns(state, wide), 66, label);
   const longStyle = list({ engines: [aivis({ speakers: [{ ...MAO, styles: [{ id: 11, name: 'い'.repeat(28) }] }] })] });
   assert.equal(L.contentColumns(INITIAL, longStyle), 1 + 56 + 2 + 1, '開いていないスタイルの一覧の行');
-  assert.equal(L.contentColumns(INITIAL, list({ engines: [aivis({ speakers: [{ ...MAO, name: 'う'.repeat(25), styles: [] }] })] })), 1 + 2 + 50 + 2 + 1);
+  assert.equal(L.contentColumns(INITIAL, list({ engines: [aivis({ speakers: [{ ...MAO, name: 'う'.repeat(25), styles: [{ id: 11, name: 'あ' }] }] })] })), 1 + 2 + 50 + 2 + 1);
   const current = list({ current: { ...MAO_AMAAMA, styleId: 13 }, engines: [aivis({ speakers: [{ ...MAO, styles: [{ id: 13, name: 'え'.repeat(20) }] }] })] });
   assert.equal(L.contentColumns(INITIAL, current), 1 + 2 + (4 + 2 + 40 + 1) + 2 + 1, '選んでいる声のキャラクター（名前 (スタイル)）');
   assert.equal(L.contentColumns({ ...INITIAL, line: L.HELPER_STOPPED_LINE }, list()), 51, '上の知らせ');

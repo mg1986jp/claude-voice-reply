@@ -6,8 +6,11 @@
 /** エンジンの声のスタイル（engine-voice.js の speakerList() の形） */
 export type PickerStyle = { id: number; name: string }
 
-/** エンジンの声の話者（キャラクター。uuid は /speakers の speaker_uuid。エンジンの API の決まりで、必ずある） */
-export type PickerSpeaker = { uuid: string; name: string; styles: PickerStyle[] }
+/**
+ * エンジンの声の話者（キャラクター。uuid は /speakers の speaker_uuid。エンジンの API の決まりで、必ずある）。
+ * スタイルは 1 つ以上（engine-voice.js の speakerList() が、出せるスタイルのないキャラクターを出さない）
+ */
+export type PickerSpeaker = { uuid: string; name: string; styles: [PickerStyle, ...PickerStyle[]] }
 
 /** 一覧の、エンジンごとの状態と声。state は係の EngineState */
 export type PickerEngine = { engine: string; displayName: string; state: string; speakers: PickerSpeaker[] }
