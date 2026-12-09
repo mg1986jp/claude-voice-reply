@@ -456,9 +456,20 @@ async function startBlocker(engine, paths, env) {
   return canAutoStart(engine, paths, env) ? null : StartResult.UNAVAILABLE;
 }
 
+/** signal で取りやめたら fn を呼ぶ（もう取りやめていれば、すぐに呼ぶ）。返した関数を呼ぶと、取りやめを見るのをやめる */
+function onAbort(signal, fn) {
+  if (signal.aborted) {
+    fn();
+    return () => {};
+  }
+  signal.addEventListener('abort', fn, { once: true });
+  return () => signal.removeEventListener('abort', fn);
+}
+
 /**
  * 1 つのエンジンの見張り役に pick でつなぎ、起動し終わるのを待つ（startEngines() の中身）。見張り役がいなければ、声を選ぶ画面から
- * 起動したことにして起動する（読み上げがオフでも動く）。見張り役が止めている途中なら、止め終わるのを待ってから起動し直す。
+ * 起動したことにして起動する（読み上げがオフでも動く）。見張り役が止めている途中なら、止め終わるのを待ってから起動し直す
+ * （待っている間に取りやめたら、すぐに待つのをやめ、起動し直さない）。
  * { result: StartResult, hold: EngineHold|null } を返す。hold は、result が ready のときだけあり、signal で取りやめると切れる
  * （取りやめたあとに起動し終わったときは、cancelled で、hold は切ってから返す）
  */
@@ -469,8 +480,13 @@ async function pickEngine(engine, dataDir, env, signal) {
   const message = { type: 'pick' };
   let hold = await openHold(paths, message);
   if (hold?.state === KeeperState.STOPPING) {
-    await hold.waitGone(STOPPING_WAIT_MS);
-    hold.close();
+    const stopping = hold;
+    // 止め終わるのを待っている間に取りやめたら、つながりを切って、待つのをやめる（切れると waitGone() が返る）
+    const stopWatching = onAbort(signal, () => stopping.close());
+    await stopping.waitGone(STOPPING_WAIT_MS);
+    stopWatching();
+    stopping.close();
+    if (signal.aborted) return cancelled;
     hold = null;
   }
   if (hold === null) {
@@ -483,8 +499,7 @@ async function pickEngine(engine, dataDir, env, signal) {
   }
   const opened = hold;
   // 取りやめたら、つながりを切る（起動を待っている途中なら、待つのをやめる。起動し終えたあとなら、画面を閉じたことになる）
-  if (signal.aborted) opened.close();
-  else signal.addEventListener('abort', () => opened.close(), { once: true });
+  onAbort(signal, () => opened.close());
   const state = await opened.waitReady(START_ALL_WAIT_MS);
   if (signal.aborted) return cancelled;
   if (state === KeeperState.READY) return { result: StartResult.READY, hold: opened };

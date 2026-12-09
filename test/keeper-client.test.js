@@ -22,7 +22,7 @@ const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
-const { EventEmitter } = require('node:events');
+const { EventEmitter, getEventListeners } = require('node:events');
 const { performance } = require('node:perf_hooks');
 const h = require('./helpers');
 const fake = require('./fixtures/fake-spawn').install();
@@ -455,7 +455,45 @@ test('startEngines() は、見張り役が止めている途中なら、止め�
   await stopping.close();
   assert.equal((await picking.promise).result, StartResult.READY);
   assert.deepEqual(fake.spawned[0].args, [KEEPER, 'voicevox', '--for-picker']);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 1, '止め終わるのを待つ間の取りやめの見張りは外す（残るのは、起動し直した見張り役への pick を切るものだけ）');
   controller.abort();
+});
+
+test('startEngines() は、見張り役が止め終わるのを待っている間に取りやめたら（signal）、止め終わるのを待たずにつながりを切り、見張り役を起動し直さずに cancelled を返す', async (t) => {
+  // [説明, 見張り役の pick への答え方（取りやめる controller を受け取る）, pick が届いたあとの取りやめ方]
+  const cases = [
+    [
+      '止め終わるのを待っている途中',
+      () => ANSWER.send('stopping'),
+      async (controller) => {
+        // 止め終わるのを待ち始めてから取りやめる
+        await pause(100);
+        controller.abort();
+      },
+    ],
+    [
+      'stopping の答えが届く前（待ち始めたときには、もう取りやめている）',
+      (controller) => (socket) => {
+        controller.abort();
+        writeState(socket, 'stopping');
+      },
+      async () => {},
+    ],
+  ];
+  for (const [label, answer, abort] of cases) {
+    const ctx = await setUp(t);
+    const controller = new AbortController();
+    // 見張り役は、止め終わらない（つながりを切らない）。止め終わるのを待つ上限（20 秒）より早く返れば、待たずに返している
+    const stopping = await startFakeKeeper(t, ctx.dataDir, VOICEVOX, { pick: answer(controller) });
+    ctx.onSpawn(spawned, { pick: ANSWER.send('ready') });
+    const picking = h.track(client.startEngines([VOICEVOX], ctx.dataDir, {}, controller.signal).get('voicevox'));
+    await until(() => stopping.connections.length === 1, `${label}: pick`);
+    await abort(controller);
+    await until(() => picking.settled, `${label}: すぐに返る`);
+    assert.deepEqual(await picking.promise, CANCELLED, label);
+    await until(() => stopping.closed.length === 1, `${label}: つながりを切る`);
+    assert.deepEqual(fake.spawned, [], `${label}: 見張り役を起動し直さない`);
+  }
 });
 
 test('startEngines() は、渡した順に 1 つずつ起動する（前のエンジンが起動し終わってから、次を起動する）', async (t) => {
