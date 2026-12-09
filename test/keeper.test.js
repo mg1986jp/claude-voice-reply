@@ -295,6 +295,7 @@ test('入っているエンジンを、ポートが空いていれば起動し�
     maxWorkMinutes: 60,
     working: 1,
     holds: 0,
+    picks: 0,
     idleSeconds: null,
     readyAt: ctx.record().readyAt,
   });
@@ -856,49 +857,103 @@ test('起動している途中に stop を受けたら、起動し終えてか�
   }
 });
 
-test('wait は、起動している途中なら、起動し終わってから答える。動いていればすぐ答える。待っている間に切れても困らない', async (t) => {
-  const ctx = await setUp(t, { start: 'later' });
-  const accepted = acceptedSockets(t);
-  ctx.start('S1');
+/** 声を選ぶ画面のつもりで、pick を送ってつながったままにし、最初の状態が届くまで待つ */
+async function openPick(ctx) {
+  const pick = await connectTo(ctx.paths);
+  pick.socket.write(line({ type: 'pick' }));
+  await until(() => pick.lines.length === 1, 'pick の最初の状態');
+  return pick;
+}
+
+test('pick は、つながっている間は使われている途中として（作業中とは数えない）、状態が変わるたびに知らせ、切れたところから止めるまでの時間を数える', async (t) => {
+  const ctx = await setUp(t, { env: { VOICE_REPLY_ENGINE_IDLE_MINUTES: '1' }, start: 'later' });
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  ctx.start('');
   await until(() => ctx.child() !== undefined, '起動');
-  const waiting = await connectTo(ctx.paths);
-  waiting.socket.write(line({ type: 'wait' }));
-  const leaving = await connectTo(ctx.paths);
-  leaving.socket.write(line({ type: 'wait' }));
-  // 見張り役が 2 つの wait を読み終える（行を読んだら、読むのをやめる）まで待ってから、片方を切る
-  await until(() => accepted.length === 2 && accepted.every((socket) => socket.listenerCount('data') === 0), 'wait を読む');
-  leaving.socket.destroy();
-  await until(() => accepted[1].destroyed, '切れる');
-  assert.deepEqual(waiting.lines, [], '起動の途中は答えない');
+  const pick = await openPick(ctx);
+  assert.deepEqual(pick.lines, [{ state: 'starting' }]);
   ctx.up();
-  await until(() => waiting.closed, 'wait の答え');
-  assert.deepEqual(waiting.lines, [{ state: 'ready' }]);
-  assert.deepEqual(await ask(ctx.paths, { type: 'wait' }), [{ state: 'ready' }]);
+  await until(() => pick.lines.length === 2, 'ready の知らせ');
+  assert.deepEqual(pick.lines, [{ state: 'starting' }, { state: 'ready' }]);
+  // 止めるまでの時間（1 分）を過ぎても止めない
+  advance(t, 5 * MINUTE);
+  const status = await statusOf(ctx);
+  assert.deepEqual([status.working, status.holds, status.picks, status.idleSeconds], [0, 0, 1, null]);
+  assert.equal(ctx.running.settled, false, 'pick の間は止めない');
+  pick.socket.destroy();
+  await untilAnswer(async () => (await statusOf(ctx)).picks === 0, 'pick が切れる');
+  assert.equal((await statusOf(ctx)).idleSeconds, 0, '切れたところから数える（つないでいた 5 分は数えない）');
+  advance(t, 55 * 1000);
+  assert.equal((await statusOf(ctx)).idleSeconds, 55);
+  assert.equal(ctx.running.settled, false);
+  advance(t, CHECK_MS);
+  await ctx.running.promise;
+  assert.equal(ctx.record().endReason, '1 分のあいだ使われなかった');
 });
 
-test('止めている途中も待ち受けを続け、止め終えて記録を書いてから閉じる。読み上げの途中の hold と、止めている途中に届いた hold は、止め終えるまでつないでおく', async (t) => {
+test('pick の間は、stop を受けても、切れてから止める。release では止めない（ほかのタブが作業中のときと同じ）', async (t) => {
+  const ctx = await setUp(t);
+  ctx.start('S1');
+  await untilReady(ctx);
+  const pick = await openPick(ctx);
+  assert.deepEqual(await ask(ctx.paths, { type: 'release', session: 'S1' }), [{ state: 'ready', stopping: false }]);
+  assert.deepEqual(await ask(ctx.paths, { type: 'stop', reason: 'オフ' }), [{ state: 'ready' }]);
+  await pause(20);
+  assert.equal(ctx.running.settled, false, 'pick の間は止めない');
+  pick.socket.destroy();
+  await ctx.running.promise;
+  assert.equal(ctx.record().endReason, 'オフ');
+});
+
+test('声を選ぶ画面から起動したとき（run() の forPicker）は、読み上げがオフでも起動し、pick の間は止めない。pick が切れたら、次の確かめで止める', async (t) => {
+  // 入っていないときなど、ほかの動かせないときは、画面から起動しても何もせずに終わる
+  const missing = await setUp(t);
+  fs.rmSync(missing.paths.executable);
+  await missing.start('', { forPicker: true }).promise;
+  assert.deepEqual(fake.spawned, [], '入っていない');
+
+  const ctx = await setUp(t);
+  fs.writeFileSync(path.join(ctx.dataDir, 'disabled'), '');
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  ctx.start('', { forPicker: true });
+  await untilReady(ctx);
+  const pick = await openPick(ctx);
+  advance(t, CHECK_MS);
+  assert.equal(ctx.running.settled, false, 'pick の間は、読み上げがオフでも止めない');
+  pick.socket.destroy();
+  await untilAnswer(async () => (await statusOf(ctx)).picks === 0, 'pick が切れる');
+  assert.equal(ctx.running.settled, false, '切れたときには止めない');
+  advance(t, CHECK_MS);
+  await ctx.running.promise;
+  assert.equal(ctx.record().endReason, '読み上げがオフになった');
+});
+
+test('止めている途中も待ち受けを続け、止め終えて記録を書いてから閉じる。読み上げの途中の hold、声を選ぶ画面の pick と、止めている途中に届いた hold、pick は、止め終えるまでつないでおく', async (t) => {
   const ctx = await setUp(t, { child: ignoreTerm });
   ctx.start('S1');
   await untilReady(ctx);
   const reading = await connectTo(ctx.paths);
   reading.socket.write(line({ type: 'hold', session: 'S1' }));
   await until(() => reading.lines.length === 1, '読み上げの途中');
+  const picking = await openPick(ctx);
   ctx.signal('SIGHUP');
-  await until(() => reading.lines.length === 2, '止め始めたことを知らせる');
+  await until(() => reading.lines.length === 2 && picking.lines.length === 2, '止め始めたことを知らせる');
   // 止めている途中（エンジンが終わるのを待っている間）に届いた命令
   const late = await connectTo(ctx.paths);
   late.socket.write(line({ type: 'hold', session: 'S2' }));
   await until(() => late.lines.length === 1, '止めている途中の hold');
+  const latePick = await openPick(ctx);
   const answers = [];
-  for (const message of [{ type: 'wait' }, { type: 'begin', session: 'S2' }, { type: 'release', session: 'S1' }, { type: 'stop', reason: '2 回目' }]) {
+  for (const message of [{ type: 'begin', session: 'S2' }, { type: 'release', session: 'S1' }, { type: 'stop', reason: '2 回目' }]) {
     answers.push(await ask(ctx.paths, message));
   }
-  assert.deepEqual(answers, [[{ state: 'stopping' }], [{ state: 'stopping' }], [{ state: 'stopping', stopping: false }], [{ state: 'stopping' }]]);
-  assert.deepEqual(reading.lines, [{ state: 'ready' }, { state: 'stopping' }]);
-  assert.deepEqual(late.lines, [{ state: 'stopping' }]);
-  assert.equal(reading.closed || late.closed, false, '止め終えるまでつないでおく');
+  assert.deepEqual(answers, [[{ state: 'stopping' }], [{ state: 'stopping', stopping: false }], [{ state: 'stopping' }]]);
+  for (const conn of [reading, picking]) assert.deepEqual(conn.lines, [{ state: 'ready' }, { state: 'stopping' }]);
+  for (const conn of [late, latePick]) assert.deepEqual(conn.lines, [{ state: 'stopping' }]);
+  const connections = [reading, picking, late, latePick];
+  assert.equal(connections.some((conn) => conn.closed), false, '止め終えるまでつないでおく');
   ctx.child().finish(null, 'SIGTERM');
-  await until(() => reading.closed && late.closed, '止め終えたら切る');
+  await until(() => connections.every((conn) => conn.closed), '止め終えたら切る');
   assert.equal(ctx.state(), 'stopped', '記録を書いてから切る');
   await ctx.running.promise;
   assert.equal(ctx.record().endReason, '見張り役が SIGHUP を受けた');
@@ -914,6 +969,7 @@ test('命令でないものは受けない: JSON でない行、知らない typ
   const cases = [
     ['JSON でない', '{\n'],
     ['知らない type', line({ type: 'restart' })],
+    ['なくした type（wait。声を選ぶ画面は pick を使う）', line({ type: 'wait' })],
     ['オブジェクトでない', 'null\n'],
     ['長すぎる行', 'x'.repeat(5000)],
   ];

@@ -5,7 +5,7 @@
  *
  * エンジンは入れていないことにするので、エンジンを起動することはない（見張り方は keeper.test.js で確かめる）。
  * 思いがけない失敗は、test/fixtures/keeper-fails.js で起こす。読み上げが動かない OS は test/fixtures/platform.js で決める。
- * 見張り役に渡したエンジンの版は、test/fixtures/keeper-args.js で書き留める（見張らずに終わる）。
+ * 見張り役に渡したエンジンの版と、run() に渡した引数は、test/fixtures/keeper-args.js で書き留める（見張らずに終わる）。
  */
 'use strict';
 
@@ -72,6 +72,23 @@ test('見張り役には、表の版が入っていれば表の版を、プラ�
     const argsFile = path.join(dataDir, 'keeper-args.json');
     const result = await runScript(ENGINE_KEEPER, { args: ['voicevox'], env: { CLAUDE_PLUGIN_DATA: dataDir, FAKE_KEEPER_ARGS: argsFile }, requires: [KEEPER_ARGS] });
     assert.deepEqual(result, { status: 0, stdout: '', stderr: '' }, label);
-    assert.deepEqual(JSON.parse(fs.readFileSync(argsFile, 'utf8')), { version, executable: paths.executable }, label);
+    assert.deepEqual(JSON.parse(fs.readFileSync(argsFile, 'utf8')), { version, executable: paths.executable, run: ['', { forPicker: false }] }, label);
+  }
+});
+
+test('見張り役の run() には、2 つ目の引数がセッションならそのセッションを、--for-picker なら、セッションなしで、声を選ぶ画面から起動したこと（forPicker）を渡す', async (t) => {
+  // [説明, 引数, run() に渡す引数]
+  const cases = [
+    ['セッションなし', ['voicevox'], ['', { forPicker: false }]],
+    ['セッションあり', ['voicevox', 'S1'], ['S1', { forPicker: false }]],
+    ['声を選ぶ画面から', ['voicevox', '--for-picker'], ['', { forPicker: true }]],
+  ];
+  for (const [label, args, expected] of cases) {
+    const dataDir = makeDataDir(t);
+    installEngine(dataDir, VOICEVOX);
+    const argsFile = path.join(dataDir, 'keeper-args.json');
+    const result = await runScript(ENGINE_KEEPER, { args, env: { CLAUDE_PLUGIN_DATA: dataDir, FAKE_KEEPER_ARGS: argsFile }, requires: [KEEPER_ARGS] });
+    assert.deepEqual(result, { status: 0, stdout: '', stderr: '' }, label);
+    assert.deepEqual(JSON.parse(fs.readFileSync(argsFile, 'utf8')).run, expected, label);
   }
 });
