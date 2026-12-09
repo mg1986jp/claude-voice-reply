@@ -2,7 +2,7 @@
 
 ## 仕組み
 
-フックを6種類・7つ使います（`hooks/hooks.json`）。
+フックを6種類・8つと、声を選ぶ画面の mod を1つ使います（`hooks/hooks.json`）。
 
 | フック | スクリプト | 役割 |
 | :- | :- | :- |
@@ -10,6 +10,7 @@
 | UserPromptSubmit | `scripts/work-start.js` | 使う声のエンジンの見張り役に、作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する。取り残されたエンジン（Mac）があれば、先に片付ける（バックグラウンドで動く。何も出力しない） |
 | UserPromptExpansion（matcher `^voice-reply:toggle$`） | `scripts/toggle.js` | `/voice-reply:toggle` を受けて、オン・オフを切り替える。オフでは、見張り役が動かしているエンジンを全部止める |
 | UserPromptExpansion（matcher `^voice-reply:setup$`） | `scripts/setup.js` | `/voice-reply:setup` を受けて、読み上げエンジンの一覧・説明・進み具合を出す。`install` では、入れる処理（`scripts/setup-worker.js`）をフックから切り離して起動する |
+| UserPromptExpansion（matcher `^voice-reply:voice$`） | `scripts/voice-fallback.js` | `/voice-reply:voice` を、mod が受けなかったとき（v2.1.333 より古い版や、組織の設定で mod だけが動いていないとき）だけ受けて、声を選ぶ画面を開けない理由を1行で返す。`claude -p` では mod が受けてペインを置けないわけを返し、`--bare` ではフックも動かずスキルが返す |
 | PostToolUse | `scripts/record-touched-file.js` | Read・Edit・Write・NotebookEdit で扱ったファイルのパスを書き留める（バックグラウンドで動く。matcher でこの4つに絞る） |
 | Stop | `scripts/speak.js` | 返事を読み上げる（バックグラウンドで動く）。読む前に、書き留めたファイルから作業の場所を決め、使う声のエンジンを用意する（起動の途中なら待つ）。読み終わったら、見張り役に作業が終わったと知らせる |
 | SessionEnd | `scripts/session-end.js` | セッションが終わったとき（Claude Code を閉じた、`/clear`、`/resume` で移ったなど）に、すべての見張り役に作業が終わったと知らせる（Stop の読み上げが、Claude Code が終わるときに止められて、知らせが届かなかったときのため。async にしない。何も出力しない） |
@@ -22,8 +23,9 @@
 | `scripts/lib/terminal-copy-watcher.js` | 読み上げの間だけ、ターミナルでのコピーを見張る処理（Mac は `osascript`、Windows は Windows PowerShell の子プロセスで見張る）。ターミナルとして扱うアプリの一覧（`TERMINAL_APPS`）もここに置きます。アプリを足すときは、この一覧だけを直します |
 | `scripts/voices/` | 声ごとの読み上げ処理（OS の声は `mac-say.js`、`windows-sapi.js`、エンジンの声は `engine-voice.js`）と、倍率から OS の声の速さ（`say -r` の値、Rate）を引く表、速さの設定から1秒に読む文字数を見積もる処理。どの声で読むかは `index.js` で決めます。エンジンの声は、どのエンジンも `engine-voice.js` で読み、エンジンごとの違い（環境変数の名前、初期の声、速さの見積もり）は `scripts/engines/catalog.js` の `voice` から引きます（エンジンの名前で分ける書き方を入れない）。読み上げに使うスタイルの種類（`talk` と `streaming_talk`）は、どのエンジンも同じなので、表には持たず `engine-voice.js` の決まりにしています（根拠はコードの説明）。速さ（`VOICE_REPLY_ENGINE_SPEED`）と文と文の間（`VOICE_REPLY_PAUSE`）も、どのエンジンにも効く1つの設定です（エンジンごとの環境変数は、`VOICE_REPLY_（接頭辞）_URL` と `_STYLE` だけ）。OS の声を足すときは、ここにファイルを足して `index.js` で選べるようにします。1秒に読む文字数（`charsPerSecond()`）を持たない声では、時間の上限を設けません。声を選ぶ画面の OS の声の試し聞きは、`os-preview.js` が画面を開いたときに声ごとに WAV に書いておき（OS の声の `render()`）、先に起動しておいた再生のプロセスで鳴らします（say などは鳴り始めるまでに約2秒かかるため。測った値はファイルの頭の説明） |
 | `scripts/engines/` | 読み上げエンジンを入れる処理（`/voice-reply:setup`）と、プラグインの更新で表の版が上がったときの入れ替え（`replacer.js`。版の読み方と比べ方は `versions.js` で、engine-update も使う）と、自動で起動して止める処理（見張り役。`keeper.js`、入り口は `scripts/engine-keeper.js`、呼ぶ側は `keeper-client.js`、取り残しの記録は `keeper-record.js`。起動したエンジンの扱いは、入れる処理と同じ `launched-engine.js`）。`catalog.js` はエンジンごとの違いの表（版、配布物と sha256、ポート、uuid、要るもの、外に送るもの、ライセンス、読み上げの違い（`voice`）など）、`platforms.js` は OS ごとの違い（tar、パスの長さの上限、手で起動するコマンドの形）。止めるまでの時間（`idleMinutes`）と起動を待つ上限（`startWaitSeconds`）も `catalog.js` に持つ。エンジンを足すときや版を上げるときは `catalog.js` だけを直し、共通の処理に、エンジンの名前で分ける書き方を入れない。文はすべて `setup-text.js` に置く |
-| `skills/toggle/`、`skills/setup/` | `/voice-reply:toggle` と `/voice-reply:setup` コマンド。どちらも、フックの結果を Claude がそのまま見せるだけで、Claude はシェルを使わない |
-| `scripts/voice-picker.js` | 声を選ぶ画面（#29）の係。画面を開いている間だけ動き、1行の JSON で命令（`list`、`preview`、`save`、`close`）を受けて答える。エンジンを全部起動して声の一覧を出し、試し聞きを読み、選んだ声を書いて、使うエンジンだけを残す（命令と答えの形は、ファイルの頭の説明） |
+| `skills/toggle/`、`skills/setup/`、`skills/voice/` | `/voice-reply:toggle`、`/voice-reply:setup`、`/voice-reply:voice` コマンド。どれも、フックの結果を Claude がそのまま見せるだけで、Claude はシェルを使わない（`/voice-reply:voice` は、ふだんは mod が先に受けるので、スキルとフックは mod が動かないときだけ動く） |
+| `hooks/voice-pane.tsx`、`hooks/voice-pane-logic.ts`、`types/index.d.ts` | 声を選ぶ画面（#29）の mod。`/voice-reply:voice` をスキルより先に受けてペインを開き（mod が足すコマンドの名前には「:」を使えないため）、係（`scripts/voice-picker.js`）を起動してやり取りする。`voice-pane.tsx` は、描く・キー・焦点・係とのやり取りと、見出しの横で回す印のタイマー（`$.clock.every`）だけを持ち、判断（描く行の組み立て、行に描く名前、印を回すか、次の焦点、一覧が届いたあとの焦点と描く key、Esc で何をするか、ペインの幅、試し聞きと保存に送る声、出す文）は `voice-pane-logic.ts` の純粋な関数に置く（mod の TSX はカバレッジを測れず、ui.key はテストの道具から起こせないため）。`types/index.d.ts` は、mod が `$.state` に持つ値と係の答えの形の決まり（`plugin.json` の `types`）。Claude Code v2.1.333 以上で使う（矢印と Esc を受け取る ui.key が入った版）。それより古い版は、mod の仕組みがあっても、読み込むときの検査で ui.key を知らずにファイルごと断る（ふつうに入れたプラグインでは、そのわけはデバッグの記録にだけ出る。`--plugin-dir` で開くと会話にも出る）。そのときも読み上げのフックはふだんどおり動き、`/voice-reply:voice` には代わりのフックとスキルが1行で答える |
+| `scripts/voice-picker.js` | 声を選ぶ画面（#29）の係。画面を開いている間だけ動き、1行の JSON で命令（`list`、`preview`、`stop`、`save`、`close`）を受けて答える。エンジンを全部起動して声の一覧を出し、一番上のキャラクターの声を前もって読み込ませ、試し聞きを読み、選んだ声を書いて、使うエンジンだけを残す（命令と答えの形は、ファイルの頭の説明） |
 
 ### 読み上げエンジンの入れ方（`/voice-reply:setup`）
 

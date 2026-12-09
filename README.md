@@ -10,6 +10,7 @@ Claude Code の返事を声で読み上げるプラグインです。OS 標準�
 | :- | :- |
 | `/voice-reply:setup` | 読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE）を入れる（「[読み上げエンジンを入れる](#読み上げエンジンを入れる)」を参照） |
 | `/voice-reply:toggle` | 読み上げを止めたり、再開したりする（「[オン・オフ](#オンオフ)」を参照） |
+| `/voice-reply:voice` | 声を選ぶ画面を開く。読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE）の声と OS の声を上下の矢印で選び、焦点が当たった声で試し聞きできる。Enter で決めると、次の読み上げからその声で読む |
 
 ## できること
 
@@ -27,7 +28,7 @@ Claude Code の返事を声で読み上げるプラグインです。OS 標準�
 
 | もの | 内容 |
 | :- | :- |
-| Claude Code | v2.1.332 で動作を確認しています |
+| Claude Code | v2.1.333 以上（それより古いと、声を選ぶ画面（`/voice-reply:voice`）だけ使えません） |
 | Node.js | 18 以上（Node に標準で入っている `fetch` を使うため）。`/voice-reply:setup` でエンジンを入れるときは 18.15 以上（ディスクの空きを確かめるのに使う `fs.statfsSync` が、18.15 から入ったため。古いと、空きを確かめられずに止まります）。`node` コマンドが PATH から使えること。npm パッケージは使いません |
 | Mac の声 | `say` コマンド（macOS に標準で入っています）と、日本語の声「Kyoko」。Kyoko が入っていないときは、システム設定の「アクセシビリティ」→「読み上げコンテンツ」で追加するか、`VOICE_REPLY_MAC_VOICE` で入っている声を指定してください |
 | Windows の声 | Windows PowerShell 5.1（Windows に標準で入っています）と、日本語の声「Microsoft Haruka Desktop」。Haruka が入っていないときは、入っている日本語の女性の声、なければ日本語の声に自動で切り替えます。`VOICE_REPLY_WIN_VOICE` で、入っているほかの声を指定することもできます |

@@ -12,3 +12,6 @@ desktop.ini
 
 # ----- Claude Code -----
 .claude/settings.local.json
+
+# ----- Claude Code mods -----
+/tsconfig.json

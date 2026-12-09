@@ -9,5 +9,6 @@
   "homepage": "https://github.com/mg1986jp/claude-voice-reply",
   "repository": "https://github.com/mg1986jp/claude-voice-reply",
   "license": "MIT",
+  "types": "./types/index.d.ts",
   "keywords": ["voice", "text-to-speech", "tts", "read-aloud", "speech", "japanese", "macos", "windows", "aivisspeech", "voicevox", "読み上げ"]
 }
