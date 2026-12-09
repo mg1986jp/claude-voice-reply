@@ -486,6 +486,15 @@ test('startEngines() は、見張り役がいなくて起動しないとき、�
     ['ポートでほかのものが動いている', (ctx) => ctx.running(VOICEVOX, 'other'), {}, StartResult.PORT_IN_USE],
     ['入っていない', (ctx) => fs.rmSync(ctx.paths(VOICEVOX).executable), {}, StartResult.NOT_INSTALLED],
     ['入れている途中', (ctx) => fs.writeFileSync(ctx.paths(VOICEVOX).lock, String(process.pid)), {}, StartResult.UNAVAILABLE],
+    [
+      '初めて入れている途中（実行ファイルがまだなく、install.lock がある。入っていないとは答えない）',
+      (ctx) => {
+        fs.rmSync(ctx.paths(VOICEVOX).executable);
+        fs.writeFileSync(ctx.paths(VOICEVOX).lock, String(process.pid));
+      },
+      {},
+      StartResult.UNAVAILABLE,
+    ],
     ['URL を変えている', () => {}, { VOICE_REPLY_VOICEVOX_URL: 'http://127.0.0.1:50022' }, StartResult.UNAVAILABLE],
     ['見張り役を起動できない', (ctx) => ctx.onSpawn(spawnFails), {}, StartResult.FAILED],
     ['起動した見張り役が、ready にならずに終わった', (ctx) => ctx.onSpawn(spawned, keeperEnds), {}, StartResult.FAILED],

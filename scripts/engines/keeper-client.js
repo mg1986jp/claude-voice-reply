@@ -442,11 +442,16 @@ async function keeperStatus(engine, dataDir) {
   return request(enginePaths(dataDir, engine), { type: 'status' });
 }
 
-/** 見張り役がいないときに、起動しない理由（StartResult）。起動してよければ null */
+/**
+ * 見張り役がいないときに、起動しない理由（StartResult）。起動してよければ null。
+ * 入れている途中かは、入っているかより先に見る（初めて入れている途中は、実行ファイルがまだないので、入っていないと答えると、
+ * 画面が「入れられる」と案内してしまう）
+ */
 async function startBlocker(engine, paths, env) {
   const port = await probeEngine(engine);
   if (port === PortState.RUNNING) return StartResult.RUNNING;
   if (port === PortState.OTHER) return StartResult.PORT_IN_USE;
+  if (isInstalling(paths)) return StartResult.UNAVAILABLE;
   if (runnableEngine(engine, paths) === null) return StartResult.NOT_INSTALLED;
   return canAutoStart(engine, paths, env) ? null : StartResult.UNAVAILABLE;
 }
