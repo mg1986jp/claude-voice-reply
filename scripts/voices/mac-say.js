@@ -5,13 +5,33 @@
  *   VOICE_REPLY_MAC_VOICE  声の名前（初期値: 選んだ声（データフォルダの current-voice.json の osVoice）、なければ Kyoko）
  *   VOICE_REPLY_OS_SPEED   速さの倍率（0.5〜2.0、初期値 1.4。Windows の声と共通）。lib/os-speed.js で 0.1 刻みに丸めて読み、
  *                          SAY_RATE_BY_SPEED で say -r の値と、速さの見積もりに使う段の速さを引く
+ *
+ * 声を選ぶ画面（voice-picker.js）には、say -v '?' の一覧のうち、日本語（ja_JP）の声を出す（listJapaneseVoices()）。
+ * 画面の試し聞きは、say -o で先に WAV に書いておく（render()。voices/os-preview.js）。
  */
 'use strict';
 
 const { spawn } = require('node:child_process');
 const { parseOsSpeed } = require('../lib/os-speed');
+const { readCommandOutput } = require('../lib/command-output');
 
 const DEFAULT_VOICE = 'Kyoko';
+
+/** 声の一覧（say -v '?'）を待つ上限。ふつうは 0.1 秒ほどで終わる */
+const LIST_TIMEOUT_MS = 10 * 1000;
+
+/**
+ * say -v '?' の 1 行のうち、日本語の声の行。1 行は「名前  地域  # 見本の文」の形で、列は空白でそろえてある。
+ * 名前には空白とかっこが入り（Kyoko (Enhanced)、Eddy (日本語（日本）)）、全角の文字があると列の位置がずれるので、列の位置では切らず、
+ * 「空白、ja_JP、空白、#」の前までを名前とする（2026-12-09 に macOS 26 で、日本語の声は 10 個あった）
+ */
+const JAPANESE_VOICE_LINE = /^(\S.*?)\s+ja_JP\s+#/;
+
+/**
+ * render() で書く WAV のデータの形（16 ビットの整数、リトルエンディアン。周波数は声のまま。日本語の声はどれも 22050 Hz）。
+ * say -o は、拡張子が .wav でも、形を指定しないと書けない（「Opening output file failed: fmt?」。2026-12-09 に macOS 26 で確かめた）
+ */
+const WAV_DATA_FORMAT = 'LEI16';
 
 /**
  * VOICE_REPLY_OS_SPEED の倍率（0.1 刻み）から、Kyoko の段を引く表。
@@ -93,6 +113,23 @@ class MacSay {
   }
 
   /**
+   * 文を、鳴らさずに WAV のファイルに書く（声を選ぶ画面の試し聞き。voices/os-preview.js）。読み上げと同じ声と速さで書く。
+   * 書けたら true。書けなかったとき、signal で取りやめたとき（say を止める）は false。reject しない
+   */
+  render(text, file, signal) {
+    return new Promise((resolve) => {
+      const proc = spawn('say', ['-v', this.#voice, '-r', String(this.#rate), '-o', file, `--data-format=${WAV_DATA_FORMAT}`], {
+        stdio: ['pipe', 'ignore', 'ignore'],
+        signal,
+      });
+      proc.on('error', () => resolve(false));
+      proc.on('close', (code) => resolve(code === 0));
+      proc.stdin.on('error', () => {}); // say が先に終了した場合の EPIPE を無視する
+      proc.stdin.end(text, 'utf8');
+    });
+  }
+
+  /**
    * 1 秒に読む文字数（速さの設定の段から見積もる）。8 × 段の 1 秒あたりの文字数 ÷ 7.29。
    * 101 文字の文章で測った段の速さを、-r 260 の段で要約を 1 秒 8 文字で読むことに合わせ直す（REFERENCE_STEP_CHARS_PER_SECOND を参照）。
    * Kyoko で測った値なので、VOICE_REPLY_MAC_VOICE でほかの声にしたときも、この見積もりを使う（実際の速さとずれることがある）。
@@ -107,7 +144,43 @@ class MacSay {
  * @param {string|null} savedName  選んだ OS の声の名前（current-voice.json の osVoice）。環境変数のほうが先に効く
  */
 function create(env, savedName = null) {
-  return new MacSay(env.VOICE_REPLY_MAC_VOICE || savedName || DEFAULT_VOICE, SAY_RATE_BY_SPEED.get(parseOsSpeed(env.VOICE_REPLY_OS_SPEED)));
+  return createNamed(env, env.VOICE_REPLY_MAC_VOICE || savedName || DEFAULT_VOICE);
 }
 
-module.exports = { create };
+/** 声の名前を決めて作る（声を選ぶ画面の試し聞きを書く render()。環境変数の声の設定は見ない）。速さは環境変数の設定を使う */
+function createNamed(env, name) {
+  return new MacSay(name, SAY_RATE_BY_SPEED.get(parseOsSpeed(env.VOICE_REPLY_OS_SPEED)));
+}
+
+/** say -v '?' の出力から、日本語の声の名前を、出てきた順に返す */
+function parseJapaneseVoices(output) {
+  return output
+    .split('\n')
+    .map((line) => JAPANESE_VOICE_LINE.exec(line)?.[1])
+    .filter((name) => name !== undefined);
+}
+
+/**
+ * 画面に出す名前。後ろの、言葉を示すかっこ（中にかっこがあるもの。「(日本語（日本）)」、英語の Mac では「(Japanese (Japan))」）を除く。
+ * 「(Enhanced)」などの、声の種類を示すかっこは残す（Kyoko と Kyoko (Enhanced) を見分けるため）
+ */
+function displayName(name) {
+  return name.replace(/\s+\([^()（）]*[(（][^()（）]*[)）]\)$/, '');
+}
+
+/** 試し聞きの「こんにちは、（名前）です。」で名乗る名前。後ろのかっこを全部除く（Kyoko (Enhanced) は Kyoko） */
+function spokenName(name) {
+  return name.replace(/\s+\(.*\)$/, '');
+}
+
+/**
+ * 日本語の声の一覧（声を選ぶ画面）。{ name（say -v に渡す名前）, displayName（画面に出す名前）, spokenName（試し聞きで名乗る名前） } を、
+ * say -v '?' に出てきた順に返す。一覧を取れなかったときは null
+ */
+async function listJapaneseVoices() {
+  const output = await readCommandOutput('say', ['-v', '?'], { timeoutMs: LIST_TIMEOUT_MS });
+  if (output === null) return null;
+  return parseJapaneseVoices(output).map((name) => ({ name, displayName: displayName(name), spokenName: spokenName(name) }));
+}
+
+module.exports = { create, createNamed, listJapaneseVoices };

@@ -1,0 +1,141 @@
+/**
+ * テスト用: 声を選ぶ画面の係（scripts/voice-picker.js）を、本物の見張り役、エンジン、OS の声、音を使わずに動かす（node --require で読み込む）
+ *
+ * - 動いている OS を FAKE_PLATFORM（初期値は darwin）にする。OS の声は偽の say で、どの OS でも同じに確かめる
+ * - 見張り役を呼ぶ部品（scripts/engines/keeper-client.js）の startEngines() と keepOnly() を差し替える（係は、読み込んだときに受け取る）
+ *     FAKE_STARTS        エンジンの名前ごとの startEngines() の結果（StartResult の値）の JSON。表にないエンジンは ready。
+ *                        wait なら、取りやめる（signal）まで待って cancelled
+ *     FAKE_KEEP_ONLY_MS  keepOnly() が終わるまでのミリ秒（初期値 0）
+ * - fetch の行き先を差し替える（test/fixtures/route-fetch.js。本物のエンジンにつながないため）
+ *     FAKE_ROUTES        origin から行き先の URL（偽のエンジン）への表の JSON
+ *     FAKE_BLOCKED       表にない origin への要求を送る URL（何も待ち受けていない URL）
+ * - child_process.spawn を偽物にする（test/fixtures/fake-spawn.js）
+ *     say -v ?           FAKE_OS_VOICES（say -v '?' の出力）を書いて終わる。FAKE_OS_LIST が fail なら、終了コード 1 で終わる（一覧を取れない）。
+ *                        FAKE_OS_LIST_AFTER_ABORT を付けると、startEngines() の signal で取りやめたあと（係が save か close に入ったあと）に終わる
+ *     say -o（ファイル）  文を受け取ったら、ファイルに「WAV:（声）:（文）」を書いて終わる。取りやめたら（signal。偽の spawn が止める）、書かずに終わる
+ *     osascript          再生のプロセス（test/fixtures/fake-osascript.js）。鳴らす WAV の中身に、FAKE_PLAY（文字から応え方の名前への表の JSON。
+ *                        HOLD、FAIL、EXIT_AFTER_START など）の文字が入っていれば、その応え方で応える。なければ PLAY
+ * - 出来事を FAKE_LOG に、1 行に 1 つの JSON で書き足す
+ *     { event: 'startEngines', engines }  startEngines() に渡したエンジンの名前
+ *     { event: 'abort' }                  startEngines() の signal で取りやめた
+ *     { event: 'keepOnly', keep, reason } keepOnly() に渡したもの
+ *     { event: 'render', voice, text }    say -o で書いた
+ *     { event: 'play', wav }              再生のプロセスが WAV を鳴らし始めた（中身）
+ *     { event: 'stopPlaying' }            再生のプロセスを止めた
+ * - FAKE_SIGTERM_ON_PLAY を付けると、WAV を鳴らし始めたときに、プロセスに SIGTERM が届いたことにする
+ *   （Windows では外から送るとハンドラーが動かずに終わるため、process.emit で起こす）
+ * - FAKE_STDOUT_ERROR を付けると、標準出力に最初に書いたあとで、標準出力の error を起こす（画面が先に閉じたとき）
+ *
+ * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く）。
+ */
+'use strict';
+
+const fs = require('node:fs');
+const { lookup } = require('../helpers');
+
+Object.defineProperty(process, 'platform', { value: process.env.FAKE_PLATFORM || 'darwin' });
+const fake = require('./fake-spawn').install();
+const osascript = require('./fake-osascript');
+const { routedFetch } = require('./route-fetch');
+const keeperClient = require('../../scripts/engines/keeper-client');
+
+const env = process.env;
+const log = (event) => fs.appendFileSync(env.FAKE_LOG, `${JSON.stringify(event)}\n`);
+const has = (name) => String(name in env);
+/** startEngines() の signal で取りやめたら resolve する */
+let markAborted;
+const aborted = new Promise((resolve) => {
+  markAborted = resolve;
+});
+
+// 見張り役を呼ぶ部品
+const starts = JSON.parse(env.FAKE_STARTS || '{}');
+/** startEngines() の結果の返し方 */
+const startAs = (result, signal) =>
+  lookup(
+    { wait: () => new Promise((resolve) => signal.addEventListener('abort', () => resolve({ result: 'cancelled', hold: null }))) },
+    result,
+    () => Promise.resolve({ result, hold: null }),
+  )();
+keeperClient.startEngines = (engines, _dataDir, _env, signal) => {
+  log({ event: 'startEngines', engines: engines.map((engine) => engine.name) });
+  signal.addEventListener('abort', () => {
+    log({ event: 'abort' });
+    markAborted();
+  });
+  return new Map(engines.map((engine) => [engine.name, startAs(lookup(starts, engine.name, 'ready'), signal)]));
+};
+keeperClient.keepOnly = (_dataDir, keep, reason) => {
+  log({ event: 'keepOnly', keep, reason });
+  return new Promise((resolve) => setTimeout(resolve, Number(env.FAKE_KEEP_ONLY_MS || 0)));
+};
+
+// エンジンへの要求
+globalThis.fetch = routedFetch(JSON.parse(env.FAKE_ROUTES || '{}'), env.FAKE_BLOCKED);
+
+// 偽の子プロセス
+const isRunning = (child) => child.exitCode === null && child.signalCode === null;
+
+/** say -v ? が終わるまで待つもの */
+const listWaits = lookup({ true: () => aborted }, has('FAKE_OS_LIST_AFTER_ABORT'), () => Promise.resolve());
+/** say -v ? の動き: 一覧を書いて終わる（一覧を取れないことにするときは、終了コード 1） */
+const listVoices = (child) =>
+  listWaits().then(() =>
+    setImmediate(() =>
+      lookup({ fail: () => child.finish(1) }, env.FAKE_OS_LIST, () => {
+        child.stdout.write(env.FAKE_OS_VOICES || '');
+        setImmediate(() => child.finish(0));
+      })(),
+    ),
+  );
+
+/** say -o の動き: 文を受け取ったら、WAV のつもりのファイルを書いて終わる（その前に取りやめられていたら（偽の spawn が止める）、本物と同じく、書かない） */
+const renderWav = (child) => {
+  const write = () => {
+    const voice = child.args[1];
+    const file = child.args[child.args.indexOf('-o') + 1];
+    log({ event: 'render', voice, text: child.input });
+    fs.writeFileSync(file, `WAV:${voice}:${child.input}`);
+    child.finish(0);
+  };
+  child.once('input-end', () => setImmediate(() => lookup({ true: write }, String(isRunning(child)), () => {})()));
+};
+
+const plays = Object.entries(JSON.parse(env.FAKE_PLAY || '{}'));
+/** 鳴らし始めたときに SIGTERM を起こすか */
+const sigtermOnPlay = lookup({ true: () => setImmediate(() => process.emit('SIGTERM', 'SIGTERM')) }, has('FAKE_SIGTERM_ON_PLAY'), () => {});
+
+/** osascript の動き: 再生のプロセス。WAV の中身で応え方を決める */
+const playWav = (child) => {
+  const kill = child.kill.bind(child);
+  child.kill = (signal) => {
+    log({ event: 'stopPlaying' });
+    return kill(signal);
+  };
+  osascript.runOsascript(child, {
+    onFile: (file) => {
+      const wav = fs.readFileSync(file, 'utf8');
+      log({ event: 'play', wav });
+      sigtermOnPlay();
+      const [, answer] = plays.find(([part]) => wav.includes(part)) ?? [null, 'PLAY'];
+      return osascript[answer];
+    },
+  });
+};
+
+fake.onSpawn = (child) => lookup({ say: () => lookup({ '?': listVoices }, child.args[1], renderWav)(child), osascript: playWav }, child.command, () => {})(child);
+
+// 標準出力の error
+const stdoutError = () => {
+  const realWrite = process.stdout.write.bind(process.stdout);
+  let afterWrite = () => {
+    afterWrite = () => {};
+    process.nextTick(() => process.stdout.emit('error', new Error('EPIPE: injected by test')));
+  };
+  process.stdout.write = (...args) => {
+    const written = realWrite(...args);
+    afterWrite();
+    return written;
+  };
+};
+lookup({ true: stdoutError }, has('FAKE_STDOUT_ERROR'), () => {})();

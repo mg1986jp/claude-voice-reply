@@ -1,5 +1,6 @@
 /**
- * Mac の声（scripts/voices/mac-say.js）のテスト: 速さの倍率から say -r の値と 1 秒に読む文字数を決める、say の起動のしかた
+ * Mac の声（scripts/voices/mac-say.js）のテスト: 速さの倍率から say -r の値と 1 秒に読む文字数を決める、say の起動のしかた。
+ * 声を選ぶ画面に出す日本語の声の一覧（say -v '?' の出力の読み方、表示名と名乗る名前）と、試し聞きを WAV に書く render() も確かめる
  *   node --test test/*.test.js
  *
  * child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えてから読み込むので、say は起動せず、声も出ない。Mac 以外でも動く。
@@ -145,4 +146,84 @@ test('say を起動できなかったとき（error）も読み終えたこと�
   });
   await macSay.create({}).speak('読みます。');
   assert.equal(fake.spawned.length, 1);
+});
+
+/**
+ * say -v '?' の出力の見本（macOS 26。名前の列は空白でそろえてあるが、全角の文字があると、そのあとの列がずれる）。
+ * 日本語の声と、ほかの言葉の声と、見本の文に ja_JP があるだけの声と、頭が空白の行を混ぜる
+ */
+const SAY_VOICES = [
+  'Albert              en_US    # Hello! My name is Albert.',
+  'Eddy (日本語（日本）) ja_JP    # こんにちは、私の名前はEddyです。',
+  'Eddy (Japanese (Japan)) ja_JP    # こんにちは、私の名前はEddyです。',
+  'Kyoko               ja_JP    # こんにちは、私の名前はKyokoです。',
+  'Kyoko (Enhanced)    ja_JP    # こんにちは、私の名前はKyokoです。',
+  'Thomas              fr_FR    # Bonjour, je m’appelle Thomas. ja_JP',
+  '   ja_JP    # 名前のない行',
+  '',
+].join('\n');
+
+test('listJapaneseVoices() は、say -v \'?\' の日本語（ja_JP）の声を、出てきた順に、画面に出す名前と試し聞きで名乗る名前を付けて返す', async () => {
+  fake.spawned.length = 0;
+  fake.onSpawn = (child) => setImmediate(() => {
+    child.stdout.write(SAY_VOICES);
+    setImmediate(() => child.finish(0));
+  });
+  assert.deepEqual(await macSay.listJapaneseVoices(), [
+    // 言葉を示すかっこ（中にかっこがあるもの）は、画面に出す名前から除く
+    { name: 'Eddy (日本語（日本）)', displayName: 'Eddy', spokenName: 'Eddy' },
+    { name: 'Eddy (Japanese (Japan))', displayName: 'Eddy', spokenName: 'Eddy' },
+    { name: 'Kyoko', displayName: 'Kyoko', spokenName: 'Kyoko' },
+    // 声の種類を示すかっこは、画面に出す名前に残し（Kyoko と見分ける）、名乗る名前からは除く
+    { name: 'Kyoko (Enhanced)', displayName: 'Kyoko (Enhanced)', spokenName: 'Kyoko' },
+  ]);
+  assert.deepEqual([fake.spawned[0].command, fake.spawned[0].args], ['say', ['-v', '?']]);
+});
+
+test('listJapaneseVoices() は、一覧を取れなかったとき（say が 0 以外で終わった）は null を返す', async () => {
+  fake.spawned.length = 0;
+  fake.onSpawn = (child) => setImmediate(() => child.finish(1));
+  assert.equal(await macSay.listJapaneseVoices(), null);
+});
+
+test('createNamed() は、渡した名前の声にする（VOICE_REPLY_MAC_VOICE は見ない）。速さは VOICE_REPLY_OS_SPEED の倍率で決める', async () => {
+  finishOnInput();
+  const env = { VOICE_REPLY_MAC_VOICE: 'Otoya', VOICE_REPLY_OS_SPEED: '1.0' };
+  assert.deepEqual(await sayArgs(macSay.createNamed(env, 'Kyoko (Enhanced)')), ['-v', 'Kyoko (Enhanced)', '-r', '185']);
+});
+
+test('render() は、鳴らさずに、読み上げと同じ声と速さで say -o で WAV に書く（データの形は LEI16）。文は標準入力で渡し、signal を say に渡す', async () => {
+  finishOnInput();
+  fake.spawned.length = 0;
+  const signal = new AbortController().signal;
+  const voice = macSay.createNamed({ VOICE_REPLY_OS_SPEED: '1.0' }, 'Kyoko');
+  assert.equal(await voice.render('こんにちは、Kyokoです。', '/tmp/preview/0.wav', signal), true);
+  const [child] = fake.spawned;
+  assert.deepEqual([child.command, child.args], ['say', ['-v', 'Kyoko', '-r', '185', '-o', '/tmp/preview/0.wav', '--data-format=LEI16']]);
+  assert.equal(child.input, 'こんにちは、Kyokoです。');
+  assert.deepEqual(child.options.stdio, ['pipe', 'ignore', 'ignore']);
+  assert.equal(child.options.signal, signal);
+});
+
+test('render() は、書けなかったとき（0 以外で終わった）、起動できないとき（error）、signal で取りやめたとき（say を止める）は false を返す。say が先に終わって標準入力に書けなくても（EPIPE）例外にしない', async () => {
+  // [説明, 偽の say の動き（起動した子プロセスと、render() に渡した signal の AbortController を受け取る）, 子プロセスを止めたシグナル]
+  const cases = [
+    ['0 以外で終わった', (child) => child.once('input-end', () => setImmediate(() => child.finish(1))), []],
+    [
+      '起動できない（error）。標準入力に書けない（EPIPE）',
+      (child) => setImmediate(() => {
+        child.stdin.emit('error', new Error('EPIPE: injected by test'));
+        child.emit('error', new Error('ENOENT: injected by test'));
+      }),
+      [],
+    ],
+    ['取りやめた（signal）', (_child, controller) => setImmediate(() => controller.abort()), ['SIGTERM']],
+  ];
+  for (const [label, behavior, kills] of cases) {
+    const controller = new AbortController();
+    fake.spawned.length = 0;
+    fake.onSpawn = (child) => behavior(child, controller);
+    assert.equal(await macSay.createNamed({}, 'Kyoko').render('読みます。', '/tmp/preview/0.wav', controller.signal), false, label);
+    assert.deepEqual(fake.spawned[0].kills, kills, label);
+  }
 });

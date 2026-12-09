@@ -1,6 +1,7 @@
 /**
  * Windows の声（scripts/voices/windows-sapi.js）のテスト: 速さの倍率から Rate と 1 秒に読む文字数を決める、PowerShell の起動のしかた。
- * PowerShell の絶対パス（scripts/lib/windows.js）が、SystemRoot がないときに C:\Windows の下になることも確かめる
+ * PowerShell の絶対パス（scripts/lib/windows.js）が、SystemRoot がないときに C:\Windows の下になることも確かめる。
+ * 声を選ぶ画面に出す日本語の声の一覧（PowerShell の出力の読み方）と、試し聞きを WAV に書く render() も確かめる
  *   node --test test/*.test.js
  *
  * child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えてから読み込むので、PowerShell は起動せず、声も出ない。Windows 以外でも動く。
@@ -174,5 +175,88 @@ test('SystemRoot がないときは、windows.js のパス（WIN_POWERSHELL な�
   const system32 = path.join('C:\\Windows', 'System32') + path.sep;
   for (const [name, value] of Object.entries(reloaded)) {
     assert.ok(value.startsWith(system32), `${name}: ${value}`);
+  }
+});
+
+/** 偽の PowerShell の動き: output を標準出力に書いてから、code で終わる */
+const printsThenExits = (output, code) => (child) => setImmediate(() => {
+  child.stdout.write(output);
+  setImmediate(() => child.finish(code));
+});
+
+test('listJapaneseVoices() は、一覧のスクリプトの出力（1 行に 1 つの名前、CRLF）から、空の行と重なった名前を除き、出てきた順に、画面に出す名前を付けて返す', async () => {
+  fake.spawned.length = 0;
+  fake.onSpawn = printsThenExits('Microsoft Haruka Desktop\r\nMicrosoft Ayumi\r\n\r\n  Microsoft Haruka Desktop  \r\nNanami Voice\r\n', 0);
+  assert.deepEqual(await windowsSapi.listJapaneseVoices(), [
+    // 頭の「Microsoft 」と後ろの「 Desktop」を除いた名前を、画面に出し、試し聞きで名乗る
+    { name: 'Microsoft Haruka Desktop', displayName: 'Haruka', spokenName: 'Haruka' },
+    { name: 'Microsoft Ayumi', displayName: 'Ayumi', spokenName: 'Ayumi' },
+    { name: 'Nanami Voice', displayName: 'Nanami Voice', spokenName: 'Nanami Voice' },
+  ]);
+  const [child] = fake.spawned;
+  assert.deepEqual([child.command, child.args.slice(0, 3)], [WIN_POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand']]);
+  assert.equal(child.options.windowsHide, true);
+  const script = decodeScript(child);
+  // [一覧のスクリプトに入っているはずのもの（読み上げと同じ仕組みで、使える日本語の声を選び、UTF-8 で出す）]
+  const fragments = ['$synth.GetInstalledVoices()', 'Where-Object { $_.Enabled }', "$_.Culture.Name -eq 'ja-JP'", 'New-Object System.Text.UTF8Encoding $false'];
+  for (const fragment of fragments) {
+    assert.ok(script.includes(fragment), fragment);
+  }
+});
+
+test('listJapaneseVoices() は、一覧を取れなかったとき（PowerShell が 0 以外で終わった）は null を返す', async () => {
+  fake.spawned.length = 0;
+  fake.onSpawn = printsThenExits('', 1);
+  assert.equal(await windowsSapi.listJapaneseVoices(), null);
+});
+
+test('createNamed() は、渡した名前の声にする（VOICE_REPLY_WIN_VOICE は見ない）。速さは VOICE_REPLY_OS_SPEED の倍率で決める', async () => {
+  finishOnInput();
+  const env = { VOICE_REPLY_WIN_VOICE: 'Microsoft Ayumi Desktop', VOICE_REPLY_OS_SPEED: '1.0' };
+  assert.deepEqual(await sapiSettings(windowsSapi.createNamed(env, 'Microsoft Haruka Desktop')), ['Microsoft Haruka Desktop', '1']);
+});
+
+test('render() は、読み上げと同じスクリプトを、WAV のパス（VOICE_REPLY_SAPI_OUTPUT）を付けて起動し、鳴らさずに書く。speak() は VOICE_REPLY_SAPI_OUTPUT を空にして鳴らす', async () => {
+  finishOnInput();
+  fake.spawned.length = 0;
+  const signal = new AbortController().signal;
+  const voice = windowsSapi.createNamed({ VOICE_REPLY_OS_SPEED: '1.0' }, 'Microsoft Haruka Desktop');
+  assert.equal(await voice.render('こんにちは、Harukaです。', 'C:\\preview\\0.wav', signal), true);
+  await voice.speak('読みます。');
+  const [rendering, speaking] = fake.spawned;
+  assert.equal(rendering.input, 'こんにちは、Harukaです。');
+  assert.deepEqual(rendering.options.stdio, ['pipe', 'ignore', 'ignore']);
+  assert.equal(rendering.options.signal, signal);
+  // [起動, VOICE_REPLY_SAPI_OUTPUT]
+  const outputs = [
+    [rendering, 'C:\\preview\\0.wav'],
+    [speaking, ''],
+  ];
+  for (const [child, output] of outputs) {
+    assert.equal(decodeScript(child), decodeScript(rendering), '同じスクリプト');
+    assert.deepEqual(
+      [child.options.env.VOICE_REPLY_SAPI_VOICE, child.options.env.VOICE_REPLY_SAPI_RATE, child.options.env.VOICE_REPLY_SAPI_OUTPUT],
+      ['Microsoft Haruka Desktop', '1', output],
+    );
+  }
+  assert.ok(
+    decodeScript(rendering).includes('if ($env:VOICE_REPLY_SAPI_OUTPUT) { $synth.SetOutputToWaveFile($env:VOICE_REPLY_SAPI_OUTPUT) } else { $synth.SetOutputToDefaultAudioDevice() }'),
+    'パスがあれば WAV に書き、なければ鳴らす',
+  );
+});
+
+test('render() は、書けなかったとき（0 以外で終わった）、起動できないとき（error）、signal で取りやめたとき（PowerShell を止める）は false を返す', async () => {
+  // [説明, 偽の PowerShell の動き（起動した子プロセスと、render() に渡した signal の AbortController を受け取る）, 子プロセスを止めたシグナル]
+  const cases = [
+    ['0 以外で終わった', (child) => child.once('input-end', () => setImmediate(() => child.finish(1))), []],
+    ['起動できない（error）', (child) => setImmediate(() => child.emit('error', new Error('ENOENT: injected by test'))), []],
+    ['取りやめた（signal）', (_child, controller) => setImmediate(() => controller.abort()), ['SIGTERM']],
+  ];
+  for (const [label, behavior, kills] of cases) {
+    const controller = new AbortController();
+    fake.spawned.length = 0;
+    fake.onSpawn = (child) => behavior(child, controller);
+    assert.equal(await windowsSapi.createNamed({}, 'Microsoft Haruka Desktop').render('読みます。', 'C:\\preview\\0.wav', controller.signal), false, label);
+    assert.deepEqual(fake.spawned[0].kills, kills, label);
   }
 });

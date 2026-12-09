@@ -15,7 +15,7 @@
  * 書く人と書き方（同時に書いても、書きかけのファイルを読まれず、選んだ声が消えないように）:
  *   setup の worker（setup-worker.js）  writeVoiceIfAbsent()。別の名前に書いてから、ハードリンクで current-voice.json を作る。
  *                                       リンクは原子的で、すでにある current-voice.json を上書きしない（まだ声を選んでいない人にだけ、初期の声を書く）
- *   声を選ぶ画面（#29）                 writeVoice()。別の名前に書いてから、rename で current-voice.json に置き換える（いつも上書きする）
+ *   声を選ぶ画面の係（voice-picker.js）  writeVoice()。別の名前に書いてから、rename で current-voice.json に置き換える（いつも上書きする）
  *   どちらが先でも、選んだ声が残る（画面が先なら worker のリンクは失敗し、worker が先なら画面が置き換える）。
  *   画面が 2 つ同時に書いたときは、あとに置き換えたほうが残る（どちらも書き終えたファイルなので、壊れない）
  *

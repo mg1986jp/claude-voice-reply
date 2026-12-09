@@ -24,7 +24,8 @@ setPlatform('darwin');
 const fake = require('./fixtures/fake-spawn').install();
 const osascript = require('./fixtures/fake-osascript');
 // spawn を差し替えたあとに読み込む（声と再生のモジュールは、読み込んだ時点で spawn を受け取る）
-const { getOsVoice, chooseVoice, prepareVoice } = require('../scripts/voices');
+const { getOsVoice, namedOsVoice, listOsVoices, chooseVoice, prepareVoice } = require('../scripts/voices');
+const { WIN_POWERSHELL } = require('../scripts/lib/windows');
 const { makeDataDir, startFakeKeeper, ANSWER, macRoutes, routeSockets } = require('./fixtures/keeper-env');
 const { findEngine } = require('../scripts/engines/catalog');
 
@@ -321,4 +322,36 @@ test('prepareVoice() は、使う声のエンジンでない見張り役に rele
     assert.equal(prepared.hold?.state ?? null, holdState, choice);
     prepared.hold?.close();
   }
+});
+
+test('namedOsVoice() と listOsVoices() は、OS ごとの声を使う（Mac は say、Windows は SAPI の声）。読み上げが動かない OS では null', async (t) => {
+  t.after(() => setPlatform('darwin'));
+  // [OS, namedOsVoice() の声の種類, 声の一覧を出すコマンド, そのコマンドの出力, listOsVoices() が返す声]
+  const cases = [
+    ['darwin', 'MacSay', 'say', 'Kyoko               ja_JP    # こんにちは\n', { name: 'Kyoko', displayName: 'Kyoko', spokenName: 'Kyoko' }],
+    [
+      'win32',
+      'WindowsSapi',
+      WIN_POWERSHELL,
+      'Microsoft Haruka Desktop\r\n',
+      { name: 'Microsoft Haruka Desktop', displayName: 'Haruka', spokenName: 'Haruka' },
+    ],
+  ];
+  for (const [platform, voiceName, command, output, listed] of cases) {
+    setPlatform(platform);
+    resetSpawn({
+      [command]: (child) => setImmediate(() => {
+        child.stdout.write(output);
+        setImmediate(() => child.finish(0));
+      }),
+    });
+    assert.equal(nameOf(namedOsVoice({}, listed.name)), voiceName, platform);
+    assert.deepEqual(await listOsVoices(), [listed], platform);
+    assert.deepEqual(spawnedBy(command).length, 1, platform);
+  }
+  setPlatform('linux');
+  resetSpawn({});
+  assert.equal(namedOsVoice({}, 'Kyoko'), null);
+  assert.equal(await listOsVoices(), null);
+  assert.deepEqual(fake.spawned, [], 'コマンドを起動しない');
 });
