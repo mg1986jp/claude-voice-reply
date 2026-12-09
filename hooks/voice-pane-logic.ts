@@ -490,11 +490,11 @@ export function contentColumns(state: PaneState, list: PickerList | null): numbe
   return Math.max(...widths)
 }
 
-/** 係の標準出力の切れ端を、行に分ける。rest は、まだ改行が来ていない残り */
+/** 係の標準出力の切れ端を、行に分ける。rest は、まだ改行が来ていない残り（最後の改行のあと） */
 export function splitLines(rest: string, text: string): { lines: string[]; rest: string } {
-  const parts = (rest + text).split('\n')
-  const last = parts.pop() ?? ''
-  return { lines: parts.filter(line => line.trim() !== ''), rest: last }
+  const joined = rest + text
+  const end = joined.lastIndexOf('\n') + 1
+  return { lines: joined.slice(0, end).split('\n').filter(line => line.trim() !== ''), rest: joined.slice(end) }
 }
 
 /** 係の答えの 1 行を読む。読めないときと、知らない答えは null */

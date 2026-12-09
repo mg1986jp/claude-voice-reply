@@ -422,16 +422,12 @@ test('splitLines: 標準出力の切れ端を行に分け、改行の来てい�
     ['', '{"a":1}\n{"b"', ['{"a":1}'], '{"b"'],
     ['{"b"', ':2}\n\n  \n', ['{"b":2}'], ''],
     ['', 'no newline', [], 'no newline'],
+    ['{"c"', ':3}', [], '{"c":3}'],
+    ['{"d":4}', '\n', ['{"d":4}'], ''],
+    ['', '\n', [], ''],
     ['', '', [], ''],
   ];
-  for (const [rest, text, lines, left] of cases) assert.deepEqual(L.splitLines(rest, text), { lines, rest: left }, JSON.stringify(text));
-});
-
-test('splitLines: 分けた結果が空でも（split() はいつも 1 つ以上返すので、型のための備え）、残りは空の文字列', (t) => {
-  const split = t.mock.method(String.prototype, 'split', () => []);
-  const result = L.splitLines('', 'x');
-  split.mock.restore();
-  assert.deepEqual(result, { lines: [], rest: '' });
+  for (const [rest, text, lines, left] of cases) assert.deepEqual(L.splitLines(rest, text), { lines, rest: left }, JSON.stringify([rest, text]));
 });
 
 test('parseAnswer と toList: 知っている答えだけを読み、読めない行と知らない答えは null。list の答えから一覧を取り出す', () => {
