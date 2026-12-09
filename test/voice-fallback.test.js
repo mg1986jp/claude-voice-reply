@@ -14,6 +14,8 @@ const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const h = require('./helpers');
 
+const { TOO_OLD_LINE } = require('../hooks/voice-pane-logic.ts');
+
 const FALLBACK = path.join(__dirname, '..', 'scripts', 'voice-fallback.js');
 
 test('画面を開けない理由（Claude Code の版、組織の設定）を、UserPromptExpansion の additionalContext で 1 行返し、終了コード 0 で終わる', () => {
@@ -28,7 +30,9 @@ test('画面を開けない理由（Claude Code の版、組織の設定）を�
     hookSpecificOutput: {
       hookEventName: 'UserPromptExpansion',
       additionalContext:
-        '声を選ぶ画面: Claude Code v2.1.333 以上が要る (claude update で新しくする、新しくしても開けないときは組織の設定で mod が止められている)',
+        '声を選ぶ画面: Claude Code v2.1.337 以上が要る (claude update で新しくする、新しくしても開けないときは組織の設定で mod が止められている)',
     },
   });
+  // mod を読み込むが機能が足りない版で、mod が返す 1 行と同じ
+  assert.equal(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, TOO_OLD_LINE);
 });

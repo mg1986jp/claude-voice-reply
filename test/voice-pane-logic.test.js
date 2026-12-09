@@ -468,6 +468,31 @@ test('errorLine、notPlacedLine、helperFailedLine、HELPER_STOPPED_LINE: 画面
   assert.equal(L.HELPER_STOPPED_LINE, '声の一覧: 出す処理が止まった (画面を閉じて開き直す)');
 });
 
+test('isPaneSupported と TOO_OLD_LINE: 動いている Claude Code が v2.1.337 以上なら開ける。リリースの版（base）、なければ version の頭の 3 つの数で比べる', () => {
+  // [base, version, 開けるか]
+  const cases = [
+    ['2.1.337', '2.1.337', true],
+    ['2.1.336', '2.1.336', false],
+    ['2.1.333', '2.1.333', false],
+    ['2.1.340', '2.1.340', true],
+    ['2.1.1000', '2.1.1000', true],
+    ['2.2.0', '2.2.0', true],
+    ['3.0.0', '3.0.0', true],
+    ['2.0.999', '2.0.999', false],
+    ['2.1.337-dev', '2.1.337-dev.20261210.t101500.sha1a2b3c4', true],
+    ['2.1.336-dev', '2.1.336-dev.20261210.t101500.sha1a2b3c4', false],
+    [undefined, '2.1.336-rc.1', false],
+    [undefined, '2.1.338-rc.1', true],
+    [undefined, 'local-build', true],
+  ];
+  for (const [base, version, supported] of cases) {
+    const answer = Object.fromEntries(Object.entries({ version, base }).filter(([, value]) => value !== undefined));
+    assert.equal(L.isPaneSupported(answer), supported, JSON.stringify(answer));
+  }
+  assert.equal(L.PANE_MIN_VERSION, '2.1.337');
+  assert.equal(L.TOO_OLD_LINE, '声を選ぶ画面: Claude Code v2.1.337 以上が要る (claude update で新しくする、新しくしても開けないときは組織の設定で mod が止められている)');
+});
+
 test('画面に描く文字と印', () => {
   assert.deepEqual(
     [L.PANE_TITLE, L.SEARCH_KEY, L.BACK_KEY, L.SEARCH_PLACEHOLDER, L.SEARCH_SUBMIT_LABEL, L.BACK_LABEL, L.CHECK, L.NO_CHECK, L.MORE, L.HINT_INDENT],

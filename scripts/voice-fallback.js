@@ -6,6 +6,7 @@
  * hooks/hooks.json で UserPromptExpansion に matcher「^voice-reply:voice$」で登録する。ふだんは mod がこのコマンドを先に受けて
  * ペインを開くので、スキル（skills/voice/）もこのフックも動かない。ここに来るのは、フックは動くのに mod が動いていないとき
  * （v2.1.333 より古い Claude Code。mod の仕組みがない版も、mod の仕組みはあっても ui.key を知らない版も、mod のファイルを読み込まない。
+ * v2.1.333 から v2.1.336 は mod を読み込むが、画面に要る機能が足りないので、mod が開く前に版を確かめて、ここと同じ 1 行を返す。
  * ほかに、組織の設定で mod を止めているとき）だけ。
  * claude -p では mod が動き、ペインを置けないわけを mod が 1 行で返す。--bare では mod もフックも読み込まれず、スキルだけが動く。
  * 番号を打って選ぶ形などの代わりは作らない（#29 の 2026-12-09 の追記で決めた）。
@@ -18,7 +19,7 @@
  * （どちらの理由で mod が動いていないかは、フックからは分からないので、多いほう（古い版）を先に書き、もう 1 つを補足に書く）
  */
 const MESSAGE =
-  '声を選ぶ画面: Claude Code v2.1.333 以上が要る (claude update で新しくする、新しくしても開けないときは組織の設定で mod が止められている)';
+  '声を選ぶ画面: Claude Code v2.1.337 以上が要る (claude update で新しくする、新しくしても開けないときは組織の設定で mod が止められている)';
 
 process.stdout.write(JSON.stringify({
   hookSpecificOutput: { hookEventName: 'UserPromptExpansion', additionalContext: MESSAGE },

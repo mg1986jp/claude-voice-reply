@@ -74,6 +74,7 @@ type Opening = { isPlaced: true } | { isPlaced: false; reason: string }
  *   opens, closes    mod の $.ui.open と $.ui.close に渡されたもの
  *   spawned, sent    起動した係（argv と env）、係に送った命令（JSON を読んだもの）
  *   ended, closed    標準入力を閉じた係、閉じた係（token）
+ *   version          $.session.version の答え（動いている Claude Code の版。初期値は v2.1.340）
  *   answer(message)  係の答えを 1 行書き、時計を進める。exit() は係が終わったことにする（token は、何番目に起動した係か）
  */
 function setUp(on: On, opening: Opening = { isPlaced: true }) {
@@ -96,6 +97,7 @@ function setUp(on: On, opening: Opening = { isPlaced: true }) {
     sent: [] as Message[],
     ended: [] as string[],
     closed: [] as string[],
+    version: { version: '2.1.340', base: '2.1.340' },
     answer: async (message: Message, token = 'helper-1') => {
       pieces.get(token)?.push({ stream: 'stdout', text: `${JSON.stringify(message)}\n` })
       await clock.advance(TICK)
@@ -114,6 +116,7 @@ function setUp(on: On, opening: Opening = { isPlaced: true }) {
     return { value: undefined }
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: ROOT, CLAUDE_CODE_SESSION_ID: SESSION } }))
+  on('session.version', () => ({ value: world.version }))
   on('ui.focus', { plugin: '*' }, () => ({}))
   on('process.open', (_, e) => {
     world.spawned.push({ argv: e.argv, env: e.env })
@@ -201,6 +204,18 @@ for (const [reason, text] of NOT_PLACED) {
     expect(await openPane($, world)).toEqual({ text, isTextDisplayOnly: true })
     expect(world.closes).toEqual([{ id: PANE, origin: { kind: 'plugin' } }])
     expect(world.spawned).toEqual([])
+  })
+}
+
+for (const version of ['2.1.333', '2.1.336']) {
+  test(`Claude Code が v2.1.337 より古い（${version}。mod は読み込まれるが、$.process.open か overflowY="scroll" がない）ときは、開かずに版を上げる案内を 1 行で返す`, async ($, on) => {
+    const world = setUp(on)
+    world.version = { version, base: version }
+    expect(await openPane($, world)).toEqual({
+      text: '声を選ぶ画面: Claude Code v2.1.337 以上が要る (claude update で新しくする、新しくしても開けないときは組織の設定で mod が止められている)',
+      isTextDisplayOnly: true,
+    })
+    expect([world.opens, world.spawned]).toEqual([[], []])
   })
 }
 

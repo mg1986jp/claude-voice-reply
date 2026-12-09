@@ -28,7 +28,7 @@ Claude Code の返事を声で読み上げるプラグインです。OS 標準�
 
 | もの | 内容 |
 | :- | :- |
-| Claude Code | v2.1.333 以上（それより古いと、声を選ぶ画面（`/voice-reply:voice`）だけ使えません） |
+| Claude Code | v2.1.333 以上。声を選ぶ画面（`/voice-reply:voice`）は v2.1.337 以上（それより古いと、画面だけ使えません） |
 | Node.js | 18 以上（Node に標準で入っている `fetch` を使うため）。`/voice-reply:setup` でエンジンを入れるときは 18.15 以上（ディスクの空きを確かめるのに使う `fs.statfsSync` が、18.15 から入ったため。古いと、空きを確かめられずに止まります）。`node` コマンドが PATH から使えること。npm パッケージは使いません |
 | Mac の声 | `say` コマンド（macOS に標準で入っています）と、日本語の声「Kyoko」。Kyoko が入っていないときは、システム設定の「アクセシビリティ」→「読み上げコンテンツ」で追加するか、`VOICE_REPLY_MAC_VOICE` で入っている声を指定してください |
 | Windows の声 | Windows PowerShell 5.1（Windows に標準で入っています）と、日本語の声「Microsoft Haruka Desktop」。Haruka が入っていないときは、入っている日本語の女性の声、なければ日本語の声に自動で切り替えます。`VOICE_REPLY_WIN_VOICE` で、入っているほかの声を指定することもできます |

@@ -4,13 +4,21 @@
  *   回す印（isLoading()、spinnerFrame()）、次の焦点（nextFocusKey()）、Esc で何をするか（escapeAction()）、
  *   押したときに何をするか（pressAction()）、試し聞きに送る命令（previewRequest()）、
  *   行を描くときの key（drawnKey()、positionKey()、rowKeyOf()）、一覧が届いたあとの焦点（focusAfterList()）、
- *   ペインの幅（displayWidth()、contentColumns()）、係の答えの読み方（splitLines()、parseAnswer()）、画面と会話に出す文
+ *   ペインの幅（displayWidth()、contentColumns()）、係の答えの読み方（splitLines()、parseAnswer()）、画面と会話に出す文、
+ *   動いている Claude Code で画面を開けるか（isPaneSupported()）
  * mod は、描く・キー・焦点・係とのやり取りだけを持ち、ここを呼ぶ。ui.key は claude plugin test の道具から起こせないので、
  * キーの判断はここで node:test で確かめる
  */
 import type { PaneState, PaneView, PickerCurrent, PickerEngine, PickerList, PickerOsVoice, PickerSpeaker, PickerStyle, PickerVoice } from '../types'
 
 export const PANE_TITLE = '声を選ぶ'
+/**
+ * 声を選ぶ画面に要る Claude Code の版。v2.1.333 から ui.key を知り、このファイルを読み込むが、係を起動する $.process.open は v2.1.336 から、
+ * 一覧をスクロールさせる Box の overflowY="scroll" は v2.1.337 から（Claude Code の変更履歴）。それより古い版では、開く前に TOO_OLD_LINE を返す
+ */
+export const PANE_MIN_VERSION = '2.1.337'
+/** 画面に要る版より古いときの 1 行。mod を読み込まない版で代わりのフック（scripts/voice-fallback.js）が返す 1 行と同じ */
+export const TOO_OLD_LINE = `声を選ぶ画面: Claude Code v${PANE_MIN_VERSION} 以上が要る (claude update で新しくする、新しくしても開けないときは組織の設定で mod が止められている)`
 export const SEARCH_KEY = 'search'
 export const BACK_KEY = 'back'
 export const SEARCH_PLACEHOLDER = '名前で絞り込む'
@@ -528,6 +536,21 @@ export function notPlacedLine(reason: string): string {
   return reason.startsWith('no-surface')
     ? '声を選ぶ画面: 画面のない実行では開けない (claude -p など)'
     : '声を選ぶ画面: 今つないでいる画面では開けない (ペインを出さない画面)'
+}
+
+/** 版を比べるための数（「2.1.337」の 3 つの数を、桁をずらして 1 つの数にする。どの数も 100000 より小さい） */
+function versionNumber(release: string): number {
+  return release.split('.').reduce((sum, part) => sum * 100_000 + Number(part), 0)
+}
+
+/**
+ * 動いている Claude Code（$.session.version() の答え）で、声を選ぶ画面を開けるか（PANE_MIN_VERSION 以上か）。リリースの版（base。
+ * 開発用の版は「2.1.340-dev」）の頭の 3 つの数で比べ、base がなければ version で比べる。どちらも「数.数.数」で始まらない版
+ * （手元で作った版など）は、版で決められないので、開けることにする
+ */
+export function isPaneSupported(version: { version: string; base?: string }): boolean {
+  const release = /^\d+\.\d+\.\d+/.exec(version.base ?? version.version)
+  return release === null || versionNumber(release[0]) >= versionNumber(PANE_MIN_VERSION)
 }
 
 /** 係を起動できなかったときに、画面に出す 1 行 */

@@ -20,7 +20,9 @@
  *   次の返事のときに Claude が読む知らせとして渡す（そのセッションの始めにオフで、指示を受け取っていないため。toggle.js と同じ）
  * - Claude Code が v2.1.333 より古いと、このファイルは読み込まれない（mod の仕組みがあっても ui.key を知らない版は、読み込むときの検査で
  *   ファイルごと断る）。そのときは、代わりのフック（scripts/voice-fallback.js）とスキルが、版を上げる案内の 1 行を返す。
- *   このファイルが読み込まれた時点で v2.1.333 以上なので、ここでは版を確かめない
+ *   v2.1.333 から v2.1.336 は、このファイルを読み込むが、画面に要る機能（係を起動する $.process.open は v2.1.336 から、一覧をスクロール
+ *   させる overflowY="scroll" は v2.1.337 から）が足りない。そこで、開く前に $.session.version() で版を確かめ（isPaneSupported()）、
+ *   足りなければ、開かずに代わりのフックと同じ 1 行を返す
  *
  * mod が持つのは、描く・キー・焦点・係とのやり取りと、回す印のタイマーだけ。次の焦点、Esc で何をするか、描く行の組み立て、印を回すか、
  * 一覧が届いたあとの焦点、ペインの幅などの判断は、voice-pane-logic.ts の純粋な関数に任せる（ui.key は claude plugin test から起こせないので、判断は node:test で確かめる）
@@ -49,6 +51,7 @@ import {
   helperFailedLine,
   indexOfKey,
   isLoading,
+  isPaneSupported,
   nextFocusKey,
   notPlacedLine,
   paneLayout,
@@ -65,6 +68,7 @@ import {
   SPINNER_FRAMES,
   SPINNER_INTERVAL_MS,
   splitLines,
+  TOO_OLD_LINE,
   toList,
   viewRows,
   voiceRowName,
@@ -116,6 +120,8 @@ let columnsPending = false
 
 export const register: Register = on => {
   on('command.run', { command: COMMAND }, async $ => {
+    // 画面に要る機能のない版では開かない（このファイルは読み込まれるが、係を起動できず、一覧を描けない）
+    if (!isPaneSupported(await $.session.version())) return { text: TOO_OLD_LINE, isTextDisplayOnly: true }
     // 開いている画面にもう一度打ったときは、その画面に焦点を移すだけ
     const reopening = paneOpen && helper !== null && !helper.finishing
     if (!reopening) {

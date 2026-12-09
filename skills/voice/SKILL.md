@@ -1,5 +1,5 @@
 ---
-description: voice-reply の声を選ぶ画面を開く。読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE）と OS の声を、上下の矢印で選び、焦点が当たった声で試し聞きする。Claude Code v2.1.333 以上の対話の画面で使う。
+description: voice-reply の声を選ぶ画面を開く。読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE）と OS の声を、上下の矢印で選び、焦点が当たった声で試し聞きする。Claude Code v2.1.337 以上の対話の画面で使う。
 disable-model-invocation: true
 ---
 
@@ -7,4 +7,4 @@ disable-model-invocation: true
 
 フックからの結果が届いていないときは、次の1行を、そのままユーザーに見せる（--bare では mod もフックも読み込まれないため。このコマンドは mod で動き、mod だけが動かないときは UserPromptExpansion フックが理由を返す）。
 
-声を選ぶ画面: 開けない (--bare を付けずに、Claude Code v2.1.333 以上の対話の画面で開く)
+声を選ぶ画面: 開けない (--bare を付けずに、Claude Code v2.1.337 以上の対話の画面で開く)

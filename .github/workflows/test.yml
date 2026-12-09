@@ -61,9 +61,10 @@ jobs:
         with:
           node-version: '26.13.1'
           package-manager-cache: false
-      # Claude Code の版は、テストを書いて確かめた版に固定する（mod の API とテストの道具は、Claude Code の版で変わるため。
-      # mod は v2.1.333 以上で動く）。上げるときは、手元で npm run test:mod が通ることを確かめてから、ここも上げる
-      - run: npm install --global @anthropic-ai/claude-code@2.1.340
+      # Claude Code の版は、声を選ぶ画面に要る一番下の版（hooks/voice-pane-logic.ts の PANE_MIN_VERSION）に固定する
+      # （その版で動くことを確かめる。mod の API とテストの道具は、Claude Code の版で変わるため）。
+      # PANE_MIN_VERSION を上げるときは、手元でその版の npm run test:mod が通ることを確かめてから、ここも上げる
+      - run: npm install --global @anthropic-ai/claude-code@2.1.337
       - run: npm run test:mod
         env:
           # 自分を新しい版に上げない。使い方の記録やエラーの報告を送らない
