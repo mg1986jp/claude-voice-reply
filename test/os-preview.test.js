@@ -287,6 +287,7 @@ test('残ったフォルダを消せなくても、親のフォルダがなく�
   t.after(restore);
   new OsPreviewAudio({ parentDir, makeVoice: () => null });
   restore();
+  assert.equal(restore.counts[leftover], 1, '1 回消そうとした');
   assert.equal(fs.existsSync(leftover), true, '消せなかったフォルダは、次の機会に消す');
   new OsPreviewAudio({ parentDir: path.join(parentDir, 'none'), makeVoice: () => null });
 });
