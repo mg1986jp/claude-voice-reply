@@ -56,9 +56,8 @@ const BRIEF = { heading: (row) => `見出し ${row.text}`, hint: (row) => `案�
 const brief = (row) => h.lookup(BRIEF, row.kind, (item) => item.key)(row);
 const briefs = (rows) => rows.map(brief);
 
-test('key の作り方: キャラクターは uuid（なければ名前）、スタイルは ID、OS の声は名前', () => {
+test('key の作り方: キャラクターは uuid、スタイルは ID、OS の声は名前', () => {
   assert.equal(L.speakerKey('aivisspeech', MAO), K.mao);
-  assert.equal(L.speakerKey('aivisspeech', { uuid: null, name: '名なし', styles: [] }), 'speaker:aivisspeech:名なし');
   assert.equal(L.styleKey('voicevox', 3), 'style:voicevox:3');
   assert.equal(L.osKey('Kyoko'), K.kyoko);
 });
@@ -81,12 +80,11 @@ test('characterRows: 選んでいる声の行は、detail に選んでいるス�
   const cases = [
     ['エンジンが違う', { ...MAO_AMAAMA, engine: 'voicevox' }, ''],
     ['uuid が違う', { ...MAO_AMAAMA, speakerUuid: 'other' }, ''],
+    ['選んだ声に uuid がない（OS の声から書き換えた current-voice.json など）', { ...MAO_AMAAMA, speakerUuid: null }, ''],
     ['スタイルが一覧にない', { ...MAO_AMAAMA, styleId: 99 }, ''],
     ['OS の声', KYOKO_CURRENT, ''],
   ];
   for (const [label, current, detail] of cases) assert.equal(L.characterRows(list({ current }), '')[1].detail, detail, label);
-  const noUuid = { uuid: null, name: '名なし', styles: [{ id: 12, name: 'あまあま' }] };
-  assert.equal(L.characterRows(list({ current: { ...MAO_AMAAMA, speakerUuid: null }, engines: [aivis({ speakers: [noUuid] })] }), '')[1].detail, '', 'uuid のないキャラクターは、選んでいる声にしない');
   const os = L.characterRows(list({ current: KYOKO_CURRENT }), '');
   assert.deepEqual([os[6].isCurrent, os[7].isCurrent], [true, false]);
   const empty = { uuid: 'u-empty', name: '空', styles: [] };

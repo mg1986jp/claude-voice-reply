@@ -92,7 +92,7 @@ export const SPINNER_FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 export const SPINNER_INTERVAL_MS = 100
 
 export function speakerKey(engine: string, speaker: PickerSpeaker): string {
-  return `speaker:${engine}:${speaker.uuid ?? speaker.name}`
+  return `speaker:${engine}:${speaker.uuid}`
 }
 
 export function styleKey(engine: string, styleId: number): string {
@@ -119,7 +119,7 @@ function matches(name: string, query: string): boolean {
 
 /** そのキャラクターが選んでいる声なら、そのスタイル。でなければ null */
 function currentStyleOf(current: PickerCurrent | null, engine: string, speaker: PickerSpeaker): PickerStyle | null {
-  if (current === null || current.engine !== engine || speaker.uuid === null || current.speakerUuid !== speaker.uuid) return null
+  if (current === null || current.engine !== engine || current.speakerUuid !== speaker.uuid) return null
   return speaker.styles.find(style => style.id === current.styleId) ?? null
 }
 

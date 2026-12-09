@@ -740,7 +740,7 @@ test('usesCustomUrl() は、エンジンの URL の環境変数で、初期値�
   }
 });
 
-test('speakerList() は、/speakers を、声を選ぶ画面に出す形（キャラクターごとに、読み上げに使えて名前が文字列のスタイル）にする。名前が文字列でないキャラクターと、出せるスタイルがないキャラクターは出さない', () => {
+test('speakerList() は、/speakers を、声を選ぶ画面に出す形（キャラクターごとに、読み上げに使えて名前が文字列のスタイル）にする。名前か UUID が文字列でないキャラクターと、出せるスタイルがないキャラクターは出さない', () => {
   const speakers = [
     {
       name: 'まお',
@@ -761,8 +761,6 @@ test('speakerList() は、/speakers を、声を選ぶ画面に出す形（キ�
   ];
   assert.deepEqual(engineVoice.speakerList(speakers), [
     { uuid: 'fake-mao', name: 'まお', styles: [{ id: 888753760, name: 'ノーマル' }, { id: 888753761, name: 'あまあま' }] },
-    // uuid が文字列でなければ null（スタイル ID で読める）
-    { uuid: null, name: 'ずんだもん', styles: [{ id: 3, name: 'ノーマル' }] },
   ]);
   // [説明, /speakers の中身（配列でない）]
   const cases = [
