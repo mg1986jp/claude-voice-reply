@@ -171,9 +171,9 @@ class Previewer {
       queue.register();
       await sleep(PREVIEW_DELAY_MS);
       await previous;
-      // 待っている間に次の試し聞きが来ていれば、ロックを取らずに false が返る
-      if (!(await queue.acquire())) return PreviewResult.SKIPPED;
-      if (run.stopped) return PreviewResult.SKIPPED;
+      // 待っている間に次の試し聞きが来たか、止められたら（save、close）、ロックを取らずに false が返る
+      // （ほかのタブの読み上げを待っている途中でも、待つのをやめる）。ロックを取ったあとに止められていても、読まない
+      if (!(await queue.acquire(() => run.stopped)) || run.stopped) return PreviewResult.SKIPPED;
       run.voice = makeVoice();
       // 同じタブの新しい読み上げか、次の試し聞きが来たら、自分の声を止める（ロックを失ったときも）
       queue.startWatching(() => run.stop());

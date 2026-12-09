@@ -109,11 +109,13 @@ class SpeechQueue {
    *   - 同じタブの新しい返事に追い越された（register() で登録してから、ここまでの間も含む）
    *   - 同じタブの持ち主が、合図を書いているのに SAME_TAB_GIVE_UP_MS たってもロックを返さなかった
    *   - ロックの片付けや state の書き込みの試し直しが MAX_RETRIES 回を超えた
+   *   - 待っている間に shouldStop() が true を返した（呼ぶ側が止められた。声を選ぶ画面の試し聞きを、save や close で止めたとき）
+   * @param {() => boolean} [shouldStop]  待つのをやめるか。渡さなければ、やめない（ふだんの読み上げ）
    */
-  async acquire() {
+  async acquire(shouldStop = () => false) {
     this.register();
     let sameTabSince = null;
-    while (this.#isLatestRequest()) {
+    while (!shouldStop() && this.#isLatestRequest()) {
       try {
         fs.mkdirSync(this.#lockDir);
       } catch (err) {

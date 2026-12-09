@@ -474,6 +474,35 @@ test('試し聞きは、そのタブの読み上げとして順番を待つ。�
   assert.equal(await closePicker(second), 0);
 });
 
+test('ほかのタブの読み上げを待っている試し聞きは、save と close で待つのをやめ（skipped）、その読み上げが終わるのを待たずに答える', async (t) => {
+  // [命令, 最後に届く答えの種類]
+  const cases = [
+    [{ type: 'save', voice: KYOKO }, ['preview', 'save', 'done']],
+    [{ type: 'close' }, ['preview', 'done']],
+  ];
+  for (const [message, types] of cases) {
+    const ctx = await setUp(t);
+    const workDir = path.join(ctx.dataDir, 'tmp');
+    const reading = new SpeechQueue('S2', workDir);
+    assert.equal(await reading.acquire(), true, 'ほかのタブが読んでいる');
+    // 生存の合図を書き直し続ける（書かないと、STALE_AFTER_MS（3 秒）で持ち主がいないとみなされ、ロックを片付けられる）
+    reading.startWatching(() => {});
+    t.after(() => reading.release());
+    const picker = startPicker(t, ctx);
+    await listSettled(picker);
+    picker.send({ type: 'preview', voice: KYOKO });
+    await h.sleep(800); // 試し聞きが、ほかのタブの読み上げが終わるのを待ち始める
+    picker.send(message);
+    await picker.answer((answer) => answer.type === 'done', `${message.type}: done`);
+    const owner = JSON.parse(fs.readFileSync(path.join(workDir, 'state'), 'utf8'));
+    assert.equal(owner.session, 'S2', `${message.type}: 答えたときも、ほかのタブが読んでいる（読み終わるのを待っていない）`);
+    assert.deepEqual(picker.answers.slice(-types.length).map((answer) => answer.type), types, message.type);
+    assert.equal(picker.answers.find(previewOf(KYOKO)).result, 'skipped', message.type);
+    assert.deepEqual(ctx.events('play'), [], `${message.type}: 鳴らさない`);
+    assert.equal(await picker.exited, 0, message.type);
+  }
+});
+
 test('順番待ちのファイルを書けないときは、試し聞きは failed', async (t) => {
   const ctx = await setUp(t);
   fs.writeFileSync(path.join(ctx.dataDir, 'tmp'), '');
