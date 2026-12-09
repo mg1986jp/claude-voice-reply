@@ -373,12 +373,12 @@ test('前もって読み込ませるのは、最初の試し聞きが来る前�
   previewed.open();
   await picker.answer((answer) => answer.type === 'list' && answer.engines[0].state === 'ready', 'AivisSpeech Engine が動く');
   assert.equal(await closePicker(picker), 0);
-  assert.deepEqual(initialized(first.aivis), [], '試し聞きが来たあとは読み込ませない');
+  assert.deepEqual(first.events('preload'), [], '試し聞きが来たあとは読み込ませない');
 
-  // close に入った（エンジンを止めている間に、声の一覧が届いた）
+  // close に入った（エンジンを止めている間に、声の一覧が届いた。エンジンを止め終わるのは、係がその一覧を受け取り終えたあと）
   const closing = speakersGate();
   const second = await setUp(t, { aivisPlan: { '/speakers': { 1: closing.answer } } });
-  const closed = startPicker(t, second, { env: { FAKE_KEEP_ONLY_MS: '500' } });
+  const closed = startPicker(t, second, { env: { FAKE_KEEP_ONLY_AFTER_LIST: '1' } });
   closed.send({ type: 'list' });
   await until(() => closing.received, 'AivisSpeech Engine に声の一覧を問い合わせる');
   closed.send({ type: 'close' });
@@ -386,7 +386,8 @@ test('前もって読み込ませるのは、最初の試し聞きが来る前�
   closing.open();
   await closed.answer((answer) => answer.type === 'done', 'done');
   assert.equal(await closed.exited, 0);
-  assert.deepEqual(initialized(second.aivis), [], 'close に入ったあとは読み込ませない');
+  assert.equal(second.events('listed').filter((entry) => entry.engine === 'aivisspeech').length, 1, '係が、止めている間に届いた一覧を受け取った');
+  assert.deepEqual(second.events('preload'), [], 'close に入ったあとは読み込ませない');
   assert.equal(closed.ofType('list').some((answer) => answer.engines[0].state === 'ready'), false, '一覧も送らない');
 });
 
