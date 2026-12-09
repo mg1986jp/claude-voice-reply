@@ -23,6 +23,8 @@
  *   v2.1.333 から v2.1.336 は、このファイルを読み込むが、画面に要る機能（係を起動する $.process.open は v2.1.336 から、一覧をスクロール
  *   させる overflowY="scroll" は v2.1.337 から）が足りない。そこで、開く前に $.session.version() で版を確かめ（isPaneSupported()）、
  *   足りなければ、開かずに代わりのフックと同じ 1 行を返す
+ * - mod が自分で $.ui.close を呼んでも、自分の ui.close のフックは呼ばれない。mod が閉じるとき（声を決めた、ペインを置けない）は、
+ *   閉じる前に、閉じた印を自分で付ける（closeOwnPane()）
  *
  * mod が持つのは、描く・キー・焦点・係とのやり取りと、回す印のタイマーだけ。次の焦点、Esc で何をするか、描く行の組み立て、印を回すか、
  * 一覧が届いたあとの焦点、ペインの幅などの判断は、voice-pane-logic.ts の純粋な関数に任せる（ui.key は claude plugin test から起こせないので、判断は node:test で確かめる）
@@ -140,7 +142,7 @@ export const register: Register = on => {
     openedColumns = contentColumns(await read($, pane), await read($, voices))
     const opened = await $.ui.open({ ...paneArgs(openedColumns), focus: true })
     if (!opened.isPlaced) {
-      await $.ui.close({ id: PANE })
+      await closeOwnPane($)
       return { text: notPlacedLine(opened.reason), isTextDisplayOnly: true }
     }
     if (!reopening) void startHelper($, paneId)
@@ -373,7 +375,7 @@ async function onAnswer($: EngineInterface, h: Helper, answer: Answer | null): P
     case 'save':
       await announceSaved($, answer)
       // 声は書けたので、画面を閉じる（係は、前もって読み込みとエンジンの片付けを続け、終わったら done を返す）
-      if (paneOpen && h.paneId === paneId) await $.ui.close({ id: PANE })
+      if (paneOpen && h.paneId === paneId) await closeOwnPane($)
       return
     case 'error':
       if (answer.request === 'save') await saveFailed($, h, answer)
@@ -448,6 +450,17 @@ async function saveFailed($: EngineInterface, h: Helper, answer: Extract<Answer,
   h.finishing = false
   await update($, pane, (state): PaneState => ({ ...state, phase: 'open', line: errorLine(answer) }))
   await syncColumns($)
+}
+
+/**
+ * mod が自分でペインを閉じる。自分の $.ui.close では、自分の ui.close のフックが呼ばれないので、閉じる前に閉じた印を付け、印を止める
+ * （閉じたあとに一覧や知らせの行が届いても、幅を渡し直す $.ui.open（syncColumns()）で開き直さないため）。係には何も送らない
+ * （声を決めたあとは、係が自分で片付けて終わる。ペインを置けなかったときは、係をまだ起動していない）
+ */
+async function closeOwnPane($: EngineInterface): Promise<void> {
+  paneOpen = false
+  stopSpinner()
+  await $.ui.close({ id: PANE })
 }
 
 /** 見出しの横の印を止める（画面を閉じた、開き直した、係が終わった、そろった） */

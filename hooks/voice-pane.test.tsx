@@ -459,6 +459,22 @@ test('人がペインを閉じたら（Esc、✕）、係に close を送り、�
   expect(world.sent.at(-1)).toEqual({ type: 'list' })
 })
 
+test('声を決めて mod がペインを閉じたあとに、広い一覧や、done のない終わりが届いても、ペインを開き直さない（mod が自分で閉じても、ui.close のフックは呼ばれない）', async ($, on) => {
+  const world = setUp(on)
+  await openPane($, world)
+  await world.answer(list())
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: PANE, props: PANE_PROPS })
+  await ui.press({ key: KEY.kyoko })
+  await world.answer({ type: 'save', voice: { engine: 'os', osVoice: 'Kyoko' }, notice: null, prompt: null })
+  expect(world.closes).toEqual([{ id: PANE, origin: { kind: 'plugin' } }])
+  await ui.unmount()
+  const long = { uuid: 'u-long', name: 'あ'.repeat(30), styles: [{ id: 1, name: 'ノーマル' }] }
+  await world.answer(list({ engines: [{ engine: 'aivisspeech', displayName: 'AivisSpeech Engine', state: 'ready', speakers: [MAO, long] }] }))
+  await world.exit()
+  await world.clock.settle()
+  expect(world.opens).toHaveLength(1)
+})
+
 test('閉じてすぐに開き直したとき、前の係（片付けの途中）から届いた一覧は、新しい画面に出さない', { plugins: [CLOSER] }, async ($, on) => {
   const world = setUp(on)
   await openPane($, world)
