@@ -477,6 +477,20 @@ test('閉じてすぐに開き直したとき、前の係（片付けの途中�
   await ui.unmount()
 })
 
+test('保存を待っている間に人がペインを閉じ、そのあとで保存できなかったと届いたら、係に close を送って片付けさせる（ペインは開き直さない）', { plugins: [CLOSER] }, async ($, on) => {
+  const world = setUp(on)
+  await openPane($, world)
+  await world.answer(list())
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: PANE, props: PANE_PROPS })
+  await ui.press({ key: KEY.kyoko })
+  await ui.unmount()
+  await $.command.run({ command: 'close-voice', ...TYPED })
+  expect(world.sent.at(-1), '保存の途中に閉じたときは、まだ close を送らない').toEqual({ type: 'save', voice: { engine: 'os', osVoice: 'Kyoko' } })
+  await world.answer({ type: 'error', request: 'save', message: '書けなかった (EACCES)' })
+  expect(world.sent.at(-1)).toEqual({ type: 'close' })
+  expect(world.opens).toHaveLength(1)
+})
+
 test('名前で絞り込むと、当てはまる行だけを描き、何もなければ「見つからない」と出す', async ($, on) => {
   const world = setUp(on)
   await openPane($, world)

@@ -376,12 +376,7 @@ async function onAnswer($: EngineInterface, h: Helper, answer: Answer | null): P
       if (paneOpen && h.paneId === paneId) await $.ui.close({ id: PANE })
       return
     case 'error':
-      // save が受けられなかった（書けなかったなど）。係は続くので、画面を開いたまま知らせる
-      if (answer.request === 'save') {
-        h.finishing = false
-        await update($, pane, (state): PaneState => ({ ...state, phase: 'open', line: errorLine(answer) }))
-        await syncColumns($)
-      }
+      if (answer.request === 'save') await saveFailed($, h, answer)
       // データフォルダがない、声を選べない OS（係はすぐに終わる）
       if (answer.request === null) await showLine($, h.paneId, errorLine(answer))
       return
@@ -439,6 +434,20 @@ function syncSpinner($: EngineInterface, list: PickerList): void {
   spinner = $.clock.every(SPINNER_INTERVAL_MS, () => {
     void update($, spin, tick => (tick + 1) % SPINNER_FRAMES.length).catch(() => {})
   })
+}
+
+/**
+ * save が受けられなかった（書けなかったなど）。係は続くので、画面が開いていれば、開いたまま知らせ、続けて決められるようにする。
+ * 保存を待っている間に人が画面を閉じていたら（閉じたときは保存の途中なので、close を送っていない）、close を送って片付けさせる
+ */
+async function saveFailed($: EngineInterface, h: Helper, answer: Extract<Answer, { type: 'error' }>): Promise<void> {
+  if (!paneOpen || h.paneId !== paneId) {
+    await sendTo($, h, { type: 'close' })
+    return
+  }
+  h.finishing = false
+  await update($, pane, (state): PaneState => ({ ...state, phase: 'open', line: errorLine(answer) }))
+  await syncColumns($)
 }
 
 /** 見出しの横の印を止める（画面を閉じた、開き直した、係が終わった、そろった） */
