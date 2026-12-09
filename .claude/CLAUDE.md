@@ -10,7 +10,7 @@
 | UserPromptSubmit | `scripts/work-start.js` | 使う声のエンジンの見張り役に、作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する。取り残されたエンジン（Mac）があれば、先に片付ける（バックグラウンドで動く。何も出力しない） |
 | UserPromptExpansion（matcher `^voice-reply:toggle$`） | `scripts/toggle.js` | `/voice-reply:toggle` を受けて、オン・オフを切り替える。オフでは、見張り役が動かしているエンジンを全部止める |
 | UserPromptExpansion（matcher `^voice-reply:setup$`） | `scripts/setup.js` | `/voice-reply:setup` を受けて、読み上げエンジンの一覧・説明・進み具合を出す。`install` では、入れる処理（`scripts/setup-worker.js`）をフックから切り離して起動する |
-| UserPromptExpansion（matcher `^voice-reply:voice$`） | `scripts/voice-fallback.js` | `/voice-reply:voice` を、mod が受けなかったとき（v2.1.333 より古い版や、組織の設定で mod だけが動いていないとき）だけ受けて、声を選ぶ画面を開けない理由を1行で返す（v2.1.333 から v2.1.336 は、mod が受けて、同じ1行を返す）。`claude -p` では mod が受けてペインを置けないわけを返し、`--bare` ではフックも動かずスキルが返す |
+| UserPromptExpansion（matcher `^voice-reply:voice$`） | `scripts/voice-fallback.js` | `/voice-reply:voice` を、mod が受けなかったとき（v2.1.333 より古い版や、組織の設定で mod だけが動いていないとき）だけ受けて、声を選ぶ画面を開けない理由を1行で返す（v2.1.333 から v2.1.336 は、mod が受けて、同じ1行を返す）。`claude -p` では mod が受けてペインを置けないわけを返す。`--bare` では、フックは動かず、mod も（組織が管理するプラグインでなければ）読み込まれず、スキルの自動の読み込みも省かれるため、この案内は出ない可能性がある（`--plugin-dir` で読み込んだときは、スキルが1行を返す。通常インストールしたプラグインのスキルが読み込まれるかは、公式の資料に書かれていない。v2.1.341 では読み込まれなかった） |
 | PostToolUse | `scripts/record-touched-file.js` | Read・Edit・Write・NotebookEdit で扱ったファイルのパスを書き留める（バックグラウンドで動く。matcher でこの4つに絞る） |
 | Stop | `scripts/speak.js` | 返事を読み上げる（バックグラウンドで動く）。読む前に、書き留めたファイルから作業の場所を決め、使う声のエンジンを用意する（起動の途中なら待つ）。読み終わったら、見張り役に作業が終わったと知らせる |
 | SessionEnd | `scripts/session-end.js` | セッションが終わったとき（Claude Code を閉じた、`/clear`、`/resume` で移ったなど）に、すべての見張り役に作業が終わったと知らせる（Stop の読み上げが、Claude Code が終わるときに止められて、知らせが届かなかったときのため。async にしない。何も出力しない） |
