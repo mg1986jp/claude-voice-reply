@@ -98,6 +98,35 @@ function getOsVoice(env = process.env, savedName = null) {
 }
 
 /**
+ * 名前を決めた OS の声（声を選ぶ画面の試し聞き。環境変数の声の設定は見ない）。対応していない OS では null
+ * @param {string} name  声の名前（listOsVoices() の name）
+ */
+function namedOsVoice(env, name) {
+  switch (process.platform) {
+    case 'darwin':
+      return macSay.createNamed(env, name);
+    case 'win32':
+      return windowsSapi.createNamed(env, name);
+    default:
+      return null;
+  }
+}
+
+/**
+ * 声を選ぶ画面に出す OS の声（この OS の日本語の声。{ name, displayName, spokenName } の並び）。対応していない OS と、一覧を取れなかったときは null
+ */
+async function listOsVoices() {
+  switch (process.platform) {
+    case 'darwin':
+      return macSay.listJapaneseVoices();
+    case 'win32':
+      return windowsSapi.listJapaneseVoices();
+    default:
+      return null;
+  }
+}
+
+/**
  * auto のときに使うエンジン（表の 1 つ）。OS の声を選んでいるときは null。
  * 声を選んでいないとき、選んだエンジンが表にないときは DEFAULT_VOICE_ENGINE
  */
@@ -163,4 +192,4 @@ async function chooseVoice(env = process.env, prepared = null) {
   return (await voice.isAvailable()) ? new EngineVoiceWithFallback(voice, osVoice) : osVoice;
 }
 
-module.exports = { getOsVoice, chosenEngine, prepareVoice, chooseVoice };
+module.exports = { getOsVoice, namedOsVoice, listOsVoices, chosenEngine, prepareVoice, chooseVoice };

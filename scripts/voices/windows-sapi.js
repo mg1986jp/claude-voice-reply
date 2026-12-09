@@ -6,14 +6,22 @@
  *                          指定した声が入っていなければ、日本語の声に切り替える
  *   VOICE_REPLY_OS_SPEED   速さの倍率（0.5〜2.0、初期値 1.4。Mac の声と共通）。lib/os-speed.js で 0.1 刻みに丸めて読み、
  *                          RATE_BY_SPEED で System.Speech の Rate に変える
+ *
+ * 声を選ぶ画面（voice-picker.js）には、読み上げと同じ仕組み（System.Speech の GetInstalledVoices()）で、
+ * 使える（Enabled）日本語（ja-JP）の声を出す（listJapaneseVoices()）。
+ * 画面の試し聞きは、読み上げと同じスクリプトで、先に WAV に書いておく（render()。voices/os-preview.js）。
  */
 'use strict';
 
 const { spawn } = require('node:child_process');
 const { WIN_POWERSHELL } = require('../lib/windows');
 const { parseOsSpeed } = require('../lib/os-speed');
+const { readCommandOutput } = require('../lib/command-output');
 
 const DEFAULT_VOICE = 'Microsoft Haruka Desktop';
+
+/** 声の一覧を待つ上限（Windows PowerShell 5.1 の起動と、System.Speech の読み込みの分） */
+const LIST_TIMEOUT_MS = 15 * 1000;
 
 /**
  * VOICE_REPLY_OS_SPEED の倍率（0.1 刻み）から、System.Speech の Rate（-10〜10 の整数。0 が標準の速さ）を引く表。
@@ -63,6 +71,7 @@ const SPEED_STEP = 1.116;
  * - 声と速さは環境変数で受け取る（コマンドラインに埋め込むと引用符の扱いが必要になるため）
  * - 声は「指定した声 → 日本語の女性の声 → 日本語の声」の順に、入っているものを選ぶ
  * - Speak() は合成しながら再生し、読み終わるまで戻らない
+ * - 環境変数 VOICE_REPLY_SAPI_OUTPUT にパスがあれば、鳴らさずに、そのパスに WAV で書く（render()。声を選ぶ画面の試し聞き）
  */
 const SPEAK_SCRIPT = `
 $ErrorActionPreference = 'Stop'
@@ -78,8 +87,28 @@ try {
   $candidates = @($voices | Where-Object { $_.Name -eq $env:VOICE_REPLY_SAPI_VOICE }) + @($japanese | Where-Object { $_.Gender -eq 'Female' }) + $japanese
   if ($candidates.Count -gt 0) { $synth.SelectVoice($candidates[0].Name) }
   $synth.Rate = [int]$env:VOICE_REPLY_SAPI_RATE
-  $synth.SetOutputToDefaultAudioDevice()
+  if ($env:VOICE_REPLY_SAPI_OUTPUT) { $synth.SetOutputToWaveFile($env:VOICE_REPLY_SAPI_OUTPUT) } else { $synth.SetOutputToDefaultAudioDevice() }
   $synth.Speak($text)
+} finally {
+  $synth.Dispose()
+}
+`;
+
+/**
+ * Windows PowerShell 5.1 に -EncodedCommand で渡す、日本語の声の一覧を出すスクリプト（声を選ぶ画面）
+ *
+ * - 読み上げ（SPEAK_SCRIPT）と同じく、GetInstalledVoices() のうち Enabled で、Culture が ja-JP の声を選ぶ
+ * - 名前を 1 行に 1 つ、UTF-8（BOM なし）で出す（PowerShell 5.1 の標準出力は、そのままでは OEM コードページになるため）
+ */
+const LIST_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+Add-Type -AssemblyName System.Speech
+$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+try {
+  $synth.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo } |
+    Where-Object { $_.Culture.Name -eq 'ja-JP' } | ForEach-Object { [Console]::Out.WriteLine($_.Name) }
 } finally {
   $synth.Dispose()
 }
@@ -100,17 +129,40 @@ class WindowsSapi {
     // 全体を1つの区切りとして読む（読み上げの時間の上限は、全体に1つ）
     onSegment(text, this);
     return new Promise((resolve) => {
-      const encoded = Buffer.from(SPEAK_SCRIPT, 'utf16le').toString('base64');
-      this.#proc = spawn(WIN_POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
-        stdio: ['pipe', 'inherit', 'inherit'],
-        windowsHide: true,
-        env: { ...process.env, VOICE_REPLY_SAPI_VOICE: this.#voice, VOICE_REPLY_SAPI_RATE: String(this.#rate) },
-      });
+      this.#proc = this.#spawn(text, '', { stdio: ['pipe', 'inherit', 'inherit'] });
       this.#proc.on('error', () => resolve());
       this.#proc.on('close', () => resolve());
-      this.#proc.stdin.on('error', () => {}); // PowerShell が先に終了した場合の EPIPE を無視する
-      this.#proc.stdin.end(text, 'utf8');
     });
+  }
+
+  /**
+   * 文を、鳴らさずに WAV のファイルに書く（声を選ぶ画面の試し聞き。voices/os-preview.js）。読み上げと同じ声と速さで書く。
+   * 書けたら true。書けなかったとき、signal で取りやめたとき（PowerShell を止める）は false。reject しない
+   */
+  render(text, file, signal) {
+    return new Promise((resolve) => {
+      const proc = this.#spawn(text, file, { stdio: ['pipe', 'ignore', 'ignore'], signal });
+      proc.on('error', () => resolve(false));
+      proc.on('close', (code) => resolve(code === 0));
+    });
+  }
+
+  /** SPEAK_SCRIPT を起動し、文を標準入力に書く。output が '' なら鳴らし、パスなら WAV に書く */
+  #spawn(text, output, options) {
+    const encoded = Buffer.from(SPEAK_SCRIPT, 'utf16le').toString('base64');
+    const proc = spawn(WIN_POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+      ...options,
+      windowsHide: true,
+      env: {
+        ...process.env,
+        VOICE_REPLY_SAPI_VOICE: this.#voice,
+        VOICE_REPLY_SAPI_RATE: String(this.#rate),
+        VOICE_REPLY_SAPI_OUTPUT: output,
+      },
+    });
+    proc.stdin.on('error', () => {}); // PowerShell が先に終了した場合の EPIPE を無視する
+    proc.stdin.end(text, 'utf8');
+    return proc;
   }
 
   kill() {
@@ -135,7 +187,42 @@ class WindowsSapi {
  * @param {string|null} savedName  選んだ OS の声の名前（current-voice.json の osVoice）。環境変数のほうが先に効く
  */
 function create(env, savedName = null) {
-  return new WindowsSapi(env.VOICE_REPLY_WIN_VOICE || savedName || DEFAULT_VOICE, RATE_BY_SPEED.get(parseOsSpeed(env.VOICE_REPLY_OS_SPEED)));
+  return createNamed(env, env.VOICE_REPLY_WIN_VOICE || savedName || DEFAULT_VOICE);
 }
 
-module.exports = { create };
+/**
+ * 声の名前を決めて作る（声を選ぶ画面の試し聞きを書く render()。環境変数の声の設定は見ない）。速さは環境変数の設定を使う。
+ * 読み上げと同じく、その声が入っていなければ、日本語の声に切り替わる
+ */
+function createNamed(env, name) {
+  return new WindowsSapi(name, RATE_BY_SPEED.get(parseOsSpeed(env.VOICE_REPLY_OS_SPEED)));
+}
+
+/**
+ * 画面に出す名前。SAPI の声の名前の頭の「Microsoft 」と、後ろの「 Desktop」を除く（Microsoft Haruka Desktop は Haruka。
+ * 試し聞きの「こんにちは、（名前）です。」で名乗る名前も、これにする）
+ */
+function displayName(name) {
+  return name.replace(/^Microsoft\s+/, '').replace(/\s+Desktop$/, '');
+}
+
+/** 一覧のスクリプトの出力（1 行に 1 つの名前）から、声の名前を、出てきた順に返す（空の行と、同じ名前の 2 つ目からは除く） */
+function parseVoiceNames(output) {
+  const names = output.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
+  return [...new Set(names)];
+}
+
+/**
+ * 日本語の声の一覧（声を選ぶ画面）。{ name（声の名前）, displayName（画面に出す名前）, spokenName（試し聞きで名乗る名前） } を、
+ * System.Speech が返した順に返す。一覧を取れなかったときは null
+ */
+async function listJapaneseVoices() {
+  const encoded = Buffer.from(LIST_SCRIPT, 'utf16le').toString('base64');
+  const output = await readCommandOutput(WIN_POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+    timeoutMs: LIST_TIMEOUT_MS,
+  });
+  if (output === null) return null;
+  return parseVoiceNames(output).map((name) => ({ name, displayName: displayName(name), spokenName: displayName(name) }));
+}
+
+module.exports = { create, createNamed, listJapaneseVoices };
