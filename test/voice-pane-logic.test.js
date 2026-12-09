@@ -112,7 +112,9 @@ test('characterRows: エンジンの状態は見出しに添え（起動の途�
   for (const [state, speakers, note, isLoading, hints] of cases) {
     const rows = L.characterRows(list({ engines: [aivis({ state, speakers })] }), '');
     assert.deepEqual(rows[0], { kind: 'heading', text: 'AivisSpeech', note, isLoading }, state);
-    assert.deepEqual(briefs(rows.slice(1, 1 + hints.length)), hints, `${state}: 案内`);
+    // 案内は見出しのすぐ下に出し、一覧のどこにも、ほかの案内を出さない
+    assert.deepEqual(briefs(rows.slice(1, 1 + hints.length)), hints, `${state}: 見出しの下の案内`);
+    assert.deepEqual(briefs(rows.filter((row) => row.kind === 'hint')), hints, `${state}: 一覧の中の案内の全部`);
   }
   // [OS の声の一覧の状態, note, isLoading]
   const osCases = [
