@@ -25,6 +25,8 @@
  * - FAKE_SIGTERM_ON_PLAY を付けると、WAV を鳴らし始めたときに、プロセスに SIGTERM が届いたことにする
  *   （Windows では外から送るとハンドラーが動かずに終わるため、process.emit で起こす）
  * - FAKE_STDOUT_ERROR を付けると、標準出力に最初に書いたあとで、標準出力の error を起こす（画面が先に閉じたとき）
+ * - FAKE_EMPTY_STYLES を付けると、エンジンの声の一覧（scripts/voices/engine-voice.js の listSpeakers()）のキャラクターのスタイルを空にする
+ *   （本物の一覧は、スタイルのないキャラクターを出さない。前もって読み込ませる処理の、スタイルがないときの備えを確かめる）
  *
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く）。
  */
@@ -38,6 +40,7 @@ const fake = require('./fake-spawn').install();
 const osascript = require('./fake-osascript');
 const { routedFetch } = require('./route-fetch');
 const keeperClient = require('../../scripts/engines/keeper-client');
+const engineVoice = require('../../scripts/voices/engine-voice');
 
 const env = process.env;
 const log = (event) => fs.appendFileSync(env.FAKE_LOG, `${JSON.stringify(event)}\n`);
@@ -139,3 +142,15 @@ const stdoutError = () => {
   };
 };
 lookup({ true: stdoutError }, has('FAKE_STDOUT_ERROR'), () => {})();
+
+// スタイルのないキャラクター（係は engineVoice.create を呼ぶたびに読むので、ここで差し替えたものを使う）
+const emptyStyles = () => {
+  const realCreate = engineVoice.create;
+  engineVoice.create = (...args) => {
+    const voice = realCreate(...args);
+    const listSpeakers = voice.listSpeakers.bind(voice);
+    voice.listSpeakers = async () => (await listSpeakers()).map((speaker) => ({ ...speaker, styles: [] }));
+    return voice;
+  };
+};
+lookup({ true: emptyStyles }, has('FAKE_EMPTY_STYLES'), () => {})();

@@ -99,11 +99,12 @@ claude plugin validate ./voice-reply
 
 ## テストの流し方
 
-テストは、clone したフォルダの中で流す。`npm test` はテストだけを流し、`npm run test:coverage` はテストを流してカバレッジ（テストで通った行・分岐・関数の割合）も測る。
+テストは、clone したフォルダの中で流す。`npm test` はテストだけを流し、`npm run test:coverage` はテストを流してカバレッジ（テストで通った行・分岐・関数の割合）も測る。`npm run test:mod` は、声を選ぶ画面の mod のテスト（`hooks/*.test.tsx`）を、Claude Code のテストの道具（`claude plugin test .`）で流す。
 
 ```text
 npm test
 npm run test:coverage
+npm run test:mod
 ```
 
 `--` のあとに書いたオプションは、Node に渡る。たとえば、名前で絞って流す、lcov のファイルに書き出す。
@@ -113,7 +114,9 @@ npm test -- --test-name-pattern="テストの名前の一部"
 npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書き出すファイル）
 ```
 
-- 要るのは Node.js だけ。テストは Node の標準の機能（`node:test` と `node:assert`）だけで書いていて、`package.json` に依存がないので、`npm install` は要らない。
+- 要るのは Node.js だけ（`npm run test:mod` は、Claude Code も要る）。テストは Node の標準の機能（`node:test` と `node:assert`）だけで書いていて、`package.json` に依存がないので、`npm install` は要らない。
+- 声を選ぶ画面の判断（`hooks/voice-pane-logic.ts`）は、`test/voice-pane-logic.test.js` が Node の型を外す機能でそのまま `require` して確かめる（Node 22.18 から既定で動く。`npm test` の Node 24 以上で足りる）。
+- `npm run test:mod` は、mod（`hooks/voice-pane.tsx`）を Claude Code の中のテストの道具で動かす。係（`scripts/voice-picker.js`）は起動せず、テストが係の代わりに答える。ログインは要らない（ログインしていないホームと設定のフォルダで流して確かめた）。テストの道具から起こせないもの（ui.key、マウスのホイールとトラックパッドのスクロール、mod が `$.ui.focus` で置く焦点）は、`hooks/voice-pane.test.tsx` の頭の説明に書き、判断は `test/voice-pane-logic.test.js` で確かめる。カバレッジは測れない。
 - `npm test` は、Node.js 24 以上で流す。テストで使う `RegExp.escape` が、24 で入ったため。`npm test` と `npm run test:coverage` は `test/run.js` を呼び、`test/run.js` が `node --test` を起動する。`test/run.js` は、`--` のあとのオプションをテストのファイルの指定（`test/*.test.js`）より前に並べ、ファイルの指定は展開せずに渡して Node に展開させる（Node が展開するのは 21 から）。シェルを通さずに起動するので、Mac と Windows で同じに動く。
 - `package.json` のスクリプトは、テストのファイルの指定で終わらせない。npm は `--` のあとの引数をスクリプトの最後に付け足し、Node はファイルの指定より後ろにあるものをオプションとして読まないので、付け足したオプションが何も言われずに無視される（issue #21）。
 - ファイルの指定なしの `node --test` は使わない。Node は、場所の指定がないと `test/` の下の `.js` をすべて拾い、`test/fixtures/` の偽物のスクリプトまでテストとして流して失敗する。
@@ -124,7 +127,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - 名前で絞ると、当たるテストがないファイルも、ファイルごとに1件と数えられる（たとえば1件に絞ると、テストは1件だけ流れ、件数は `tests 18` と出る）。
 - `--test-reporter` を指定すると、画面の表示（spec）は出なくなる。画面にも出したいときは、`--test-reporter=spec --test-reporter-destination=stdout` も並べる。書き出す先に clone したフォルダの中のパスを書くと、git の追跡していないファイルとして残るので、フォルダの外に書くか、使い終えたら消す。
 - 待ち時間を確かめるテストがあるため、終わるまで20秒ほどかかる。すべて通ると、最後に `fail 0` と出る。
-- `npm run test:coverage` は、`scripts/` の下のファイルごとに、行・分岐・関数の割合を表で出す。テストが一度も読み込まないファイルも、行 0% で表に出る（分岐と関数は 100% と出るので、行の割合で気づく）。どれか1つでも100%を切ると、テストがすべて通っていても失敗し（終了コード 1）、`ℹ Error: 99.71% line coverage does not meet threshold of 100%.` のように、足りない項目ごとに1行出る。結果はファイルには書き出さない（書き出すときは、上の lcov の例のように `--` のあとで指定する）。
+- `npm run test:coverage` は、`scripts/` の下のファイルと `hooks/` の下の `.ts`（声を選ぶ画面の判断）ごとに、行・分岐・関数の割合を表で出す（mod の `.tsx` は Node で読み込めないので測らない）。テストが一度も読み込まないファイルも、行 0% で表に出る（分岐と関数は 100% と出るので、行の割合で気づく）。どれか1つでも100%を切ると、テストがすべて通っていても失敗し（終了コード 1）、`ℹ Error: 99.71% line coverage does not meet threshold of 100%.` のように、足りない項目ごとに1行出る。結果はファイルには書き出さない（書き出すときは、上の lcov の例のように `--` のあとで指定する）。
 - テストでは本物の声も音も出さない。声を出す子プロセス（`say`、PowerShell、`osascript`）は偽物にし、Mac として動いていることにするテストもあるので、Windows でも Mac 向けの処理まで確かめられる。
 - 読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE）は、テストの中で動く偽のエンジンを使う。本物のエンジンが動いている PC でも、本物にはつながない。
 - `/voice-reply:setup` のテストは、本物の GitHub やエンジンにつながず、何も落とさない。fetch の行き先を差し替え（`test/fixtures/route-fetch.js`）、GitHub への要求は偽の GitHub（`test/fixtures/fake-github.js`）に、エンジンのポートへの要求は偽のエンジンに届け、それ以外の行き先は、何も待ち受けていないポートに送る。tar とエンジンは偽の子プロセスにする。フック（`setup.js`）と入れる処理（`setup-worker.js`）は、偽の PC（`test/fixtures/fake-setup.js`。OS、CPU、ディスクの空き、メモリ、tar --version を決める）の上で起動する。
@@ -134,7 +137,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 
 ## カバレッジ
 
-- PR を作る前に、手元の PC で `npm run test:coverage` を流し、`scripts/` の行・分岐・関数がすべて100%であることを確かめる。100%を切ったまま PR を作らない。PR を作ったあとの push も、100%を確かめてから行う（PR への push で、GitHub Actions のチェックが動くため）。
+- PR を作る前に、手元の PC で `npm run test:coverage` を流し、`scripts/` と `hooks/` の `.ts` の行・分岐・関数がすべて100%であることを確かめる。100%を切ったまま PR を作らない。PR を作ったあとの push も、100%を確かめてから行う（PR への push で、GitHub Actions のチェックが動くため）。
 - 差分の合意を取る段階（プロダクトコードだけを先に push して、合意のあとでテストを書くとき）では、カバレッジが100%を切ったままブランチを push してよい。PR を作る前には100%にする。
 - Mac と Windows の両方の確かめは、GitHub Actions に任せる（分岐の数え方が OS で変わるため、片方だけでは足りない）。チェック「test-coverage (mac)」と「test-coverage (windows)」の両方が通らないと、main に merge できない（main のルールセット）。もう1台の PC で流し直さなくてよい。
 - チェックが落ちたら、Actions のログで落ちたテストか足りないカバレッジを見て直す。ルールセットを止めて merge しない。
