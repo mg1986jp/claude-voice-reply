@@ -739,3 +739,73 @@ test('usesCustomUrl() は、エンジンの URL の環境変数で、初期値�
     for (const [value, expected] of cases) assert.equal(engineVoice.usesCustomUrl(engine, env(value)), expected, `${name}: ${value}`);
   }
 });
+
+test('speakerList() は、/speakers を、声を選ぶ画面に出す形（キャラクターごとに、読み上げに使えて名前が文字列のスタイル）にする。名前が文字列でないキャラクターと、出せるスタイルがないキャラクターは出さない', () => {
+  const speakers = [
+    {
+      name: 'まお',
+      speaker_uuid: 'fake-mao',
+      styles: [
+        { name: 'ノーマル', id: 888753760, type: 'talk' },
+        { name: 'あまあま', id: 888753761 },
+        { name: 'ソプラノ', id: 3, type: 'sing' },
+        { name: 4, id: 4, type: 'talk' },
+        { name: 'ID が文字', id: '5' },
+      ],
+    },
+    { name: '歌だけ', speaker_uuid: 'fake-sing', styles: [{ name: 'ソプラノ', id: 6, type: 'sing' }] },
+    { name: 7, speaker_uuid: 'fake-number', styles: [{ name: 'ノーマル', id: 7 }] },
+    { name: 'ずんだもん', speaker_uuid: 8, styles: [{ name: 'ノーマル', id: 3, type: 'streaming_talk' }] },
+    { name: 'スタイルなし', speaker_uuid: 'fake-none' },
+    null,
+  ];
+  assert.deepEqual(engineVoice.speakerList(speakers), [
+    { uuid: 'fake-mao', name: 'まお', styles: [{ id: 888753760, name: 'ノーマル' }, { id: 888753761, name: 'あまあま' }] },
+    // uuid が文字列でなければ null（スタイル ID で読める）
+    { uuid: null, name: 'ずんだもん', styles: [{ id: 3, name: 'ノーマル' }] },
+  ]);
+  // [説明, /speakers の中身（配列でない）]
+  const cases = [
+    ['null', null],
+    ['オブジェクト', { speakers: [] }],
+    ['文字', 'まお'],
+  ];
+  for (const [label, value] of cases) assert.deepEqual(engineVoice.speakerList(value), [], label);
+});
+
+test('listSpeakers() は、エンジンの /speakers を speakerList() の形で返す。エンジンが応答しないとき、失敗したときは null（reject しない）', async (t) => {
+  const env = await setup(t);
+  assert.deepEqual(await env.voice.listSpeakers(), [{ uuid: 'fake-mao', name: 'まお', styles: [{ id: 888753760, name: 'ノーマル' }] }]);
+  assert.deepEqual(env.engine.requests.map(({ path: target }) => target), ['/speakers']);
+  const failing = await setup(t, { plan: { '/speakers': { other: fail(500) } } });
+  assert.equal(await failing.voice.listSpeakers(), null, '失敗した');
+  const closed = engineVoice.create(findEngine('aivisspeech'), { [urlEnv('aivisspeech')]: await closedUrl() });
+  assert.equal(await closed.listSpeakers(), null, '応答しない');
+});
+
+test('createWithStyle() は、渡したスタイル ID だけで読む（環境変数のスタイルも、選んだ声も見ない）。エンジンにそのスタイルがなければ、ほかのスタイルで読まずに FAILED_BEFORE_START', async (t) => {
+  const speakers = [{ name: 'まお', speaker_uuid: 'fake-mao', styles: [{ name: 'ノーマル', id: 888753760 }, { name: 'あまあま', id: 888753761 }] }];
+  const env = await setup(t, { speakers });
+  const settings = { CLAUDE_PLUGIN_DATA: env.dataDir, [urlEnv('aivisspeech')]: env.engine.url, [styleEnv('aivisspeech')]: '888753760' };
+  const voice = engineVoice.createWithStyle(findEngine('aivisspeech'), settings, 888753761);
+  assert.equal(await usedStyle({ voice, engine: env.engine }, 'あまあま'), '888753761');
+
+  const missing = await setup(t, { speakers });
+  const withoutStyle = engineVoice.createWithStyle(findEngine('aivisspeech'), { CLAUDE_PLUGIN_DATA: missing.dataDir, [urlEnv('aivisspeech')]: missing.engine.url }, 1);
+  assert.equal(await withoutStyle.speak('読みます。'), SpeakOutcome.FAILED_BEFORE_START);
+  assert.deepEqual(missing.engine.requests.map(({ path: target }) => target), ['/speakers'], '合成しない');
+  assert.deepEqual(missing.played, [], '何も鳴らさない');
+});
+
+test('started は、最後の speak() で音を鳴らし始めたか（読み始めるたびに false に戻す。合成の途中で止めたときは false）', async (t) => {
+  const env = await setup(t, { plan: { '/synthesis': { 2: hold } } });
+  assert.equal(env.voice.started, false, '読む前');
+  assert.equal(await env.voice.speak('読みます。'), SpeakOutcome.FINISHED);
+  assert.equal(env.voice.started, true, '鳴らし始めた');
+  const speaking = env.voice.speak('止めます。');
+  await h.waitFor(() => env.engine.count('/synthesis') === 2, 5000, '2 回目の合成');
+  assert.equal(env.voice.started, false, '読み始めたら false に戻す');
+  env.voice.kill();
+  assert.equal(await speaking, SpeakOutcome.STOPPED);
+  assert.equal(env.voice.started, false, '合成の途中で止めた');
+});

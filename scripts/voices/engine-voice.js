@@ -20,6 +20,9 @@
  *   このエンジンの声を選んでいるとき  保存したスタイル ID、同じ話者で同じ名前のスタイル、同じ話者の最初のスタイル、
  *                                     エンジンの初期の声、読み上げ用の最初のスタイル（#38 の「設定の持ち方」の順）
  *   どちらでもないとき                エンジンの初期の声、読み上げ用の最初のスタイル
+ *   声を選ぶ画面の試し聞き            決めたスタイル ID だけ（createWithStyle()。なければ読まない）
+ *
+ * 声を選ぶ画面（voice-picker.js）には、/speakers を、キャラクターとスタイルの一覧にして出す（speakerList()、listSpeakers()）。
  *
  * 読み方:
  *   文に分け（lib/sentences.js）、1 文ずつ audio_query → synthesis で WAV を作り、一時ファイルに書いて鳴らす（lib/wav-player.js）。
@@ -104,6 +107,9 @@ const PROBE_TIMEOUT_MS = 1500;
  */
 const PRELOAD_TIMEOUT_MS = 60 * 1000;
 
+/** 声の一覧（/speakers）を待つ上限（声を選ぶ画面。listSpeakers()） */
+const LIST_TIMEOUT_MS = 10 * 1000;
+
 /** 一時ファイルの WAV の名前 */
 const AUDIO_FILE_PATTERN = /^[0-9a-f-]{36}\.wav$/;
 /**
@@ -169,17 +175,45 @@ function estimateCharsPerSecond(measuredSpeeds, speed) {
   return lowRate + ((highRate - lowRate) * (speed - lowSpeed)) / (highSpeed - lowSpeed);
 }
 
+/** 配列ならそのまま、そうでなければ空の配列（/speakers の中身の形が思いがけないとき） */
+function arrayOrEmpty(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+/** 話者（/speakers の 1 つ）のスタイルのうち、読み上げに使えるもの（SPEECH_STYLE_TYPES の種類で、ID が整数のもの）。type がないスタイルは talk として扱う */
+function usableStyles(speaker) {
+  return arrayOrEmpty(speaker?.styles).filter(
+    (style) => Number.isSafeInteger(style?.id) && SPEECH_STYLE_TYPES.includes(style.type ?? 'talk'),
+  );
+}
+
 /**
- * エンジンの声の一覧（/speakers）のうち、読み上げに使えるスタイル（SPEECH_STYLE_TYPES の種類で、ID が整数のもの）を、
- * 並んでいる順に返す。type がないスタイルは talk として扱う
+ * エンジンの声の一覧（/speakers）のうち、読み上げに使えるスタイル（usableStyles()）を、並んでいる順に返す
  * @returns {{ id: number, name: unknown, speakerUuid: unknown, speakerName: unknown }[]}
  */
 function speechStyles(speakers) {
-  return (Array.isArray(speakers) ? speakers : []).flatMap((speaker) =>
-    (Array.isArray(speaker?.styles) ? speaker.styles : [])
-      .filter((style) => Number.isSafeInteger(style?.id) && SPEECH_STYLE_TYPES.includes(style.type ?? 'talk'))
-      .map((style) => ({ id: style.id, name: style.name, speakerUuid: speaker.speaker_uuid, speakerName: speaker.name })),
+  return arrayOrEmpty(speakers).flatMap((speaker) =>
+    usableStyles(speaker).map((style) => ({ id: style.id, name: style.name, speakerUuid: speaker.speaker_uuid, speakerName: speaker.name })),
   );
+}
+
+/**
+ * エンジンの声の一覧（/speakers）を、声を選ぶ画面に出す形（キャラクターごとに、そのスタイルを並べたもの）にする。並びはエンジンが返した順。
+ * スタイルは、読み上げに使えるもの（usableStyles()）で、名前が文字列のものだけを出す。名前が文字列でないキャラクターと、
+ * 出せるスタイルが 1 つもないキャラクター（歌だけの声など）は出さない（画面に名前を出せず、選んでも読めないため）。
+ * uuid は、文字列でなければ null（選んだ声の speakerUuid。なくても、スタイル ID で読める）
+ * @returns {{ uuid: string|null, name: string, styles: { id: number, name: string }[] }[]}
+ */
+function speakerList(speakers) {
+  return arrayOrEmpty(speakers)
+    .map((speaker) => ({
+      uuid: textOrNull(speaker?.speaker_uuid),
+      name: speaker?.name,
+      styles: usableStyles(speaker)
+        .filter((style) => typeof style.name === 'string')
+        .map((style) => ({ id: style.id, name: style.name })),
+    }))
+    .filter((speaker) => typeof speaker.name === 'string' && speaker.styles.length > 0);
 }
 
 /**
@@ -266,6 +300,8 @@ class EngineVoice {
   #abort = null;
   #player = null;
   #killed = false;
+  /** speak() で音を鳴らし始めたか（一度鳴らし始めたら、あとの文で失敗しても true のまま） */
+  #started = false;
 
   constructor({ engine, baseUrl, choices, speed, pause, audioDir }) {
     this.#engine = engine;
@@ -303,8 +339,8 @@ class EngineVoice {
     this.#removeStaleAudio();
 
     let next = null; // 作っている途中の、次の文（#prepare() の Promise）
-    let startedPlaying = false; // 音を鳴らし始めたか（一度鳴らし始めたら、あとの文で失敗しても true のまま）
-    const failed = () => (startedPlaying ? SpeakOutcome.FAILED : SpeakOutcome.FAILED_BEFORE_START);
+    this.#started = false;
+    const failed = () => (this.#started ? SpeakOutcome.FAILED : SpeakOutcome.FAILED_BEFORE_START);
     try {
       onSegment(sentences[0], this);
       const styleId = await this.#resolveStyle(abort.signal);
@@ -321,7 +357,7 @@ class EngineVoice {
         // この文を鳴らしている間に、次の文を作る
         if (i + 1 < sentences.length) next = this.#prepare(sentences[i + 1], styleId, abort.signal);
         const { played, started } = await player.play(prepared.file);
-        startedPlaying ||= started;
+        this.#started ||= started;
         removeFile(prepared.file);
         if (this.#killed) return SpeakOutcome.STOPPED;
         if (!played) return failed();
@@ -336,6 +372,14 @@ class EngineVoice {
       if (next !== null) removeFile((await next).file);
     }
     return SpeakOutcome.FINISHED;
+  }
+
+  /**
+   * 最後の speak() で、音を鳴らし始めたか（声を選ぶ画面の試し聞きで、止めたのが鳴り始める前か後かを見分ける）。
+   * 合成の途中や、鳴らす準備の途中で止めたときは false
+   */
+  get started() {
+    return this.#started;
   }
 
   /** 読み上げを即座に止める（鳴らしている子プロセスを止め、作りかけの文の HTTP の要求を取りやめる） */
@@ -362,6 +406,18 @@ class EngineVoice {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * 声を選ぶ画面に出す、声の一覧（/speakers を speakerList() の形にしたもの）。LIST_TIMEOUT_MS のうちに取れなければ null。reject しない
+   */
+  async listSpeakers() {
+    try {
+      const response = await this.#request(`${this.#baseUrl}/speakers`, { signal: AbortSignal.timeout(LIST_TIMEOUT_MS) });
+      return speakerList(await response.json());
+    } catch {
+      return null;
     }
   }
 
@@ -450,17 +506,30 @@ function usesCustomUrl(engine, env) {
  * @param {object|null} saved  選んだ声（lib/voice-settings.js の readVoice()）。ほかのエンジンの声のときは使わない
  */
 function create(engine, env, saved = null) {
-  const { voice } = engine;
-  const setting = (key) => env[`VOICE_REPLY_${voice.envPrefix}_${key}`];
+  const styleId = parseStyleId(env[`VOICE_REPLY_${engine.voice.envPrefix}_STYLE`]);
+  return build(engine, env, styleChoices(engine.voice, styleId, saved?.engine === engine.name ? saved : null));
+}
+
+/**
+ * スタイルを決めて作る（声を選ぶ画面の試し聞き）。そのスタイル ID だけで読む（環境変数のスタイルも、選んだ声も見ない）。
+ * エンジンにそのスタイルがなければ、ほかのスタイルで読まずに失敗する（試し聞きで、選んだものと違う声を聞かせないため）。
+ * URL、速さ、文と文の間は、環境変数の設定を使う
+ */
+function createWithStyle(engine, env, styleId) {
+  return build(engine, env, [(styles) => styles.find((style) => style.id === styleId)]);
+}
+
+/** 使うスタイルの探し方（choices）を決めて作る（create() と createWithStyle() の中身） */
+function build(engine, env, choices) {
   const dataDir = getDataDir(env);
   return new EngineVoice({
     engine,
-    baseUrl: parseUrl(setting('URL'), defaultUrl(engine)),
-    choices: styleChoices(voice, parseStyleId(setting('STYLE')), saved?.engine === engine.name ? saved : null),
+    baseUrl: parseUrl(env[`VOICE_REPLY_${engine.voice.envPrefix}_URL`], defaultUrl(engine)),
+    choices,
     speed: parseSpeed(env.VOICE_REPLY_ENGINE_SPEED),
     pause: parsePause(env.VOICE_REPLY_PAUSE),
     audioDir: dataDir ? getAudioDir(dataDir) : path.join(os.tmpdir(), 'voice-reply-audio'),
   });
 }
 
-module.exports = { create, defaultVoice, resolveSavedStyle, usesCustomUrl, SpeakOutcome };
+module.exports = { create, createWithStyle, speakerList, defaultVoice, resolveSavedStyle, usesCustomUrl, SpeakOutcome };
