@@ -1,6 +1,7 @@
 /**
  * 見張り役を呼ぶ部品（scripts/engines/keeper-client.js）のテスト: 命令の送り方、見張り役の起動、読み上げの間のつながり、
- * エンジンを順に起動すること、取り残されたエンジンの片付け、表の版が上がったときの入れ替えの処理の起動
+ * 声を選ぶ画面のためにエンジンを順に起動すること（起動の結果、つながり、取りやめ）、取り残されたエンジンの片付け、
+ * 表の版が上がったときの入れ替えの処理の起動
  *   node --test test/*.test.js
  *
  * 見張り役は、偽の見張り役（test/fixtures/keeper-env.js）を、本物と同じ場所（データフォルダはテストごとの一時フォルダ）で待ち受けさせる。
@@ -398,28 +399,69 @@ test('エンジンを入れられない OS では、どの見張り役にも命�
   assert.deepEqual(voicevox.messages, []);
 });
 
-test('startEngines() は、見張り役がいれば wait を送り、起動し終わったら ready で答える', async (t) => {
+/** 声を選ぶ画面のつもりで startEngines() を呼ぶ。取りやめに使う AbortController と、エンジンの名前ごとの結果（Map）を返す */
+function pickAll(ctx, engines, env = {}) {
+  const controller = new AbortController();
+  return { controller, results: client.startEngines(engines, ctx.dataDir, env, controller.signal) };
+}
+
+/** 取りやめたときの結果 */
+const CANCELLED = { result: StartResult.CANCELLED, hold: null };
+
+test('startEngines() は、見張り役がいれば pick でつなぎ、起動し終わったら、ready と、つながったままの hold を返す。取りやめたら（signal）hold を切る', async (t) => {
   const ctx = await setUp(t);
-  const keeper = await startFakeKeeper(t, ctx.dataDir, VOICEVOX, { wait: ANSWER.reply('ready') });
-  const results = client.startEngines([VOICEVOX], ctx.dataDir, {});
+  const keeper = await startFakeKeeper(t, ctx.dataDir, VOICEVOX, { pick: ANSWER.send('starting') });
+  const { controller, results } = pickAll(ctx, [VOICEVOX]);
   assert.deepEqual([...results.keys()], ['voicevox']);
-  assert.equal(await results.get('voicevox'), StartResult.READY);
-  assert.deepEqual(keeper.messages, [{ type: 'wait' }]);
-  assert.deepEqual(fake.spawned, []);
+  const picking = h.track(results.get('voicevox'));
+  await until(() => keeper.connections.length === 1, 'pick');
+  // 起動し終わるのを待ち始めてから送る
+  await pause(100);
+  assert.equal(picking.settled, false, '起動の途中は返さない');
+  writeState(keeper.connections[0], 'ready');
+  const { result, hold } = await picking.promise;
+  assert.deepEqual([result, hold.state], [StartResult.READY, 'ready']);
+  assert.deepEqual(keeper.messages, [{ type: 'pick' }]);
+  assert.deepEqual(fake.spawned, [], '見張り役がいれば起動しない');
+  await pause(20);
+  assert.deepEqual(keeper.closed, [], '画面を開いている間は、つながったまま');
+  controller.abort();
+  await until(() => keeper.closed.length === 1, '取りやめたら切る');
+  assert.equal(hold.state, 'gone');
 });
 
-test('startEngines() は、見張り役がいなければ、どのセッションの作業中でもない見張り役を起動し、起動し終わるのを待つ', async (t) => {
+test('startEngines() は、見張り役がいなければ、読み上げがオフでも、声を選ぶ画面から起動したことにして（--for-picker）見張り役を起動し、pick でつなぐ', async (t) => {
   const ctx = await setUp(t);
-  ctx.onSpawn(spawned, { wait: ANSWER.reply('ready') });
-  assert.equal(await client.startEngines([VOICEVOX], ctx.dataDir, {}).get('voicevox'), StartResult.READY);
-  assert.deepEqual(fake.spawned[0].args, [KEEPER, 'voicevox'], 'セッションを渡さない');
-  assert.deepEqual(ctx.keepers.voicevox.messages, [{ type: 'wait' }]);
+  fs.writeFileSync(path.join(ctx.dataDir, 'disabled'), '');
+  ctx.onSpawn(spawned, { pick: ANSWER.send('ready') });
+  const { controller, results } = pickAll(ctx, [VOICEVOX]);
+  const { result, hold } = await results.get('voicevox');
+  assert.deepEqual([result, hold.state], [StartResult.READY, 'ready']);
+  assert.deepEqual(fake.spawned[0].args, [KEEPER, 'voicevox', '--for-picker'], 'セッションを付けない');
+  assert.deepEqual(ctx.keepers.voicevox.messages, [{ type: 'pick' }]);
+  controller.abort();
+  await until(() => ctx.keepers.voicevox.closed.length === 1, '取りやめたら切る');
+});
+
+test('startEngines() は、見張り役が止めている途中なら、止め終わる（つながりが切れる）のを待ってから、見張り役を起動し直す', async (t) => {
+  const ctx = await setUp(t);
+  const stopping = await startFakeKeeper(t, ctx.dataDir, VOICEVOX, { pick: ANSWER.send('stopping') });
+  ctx.onSpawn(spawned, { pick: ANSWER.send('ready') });
+  const { controller, results } = pickAll(ctx, [VOICEVOX]);
+  const picking = h.track(results.get('voicevox'));
+  await until(() => stopping.connections.length === 1, 'pick');
+  await pause(20);
+  assert.deepEqual(fake.spawned, [], '止め終わるまでは起動しない');
+  await stopping.close();
+  assert.equal((await picking.promise).result, StartResult.READY);
+  assert.deepEqual(fake.spawned[0].args, [KEEPER, 'voicevox', '--for-picker']);
+  controller.abort();
 });
 
 test('startEngines() は、渡した順に 1 つずつ起動する（前のエンジンが起動し終わってから、次を起動する）', async (t) => {
   const ctx = await setUp(t, { install: [AIVISSPEECH, VOICEVOX] });
-  ctx.onSpawn(spawned, { wait: ANSWER.reply('ready') });
-  const results = client.startEngines([AIVISSPEECH, VOICEVOX], ctx.dataDir, {});
+  ctx.onSpawn(spawned, { pick: ANSWER.send('ready') });
+  const { controller, results } = pickAll(ctx, [AIVISSPEECH, VOICEVOX]);
   const first = h.track(results.get('aivisspeech'));
   const firstDoneAtSecond = [];
   const listen = fake.onSpawn;
@@ -427,45 +469,104 @@ test('startEngines() は、渡した順に 1 つずつ起動する（前のエ�
     firstDoneAtSecond.push(first.settled);
     listen(child);
   };
-  assert.deepEqual(await Promise.all([first.promise, results.get('voicevox')]), [StartResult.READY, StartResult.READY]);
+  const answers = await Promise.all([first.promise, results.get('voicevox')]);
+  assert.deepEqual(answers.map((answer) => answer.result), [StartResult.READY, StartResult.READY]);
   assert.deepEqual(fake.spawned.map((child) => child.args[1]), ['aivisspeech', 'voicevox']);
   assert.deepEqual(firstDoneAtSecond, [false, true], '2 つ目は、1 つ目が終わってから起動する');
+  controller.abort();
+  await until(() => ctx.keepers.aivisspeech.closed.length === 1 && ctx.keepers.voicevox.closed.length === 1, '取りやめたら、どちらも切る');
 });
 
-test('startEngines() は、起動しないとき、起動できないときに、その理由（StartResult）を返す', async (t) => {
-  // [説明, 用意（ctx を受け取る）, 結果]
+test('startEngines() は、見張り役がいなくて起動しないとき、起動できないときに、その理由（StartResult）を返す（hold は null）', async (t) => {
+  // 起動した見張り役が、ready にならずに終わる（起動に失敗して止めた）
+  const keeperEnds = { pick: ANSWER.lines(line({ state: 'starting' })) };
+  // [説明, 用意（ctx を受け取る）, 環境変数, 結果]
   const cases = [
-    ['ポートで利用者のエンジンが動いている', (ctx) => ctx.running(VOICEVOX), StartResult.RUNNING],
-    ['ポートでほかのものが動いている', (ctx) => ctx.running(VOICEVOX, 'other'), StartResult.UNAVAILABLE],
-    ['入っていない', (ctx) => fs.rmSync(ctx.paths(VOICEVOX).executable), StartResult.UNAVAILABLE],
-    ['見張り役を起動できない', (ctx) => ctx.onSpawn(spawnFails), StartResult.FAILED],
-    ['見張り役が起動に失敗した', (ctx) => ctx.onSpawn(spawned, { wait: ANSWER.reply('failed') }), StartResult.FAILED],
+    ['ポートで利用者のエンジンが動いている', (ctx) => ctx.running(VOICEVOX), {}, StartResult.RUNNING],
+    ['ポートでほかのものが動いている', (ctx) => ctx.running(VOICEVOX, 'other'), {}, StartResult.PORT_IN_USE],
+    ['入っていない', (ctx) => fs.rmSync(ctx.paths(VOICEVOX).executable), {}, StartResult.NOT_INSTALLED],
+    ['入れている途中', (ctx) => fs.writeFileSync(ctx.paths(VOICEVOX).lock, String(process.pid)), {}, StartResult.UNAVAILABLE],
+    ['URL を変えている', () => {}, { VOICE_REPLY_VOICEVOX_URL: 'http://127.0.0.1:50022' }, StartResult.UNAVAILABLE],
+    ['見張り役を起動できない', (ctx) => ctx.onSpawn(spawnFails), {}, StartResult.FAILED],
+    ['起動した見張り役が、ready にならずに終わった', (ctx) => ctx.onSpawn(spawned, keeperEnds), {}, StartResult.FAILED],
+    [
+      '起動した見張り役が、ポートで利用者のエンジンを見つけて終わった',
+      (ctx) => {
+        // 見張り役が起動を確かめている間に、利用者がエンジンを起動したことにする
+        ctx.onSpawn(spawned, {
+          pick: async (socket) => {
+            await ctx.running(VOICEVOX);
+            keeperEnds.pick(socket);
+          },
+        });
+      },
+      {},
+      StartResult.RUNNING,
+    ],
   ];
-  for (const [label, prepare, expected] of cases) {
+  for (const [label, prepare, env, expected] of cases) {
     const ctx = await setUp(t);
     await prepare(ctx);
-    assert.equal(await client.startEngines([VOICEVOX], ctx.dataDir, {}).get('voicevox'), expected, label);
+    assert.deepEqual(await pickAll(ctx, [VOICEVOX], env).results.get('voicevox'), { result: expected, hold: null }, label);
   }
-});
-
-test('startEngines() は、見張り役が wait に答えずに終わったとき、ポートで利用者のエンジンが動いていれば running', async (t) => {
-  const ctx = await setUp(t);
-  // 起動した見張り役は、ポートで利用者のエンジンを見つけて、wait に答えずに終わる
-  ctx.onSpawn(spawned, { wait: ANSWER.lines(line({ state: 'stopping' })) });
-  const listen = fake.onSpawn;
-  fake.onSpawn = (child) => {
-    listen(child);
-    ctx.running(VOICEVOX);
-  };
-  assert.equal(await client.startEngines([VOICEVOX], ctx.dataDir, {}).get('voicevox'), StartResult.RUNNING);
 });
 
 test('startEngines() は、起動した見張り役が 5 秒のうちに待ち受けなければ failed', async (t) => {
   const ctx = await setUp(t);
   ctx.onSpawn((child) => spawned(child));
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  const result = h.track(client.startEngines([VOICEVOX], ctx.dataDir, {}).get('voicevox'));
-  assert.equal(await drive(t, result, 50), StartResult.FAILED);
+  const result = h.track(pickAll(ctx, [VOICEVOX]).results.get('voicevox'));
+  assert.deepEqual(await drive(t, result, 50), { result: StartResult.FAILED, hold: null });
+});
+
+test('startEngines() は、取りやめたら（signal）、そのときのつながりを切り、まだ起動していない見張り役は起動せずに、cancelled を返す', async (t) => {
+  // 始める前に取りやめていれば、見張り役に何も送らない
+  const before = await setUp(t);
+  const idle = await startFakeKeeper(t, before.dataDir, VOICEVOX);
+  const aborted = new AbortController();
+  aborted.abort();
+  assert.deepEqual(await client.startEngines([VOICEVOX], before.dataDir, {}, aborted.signal).get('voicevox'), CANCELLED, '始める前');
+  assert.deepEqual(idle.messages, [], '始める前: 何も送らない');
+
+  // 起動し終わるのを待っている途中に取りやめたら、pick を切る。次のエンジンは起動しない
+  const waiting = await setUp(t, { install: [AIVISSPEECH, VOICEVOX] });
+  const starting = await startFakeKeeper(t, waiting.dataDir, AIVISSPEECH, { pick: ANSWER.send('starting') });
+  const halfway = pickAll(waiting, [AIVISSPEECH, VOICEVOX]);
+  await until(() => starting.connections.length === 1, 'pick');
+  // 起動し終わるのを待ち始めてから取りやめる
+  await pause(100);
+  halfway.controller.abort();
+  const answers = await Promise.all([halfway.results.get('aivisspeech'), halfway.results.get('voicevox')]);
+  assert.deepEqual(answers, [CANCELLED, CANCELLED], '待っている途中');
+  await until(() => starting.closed.length === 1, '待っている途中: pick を切る');
+  assert.deepEqual(fake.spawned, [], '待っている途中: 次のエンジンの見張り役は起動しない');
+
+  // [説明, 見張り役の pick への答え方（取りやめる controller を受け取る）]
+  const cases = [
+    [
+      'pick の答えを待っている途中（起動し終えていても、つながりを切る）',
+      (controller) => (socket) => {
+        controller.abort();
+        writeState(socket, 'ready');
+      },
+    ],
+    [
+      '見張り役がいないのを確かめている途中（見張り役を起動しない）',
+      (controller) => (socket) => {
+        controller.abort();
+        socket.destroy();
+      },
+    ],
+  ];
+  for (const [label, answer] of cases) {
+    const ctx = await setUp(t);
+    const controller = new AbortController();
+    const keeper = await startFakeKeeper(t, ctx.dataDir, VOICEVOX, { pick: answer(controller) });
+    ctx.onSpawn(spawned, { pick: ANSWER.send('ready') });
+    assert.deepEqual(await client.startEngines([VOICEVOX], ctx.dataDir, {}, controller.signal).get('voicevox'), CANCELLED, label);
+    await until(() => keeper.closed.length === 1, `${label}: 切る`);
+    assert.deepEqual(fake.spawned, [], `${label}: 見張り役を起動しない`);
+  }
 });
 
 test('sweepOrphans() は、Mac でなければ何もせずに 0 を返す。入力を送ったときと読み上げの前に待つ上限（ORPHAN_WAIT_MS）は 5 秒', async (t) => {
