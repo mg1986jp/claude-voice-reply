@@ -335,13 +335,13 @@ class VoicePicker {
    * 一覧の上から PRELOAD_SPEAKERS の数のキャラクターの声を、1 つずつ前もって読み込ませる。試し聞きが来たあと、save か close に入ったあとは、
    * 次を始めない（読み込ませている途中のものは、取りやめられない。HTTP の要求を取りやめても、エンジンは読み込み続ける）。
    * もう読み込んである声は、エンジンがすぐに返す（skip_reinit。engine-voice.js の preload()）。読み込めなくても、試し聞きの 1 文目で
-   * 読み込むので、失敗は知らせない
+   * 読み込むので、失敗は知らせない。読み込ませるのは、キャラクターの最初のスタイル（一覧のキャラクターには、スタイルが必ず 1 つ以上ある。
+   * engine-voice.js の speakerList()）
    */
   async #preload(engine, speakers) {
     for (const speaker of speakers.slice(0, PRELOAD_SPEAKERS[engine.name] ?? 0)) {
-      const style = speaker.styles[0];
-      if (this.#previewed || this.#finishing || style === undefined) return;
-      await engineVoice.createWithStyle(engine, this.#env, style.id).preload();
+      if (this.#previewed || this.#finishing) return;
+      await engineVoice.createWithStyle(engine, this.#env, speaker.styles[0].id).preload();
     }
   }
 

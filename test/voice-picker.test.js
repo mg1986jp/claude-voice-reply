@@ -361,7 +361,7 @@ test('一覧が届いたら、最初の試し聞きが来るまでに、AivisSpe
   assert.equal(request.n, 1, '1 回だけ');
 });
 
-test('前もって読み込ませるのは、最初の試し聞きが来る前と、save か close に入る前だけ。スタイルのないキャラクターは読み込ませない', async (t) => {
+test('前もって読み込ませるのは、最初の試し聞きが来る前と、save か close に入る前だけ', async (t) => {
   // 試し聞きが先に来た（エンジンが声の一覧を返す前）
   const previewed = speakersGate();
   const first = await setUp(t, { aivisPlan: { '/speakers': { 1: previewed.answer } } });
@@ -388,14 +388,6 @@ test('前もって読み込ませるのは、最初の試し聞きが来る前�
   assert.equal(await closed.exited, 0);
   assert.deepEqual(initialized(second.aivis), [], 'close に入ったあとは読み込ませない');
   assert.equal(closed.ofType('list').some((answer) => answer.engines[0].state === 'ready'), false, '一覧も送らない');
-
-  // スタイルのないキャラクター
-  const third = await setUp(t);
-  const empty = startPicker(t, third, { env: { FAKE_EMPTY_STYLES: '1' } });
-  const list = await listSettled(empty);
-  assert.deepEqual(list.engines[0].speakers, [{ uuid: 'fake-mao', name: 'まお', styles: [] }]);
-  assert.equal(await closePicker(empty), 0);
-  assert.deepEqual(initialized(third.aivis), [], 'スタイルがない');
 });
 
 test('一覧にない声（エンジンが動いていない、そのスタイルや OS の声がない）、知らない命令、読めない行には、error で答えて続ける。空の行は読まない', async (t) => {
