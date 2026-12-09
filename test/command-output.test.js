@@ -1,5 +1,5 @@
 /**
- * コマンドの出力を読む部品（scripts/lib/command-output.js）のテスト: 成功、0 以外で終わる、時間が来て止める、出力が大きすぎる、起動できない
+ * コマンドの出力を読む部品（scripts/lib/command-output.js）のテスト: 成功、0 以外で終わる、時間が来て止める（止めても終わらないときも）、出力が大きすぎる、起動できない
  *   node --test test/*.test.js
  *
  * child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えるので、コマンドは起動しない。
@@ -45,12 +45,13 @@ test('readCommandOutput() は、コマンドをシェルを通さずに起動し
   assert.equal(withEnv.options.env, env);
 });
 
-test('readCommandOutput() は、出力が上限（1 MiB）ちょうどなら返し、超えたらコマンドを止めて null を返す', async () => {
+test('readCommandOutput() は、出力が上限（1 MiB）ちょうどなら返し、超えたら標準出力を閉じ、コマンドを強制終了して null を返す', async () => {
   const [full] = await run(writesThenExits([Buffer.alloc(MAX_OUTPUT_BYTES, 'a')], 0));
   assert.equal(full.length, MAX_OUTPUT_BYTES);
   const [over, child] = await run(writesThenExits([Buffer.alloc(MAX_OUTPUT_BYTES, 'a'), Buffer.from('a')], 0));
   assert.equal(over, null);
-  assert.deepEqual(child.kills, ['SIGTERM']);
+  assert.deepEqual(child.kills, ['SIGKILL']);
+  assert.equal(child.stdout.destroyed, true);
 });
 
 test('readCommandOutput() は、0 以外で終わったとき、起動できないとき（error、その場で例外）は null を返す（reject しない）', async () => {
@@ -71,14 +72,32 @@ test('readCommandOutput() は、0 以外で終わったとき、起動できな�
   }
 });
 
-test('readCommandOutput() は、timeoutMs のうちに終わらなければ、コマンドを止めて null を返す', async (t) => {
+test('readCommandOutput() は、timeoutMs のうちに終わらなければ、標準出力を閉じ、コマンドを強制終了して、終わるのを待たずに null を返す（止めても終わらず、close が来ないときも）', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  fake.spawned.length = 0;
-  fake.onSpawn = () => {}; // 止められるまで終わらない
-  const reading = readCommandOutput('say', ['-v', '?'], { timeoutMs: 10 * 1000 });
-  t.mock.timers.tick(10 * 1000 - 1);
-  assert.deepEqual(fake.spawned[0].kills, [], '上限の前は止めない');
-  t.mock.timers.tick(1);
-  assert.equal(await reading, null);
-  assert.deepEqual(fake.spawned[0].kills, ['SIGTERM']);
+  // [説明, 偽のコマンドの動き]
+  const cases = [
+    ['止められると終わる', () => {}],
+    [
+      '止められても終わらない（close が来ない）',
+      (child) => {
+        child.kill = (signal) => {
+          child.kills.push(signal);
+          return true;
+        };
+      },
+    ],
+  ];
+  for (const [label, behavior] of cases) {
+    fake.spawned.length = 0;
+    fake.onSpawn = behavior;
+    const results = [];
+    readCommandOutput('say', ['-v', '?'], { timeoutMs: 10 * 1000 }).then((output) => results.push(output));
+    t.mock.timers.tick(10 * 1000 - 1);
+    assert.deepEqual(fake.spawned[0].kills, [], `${label}: 上限の前は止めない`);
+    t.mock.timers.tick(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(results, [null], label);
+    assert.deepEqual(fake.spawned[0].kills, ['SIGKILL'], label);
+    assert.equal(fake.spawned[0].stdout.destroyed, true, label);
+  }
 });
