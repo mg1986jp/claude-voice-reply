@@ -60,7 +60,7 @@
 ### 選んだ声（`current-voice.json`）
 
 - **中身と読み方**：データフォルダの `current-voice.json` に、選んだ声（エンジン名、話者の UUID、スタイル ID、表示用の名前、OS の声の名前）を持つ。読むのは `scripts/lib/voice-settings.js` の `readVoice()` だけで、形が合わなければ、声を選んでいないものとして扱う。環境変数（`VOICE_REPLY_ENGINE`、`VOICE_REPLY_（接頭辞）_STYLE`、`VOICE_REPLY_MAC_VOICE`、`VOICE_REPLY_WIN_VOICE`）は、ファイルより先に効かせる
-- **書き方**：書く人が同時に書いても、書きかけを読まれず、選んだ声が消えないようにする。setup の worker は、別の名前に書いてからハードリンクで作る（`writeVoiceIfAbsent()`。すでにあれば上書きしない）。声を選ぶ画面（#29）は、別の名前に書いてから rename で置き換える（いつも上書きする）
+- **書き方**：書く人が同時に書いても、書きかけを読まれず、選んだ声が消えないようにする。setup の worker は、別の名前に書いてからハードリンクで作る（`writeVoiceIfAbsent()`。すでにあれば上書きしない）。声を選ぶ画面（#29）は、別の名前に書いてから rename で置き換える（`writeVoice()`。いつも上書きする）
 - **ファイルの名前**：0.9.0 までは `voice.json` だった。中身が「今選んでいる声」の記録なので、0.10.0 で `current-voice.json` に変えた。使っている人はいない前提で、古い名前からは移さない
 - **保存したスタイルがないとき**：同じ話者で同じ名前のスタイル、同じ話者の最初のスタイル、エンジンの初期の声、読み上げ用の最初のスタイルの順に探す（`scripts/voices/engine-voice.js` の `styleChoices()`）
 

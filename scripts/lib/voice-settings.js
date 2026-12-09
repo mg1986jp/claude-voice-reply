@@ -15,7 +15,7 @@
  * 書く人と書き方（同時に書いても、書きかけのファイルを読まれず、選んだ声が消えないように）:
  *   setup の worker（setup-worker.js）  writeVoiceIfAbsent()。別の名前に書いてから、ハードリンクで current-voice.json を作る。
  *                                       リンクは原子的で、すでにある current-voice.json を上書きしない（まだ声を選んでいない人にだけ、初期の声を書く）
- *   声を選ぶ画面（#29。まだない）       別の名前に書いてから、rename で current-voice.json に置き換える（いつも上書きする）
+ *   声を選ぶ画面（#29）                 writeVoice()。別の名前に書いてから、rename で current-voice.json に置き換える（いつも上書きする）
  *   どちらが先でも、選んだ声が残る（画面が先なら worker のリンクは失敗し、worker が先なら画面が置き換える）。
  *   画面が 2 つ同時に書いたときは、あとに置き換えたほうが残る（どちらも書き終えたファイルなので、壊れない）
  *
@@ -73,6 +73,24 @@ function hasVoiceFile(dataDir) {
  * @param {object} voice    書く声（ファイルの頭の「中身」の形）
  */
 function writeVoiceIfAbsent(dataDir, voice) {
+  return withTempFile(dataDir, voice, (temp) => linkUnlessExists(temp, getVoiceFile(dataDir)));
+}
+
+/**
+ * 選んだ声を書く。すでに current-voice.json があれば置き換える（失敗は例外を投げる）。
+ * 書き方は、ファイルの頭の説明を参照（別の名前に書いてから、rename で置き換える。読む側は、書きかけのファイルを読まない）
+ * @param {string} dataDir  データフォルダ
+ * @param {object} voice    書く声（ファイルの頭の「中身」の形）
+ */
+function writeVoice(dataDir, voice) {
+  withTempFile(dataDir, voice, (temp) => fs.renameSync(temp, getVoiceFile(dataDir)));
+}
+
+/**
+ * voice を一時ファイル（current-voice.json.（pid）.tmp）に書いてから、place(一時ファイル) で current-voice.json にする。
+ * place の結果を返す。終わったら（失敗しても）一時ファイルを消す（rename したあとは、もうないので何もしない）
+ */
+function withTempFile(dataDir, voice, place) {
   const temp = path.join(dataDir, `current-voice.json.${process.pid}.tmp`);
   fs.mkdirSync(dataDir, { recursive: true });
   // 前に同じ pid の処理が、current-voice.json を作ったあと一時ファイルを消す前に落ちていると、一時ファイルが current-voice.json と同じ中身を
@@ -81,7 +99,7 @@ function writeVoiceIfAbsent(dataDir, voice) {
   fs.rmSync(temp, { force: true });
   try {
     fs.writeFileSync(temp, `${JSON.stringify(voice, null, 2)}\n`);
-    return linkUnlessExists(temp, getVoiceFile(dataDir));
+    return place(temp);
   } finally {
     fs.rmSync(temp, { force: true });
   }
@@ -98,4 +116,4 @@ function linkUnlessExists(temp, file) {
   }
 }
 
-module.exports = { readVoice, hasVoiceFile, writeVoiceIfAbsent };
+module.exports = { readVoice, hasVoiceFile, writeVoiceIfAbsent, writeVoice };
