@@ -13,7 +13,7 @@
  *   SessionStart（session-start.js）           sweepOrphans()
  *   SessionEnd（session-end.js）               endWork()       読み上げの知らせが、Claude Code を閉じたときに止められて届かなかったときのため
  *   setup の一覧と status（setup.js）          keeperStatus()
- *   声を選ぶ画面（#29）                        startEngines()  渡したエンジンを、渡した順に 1 つずつ起動する（両方を起動するときは、
+ *   声を選ぶ画面の係（voice-picker.js。#29）  startEngines()  渡したエンジンを、渡した順に 1 つずつ起動する（両方を起動するときは、
  *                                                              AivisSpeech Engine を先に渡す。startEngines() の説明）。読み上げがオフでも起動する。
  *                                                              エンジンごとに、起動し終わるのを待て、画面を開いている間、見張り役に
  *                                                              つながったままにする（pick。つながっている間は、オフでも時間でも止まらない）
