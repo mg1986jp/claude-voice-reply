@@ -40,12 +40,12 @@ const GAP_COLUMNS = 2
 /**
  * 一覧の 1 行。見出しと案内は焦点に入らない。key のある行（キャラクター、OS の声、スタイル、戻る）は焦点に入る
  *   見出しの isLoading  エンジンが起動の途中か、OS の声の一覧を取っている途中（見出しの横で印を回す）。note は、見出しに添える言葉
- *   キャラクターの detail  選んでいる声のキャラクターなら、選んでいるスタイルの名前。ほかのキャラクターは ''
+ *   キャラクターの detail  選んでいる声のキャラクターなら、選んでいるスタイルの名前。ほかのキャラクターは null（スタイルの名前が空のときと分ける）
  */
 export type Row =
   | { kind: 'heading'; text: string; note: string | null; isLoading: boolean }
   | { kind: 'hint'; text: string }
-  | { kind: 'speaker'; key: string; engine: string; speaker: PickerSpeaker; detail: string; previewStyleId: number }
+  | { kind: 'speaker'; key: string; engine: string; speaker: PickerSpeaker; detail: string | null; previewStyleId: number }
   | { kind: 'os'; key: string; voice: PickerOsVoice; isCurrent: boolean }
   | { kind: 'style'; key: string; engine: string; style: PickerStyle; isCurrent: boolean }
   | { kind: 'back'; key: string }
@@ -155,7 +155,7 @@ export function characterRows(list: PickerList | null, query: string): Row[] {
         key: speakerKey(engine.engine, speaker),
         engine: engine.engine,
         speaker,
-        detail: current?.name ?? '',
+        detail: current?.name ?? null,
         // 焦点が当たったら、選んでいるスタイル（ほかのキャラクターは最初のスタイル）で試し聞きする
         previewStyleId: current?.id ?? speaker.styles[0]?.id ?? 0,
       })
@@ -178,7 +178,7 @@ export function characterRows(list: PickerList | null, query: string): Row[] {
  */
 export function voiceRowName(row: Extract<Row, { kind: 'speaker' | 'os' }>): { name: string; isCurrent: boolean } {
   if (row.kind === 'os') return { name: row.voice.displayName, isCurrent: row.isCurrent }
-  const isCurrent = row.detail !== ''
+  const isCurrent = row.detail !== null
   return { name: isCurrent ? `${row.speaker.name} (${row.detail})` : row.speaker.name, isCurrent }
 }
 
@@ -300,7 +300,7 @@ export function shouldPreview(origin: 'person' | 'plugin', element: string | nul
 
 /** 一覧が届いたときに、焦点を置く行（選んでいる声の行）。選んでいる声が一覧にないときは null */
 export function currentFocusKey(rows: readonly Row[]): string | null {
-  const current = rows.find(row => (row.kind === 'speaker' && row.detail !== '') || (row.kind === 'os' && row.isCurrent))
+  const current = rows.find(row => (row.kind === 'speaker' && row.detail !== null) || (row.kind === 'os' && row.isCurrent))
   return current !== undefined && isFocusRow(current) ? current.key : null
 }
 

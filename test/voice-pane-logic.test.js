@@ -67,24 +67,30 @@ test('characterRows: エンジンごとの見出し（表示名の終わりの E
   const rows = L.characterRows(list(), '');
   assert.deepEqual(briefs(rows), ['見出し AivisSpeech', K.mao, K.anna, '見出し VOICEVOX', K.zunda, '見出し OS の声', K.kyoko, K.otoya]);
   assert.deepEqual(rows[0], { kind: 'heading', text: 'AivisSpeech', note: null, isLoading: false });
-  assert.deepEqual(rows[1], { kind: 'speaker', key: K.mao, engine: 'aivisspeech', speaker: MAO, detail: '', previewStyleId: 11 });
+  assert.deepEqual(rows[1], { kind: 'speaker', key: K.mao, engine: 'aivisspeech', speaker: MAO, detail: null, previewStyleId: 11 });
   assert.deepEqual(rows[6], { kind: 'os', key: K.kyoko, voice: KYOKO, isCurrent: false });
   assert.equal(L.characterRows(list({ engines: [aivis({ displayName: 'Other Voice' })] }), '')[0].text, 'Other Voice', 'Engine で終わらない名前は、そのまま');
 });
 
-test('characterRows: 選んでいる声の行は、detail に選んでいるスタイルの名前を持ち、そのスタイルで試し聞きする。OS の声は isCurrent', () => {
+test('characterRows: 選んでいる声の行は、detail に選んでいるスタイルの名前を持ち、そのスタイルで試し聞きする。選んでいないキャラクターの detail は null。OS の声は isCurrent', () => {
   const rows = L.characterRows(list({ current: MAO_AMAAMA }), '');
   assert.deepEqual(rows[1], { kind: 'speaker', key: K.mao, engine: 'aivisspeech', speaker: MAO, detail: 'あまあま', previewStyleId: 12 });
-  assert.equal(rows[2].detail, '', 'ほかのキャラクター');
+  assert.equal(rows[2].detail, null, 'ほかのキャラクター');
   // [説明, 選んでいる声, まおの detail]
   const cases = [
-    ['エンジンが違う', { ...MAO_AMAAMA, engine: 'voicevox' }, ''],
-    ['uuid が違う', { ...MAO_AMAAMA, speakerUuid: 'other' }, ''],
-    ['選んだ声に uuid がない（OS の声から書き換えた current-voice.json など）', { ...MAO_AMAAMA, speakerUuid: null }, ''],
-    ['スタイルが一覧にない', { ...MAO_AMAAMA, styleId: 99 }, ''],
-    ['OS の声', KYOKO_CURRENT, ''],
+    ['エンジンが違う', { ...MAO_AMAAMA, engine: 'voicevox' }, null],
+    ['uuid が違う', { ...MAO_AMAAMA, speakerUuid: 'other' }, null],
+    ['選んだ声に uuid がない（OS の声から書き換えた current-voice.json など）', { ...MAO_AMAAMA, speakerUuid: null }, null],
+    ['スタイルが一覧にない', { ...MAO_AMAAMA, styleId: 99 }, null],
+    ['OS の声', KYOKO_CURRENT, null],
   ];
   for (const [label, current, detail] of cases) assert.equal(L.characterRows(list({ current }), '')[1].detail, detail, label);
+  // 名前が空のスタイル（エンジンの API の決まりでは、名前は文字列というだけで、空でもよい）を選んでいても、選んでいない声と分ける
+  const blank = { uuid: 'u-blank', name: '空の名前', styles: [{ id: 5, name: '' }] };
+  const blankRows = L.characterRows(list({ current: { engine: 'aivisspeech', speakerUuid: 'u-blank', styleId: 5 }, engines: [aivis({ speakers: [blank] })] }), '');
+  assert.equal(blankRows[1].detail, '', '名前が空のスタイル');
+  assert.deepEqual(L.voiceRowName(blankRows[1]), { name: '空の名前 ()', isCurrent: true });
+  assert.equal(L.currentFocusKey(blankRows), 'speaker:aivisspeech:u-blank', '一覧が届いたら、その行に焦点を置く');
   const os = L.characterRows(list({ current: KYOKO_CURRENT }), '');
   assert.deepEqual([os[6].isCurrent, os[7].isCurrent], [true, false]);
   const empty = { uuid: 'u-empty', name: '空', styles: [] };
