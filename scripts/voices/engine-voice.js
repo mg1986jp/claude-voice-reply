@@ -26,7 +26,8 @@
  *   takePlayer          再生のプロセスを受け取る（先に起動しておいた控え。lib/spare-players.js）。渡さなければ、読むたびに起動する
  *   firstSentenceCache  1 文目の WAV を取っておくもの（voices/preview-cache.js）。渡すと、1 文目は、取ってあれば作らずに鳴らし、
  *                       なければ作って取っておく。見分けに使うエンジンの版（/version）とユーザー辞書（/user_dict）を、
- *                       声の一覧（/speakers）と一緒に問い合わせる（取れなければ、取っておかずに作る）。canPlayAtOnce() で、取ってあるかを確かめられる
+ *                       声の一覧（/speakers）と一緒に問い合わせる（取れないとき、声の一覧が届いてから CACHE_FACTS_GRACE_MS のうちに
+ *                       届かないときは、取っておかずに作る）。canPlayAtOnce() で、取ってあるかを確かめられる
  *   activity            そのエンジンで、試し聞きの声を作っているかを数えるもの（voices/preview-prefetch.js の EngineActivity）。
  *                       作られたときに begin() し、最後の文を作り終えたとき（止められたとき、読み終えたとき、失敗したときも）に 1 回だけ end() する。
  *                       裏での用意が、試し聞きの頼みが来てから声を作り終えるまでの間は始めないため。文と文の間でエンジンが空いている間も
@@ -128,6 +129,14 @@ const LIST_TIMEOUT_MS = 10 * 1000;
  * 上限を過ぎたら、取っていないものとして扱う（声を選ぶ画面は、少し待ってから作る）
  */
 const CACHE_CHECK_TIMEOUT_MS = 300;
+
+/**
+ * 取っておく声の見分けに使う問い合わせ（/version と /user_dict）を、声の一覧（/speakers）が届いてから待つ上限。動いているエンジンは数ミリ秒で応答する。
+ * 上限を過ぎたら取りやめ、取っておかずに作って鳴らす（ユーザー辞書が応えないだけで、試し聞きが止まらないように）。
+ * 問い合わせを出したときからではなく、声の一覧が届いてから数える。エンジンが声のモデルを読み込んでいる間は、声の一覧も待たされる
+ * （2026-12-10 に AivisSpeech Engine で、読み込ませている 3.3 秒の間）ので、出したときから数えると、エンジンが忙しいだけで取っておけなくなるため
+ */
+const CACHE_FACTS_GRACE_MS = 300;
 
 /** 一時ファイルの WAV の名前 */
 const AUDIO_FILE_PATTERN = /^[0-9a-f-]{36}\.wav$/;
@@ -552,10 +561,21 @@ class EngineVoice {
    * firstSentenceCache を渡していないときと、エンジンの版かユーザー辞書を取れなかったときは null を返す
    */
   async #resolveTarget(signal) {
-    const [speakers, facts] = await Promise.all([
-      this.#request(`${this.#baseUrl}/speakers`, { signal }).then((response) => response.json()),
-      this.#cache === null ? null : this.#cacheFacts(signal),
-    ]);
+    // 見分けの問い合わせは、声の一覧と並べて出し、声の一覧が届いてから CACHE_FACTS_GRACE_MS のうちに届かなければ取りやめる
+    const late = new AbortController();
+    const asking = this.#cache === null ? Promise.resolve(null) : this.#cacheFacts(AbortSignal.any([signal, late.signal]));
+    let timer = null;
+    let speakers;
+    let facts;
+    try {
+      speakers = await this.#request(`${this.#baseUrl}/speakers`, { signal }).then((response) => response.json());
+      timer = setTimeout(() => late.abort(), CACHE_FACTS_GRACE_MS);
+      facts = await asking;
+    } finally {
+      clearTimeout(timer);
+      // 声の一覧を取れなかったときも、見分けの問い合わせを残さない
+      late.abort();
+    }
     const style = findStyle(this.#choices, speechStyles(speakers));
     if (style === undefined) throw new Error(`${this.#engine.displayName} に、読み上げに使える声が 1 つもない`);
     return {

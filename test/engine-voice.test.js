@@ -952,6 +952,51 @@ test('エンジンの版かユーザー辞書を取れないとき（失敗し�
   }
 });
 
+test('取っておく見分けの問い合わせ（/version か /user_dict）が、声の一覧が届いてから 300ms のうちに応えなければ、取りやめて、取っておかずに作って鳴らす', async (t) => {
+  for (const target of ['/version', '/user_dict']) {
+    const env = await setupPreview(t, { plan: { [target]: { other: hold } } });
+    assert.equal(await env.make().speak(PREVIEW_TEXT), SpeakOutcome.FINISHED, target);
+    await afterStore();
+    assert.equal(fs.existsSync(env.cacheDir), false, `${target}: 取っておかない`);
+    assert.deepEqual(env.played.map(({ text }) => text), [`WAV:${FIRST_SENTENCE}`, 'WAV:よろしくお願いします。'], target);
+    await h.waitFor(() => env.engine.aborted.length === 1, 5000, `${target}: 取りやめる`);
+    assert.equal(env.engine.aborted[0].path, target);
+    assert.equal(await env.make().storeFirstSentence(PREVIEW_TEXT), false, `${target}: storeFirstSentence() も取っておかない`);
+  }
+});
+
+test('取っておく見分けの問い合わせは、エンジンが忙しくて声の一覧と一緒に遅れたときは、待ってから取っておく（期限は、声の一覧が届いてから数える）', async (t) => {
+  // エンジンが声のモデルを読み込んでいる間のように、声の一覧もユーザー辞書も、300ms より長く待たされてから、同じころに届く
+  let open;
+  const opened = new Promise((resolve) => {
+    open = resolve;
+  });
+  const busy = (value) => ({ res }) => {
+    opened.then(() => answerJson(value)({ res }));
+  };
+  const env = await setupPreview(t, { plan: { '/speakers': { 1: busy(MAO_SPEAKERS) }, '/user_dict': { 1: busy({}) } } });
+  const speaking = env.make().speak(PREVIEW_TEXT);
+  await h.waitFor(() => env.engine.count('/user_dict') === 1, 5000, '問い合わせが届く');
+  // 問い合わせを出したときから数えると、期限を過ぎている
+  await h.sleep(400);
+  open();
+  assert.equal(await speaking, SpeakOutcome.FINISHED);
+  await afterStore();
+  assert.equal(await env.make().canPlayAtOnce(PREVIEW_TEXT), true, '取っておいた');
+});
+
+test('取っておく見分けの問い合わせを待っている間に kill() すると、声の一覧と一緒に取りやめて STOPPED', async (t) => {
+  const env = await setupPreview(t, { plan: { '/speakers': { 1: hold }, '/version': { 1: hold }, '/user_dict': { 1: hold } } });
+  const voice = env.make();
+  const speaking = voice.speak(PREVIEW_TEXT);
+  await h.waitFor(() => ['/speakers', '/version', '/user_dict'].every((target) => env.engine.count(target) === 1), 5000, '問い合わせが届く');
+  voice.kill();
+  assert.equal(await speaking, SpeakOutcome.STOPPED);
+  await h.waitFor(() => env.engine.aborted.length === 3, 5000, '取りやめる');
+  assert.deepEqual(env.engine.aborted.map(({ path: target }) => target).sort(), ['/speakers', '/user_dict', '/version']);
+  assert.deepEqual(env.played, [], '鳴らさない');
+});
+
 test('1 文目を作れなかったときは、取っておかない', async (t) => {
   const env = await setupPreview(t, { plan: { '/synthesis': { 1: fail(500) } } });
   assert.equal(await env.make().speak(PREVIEW_TEXT), SpeakOutcome.FAILED_BEFORE_START);
