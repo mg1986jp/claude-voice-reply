@@ -199,21 +199,22 @@ function speechStyles(speakers) {
 
 /**
  * エンジンの声の一覧（/speakers）を、声を選ぶ画面に出す形（キャラクターごとに、そのスタイルを並べたもの）にする。並びはエンジンが返した順。
- * スタイルは、読み上げに使えるもの（usableStyles()）で、名前が文字列のものだけを出す。名前が文字列でないキャラクターと、
- * 出せるスタイルが 1 つもないキャラクター（歌だけの声など）は出さない（画面に名前を出せず、選んでも読めないため）。
- * uuid は、文字列でなければ null（選んだ声の speakerUuid。なくても、スタイル ID で読める）
- * @returns {{ uuid: string|null, name: string, styles: { id: number, name: string }[] }[]}
+ * スタイルは、読み上げに使えるもの（usableStyles()）で、名前が文字列のものだけを出す。名前か UUID（speaker_uuid。画面がキャラクターを
+ * 見分ける key で、選んだ声の speakerUuid）が文字列でないキャラクターと、出せるスタイルが 1 つもないキャラクター（歌だけの声など）は
+ * 出さない（画面に名前を出せず、見分けられず、選んでも読めないため）。名前と UUID は、エンジンの API の決まり（AivisSpeech Engine と
+ * VOICEVOX ENGINE の OpenAPI の Speaker）で、どちらも必ずある文字列
+ * @returns {{ uuid: string, name: string, styles: { id: number, name: string }[] }[]}
  */
 function speakerList(speakers) {
   return arrayOrEmpty(speakers)
     .map((speaker) => ({
-      uuid: textOrNull(speaker?.speaker_uuid),
+      uuid: speaker?.speaker_uuid,
       name: speaker?.name,
       styles: usableStyles(speaker)
         .filter((style) => typeof style.name === 'string')
         .map((style) => ({ id: style.id, name: style.name })),
     }))
-    .filter((speaker) => typeof speaker.name === 'string' && speaker.styles.length > 0);
+    .filter((speaker) => typeof speaker.uuid === 'string' && typeof speaker.name === 'string' && speaker.styles.length > 0);
 }
 
 /**

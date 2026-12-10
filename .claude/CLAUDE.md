@@ -2,7 +2,7 @@
 
 ## 仕組み
 
-フックを6種類・7つ使います（`hooks/hooks.json`）。
+フックを6種類・8つと、声を選ぶ画面の mod を1つ使います（`hooks/hooks.json`）。
 
 | フック | スクリプト | 役割 |
 | :- | :- | :- |
@@ -10,6 +10,7 @@
 | UserPromptSubmit | `scripts/work-start.js` | 使う声のエンジンの見張り役に、作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する。取り残されたエンジン（Mac）があれば、先に片付ける（バックグラウンドで動く。何も出力しない） |
 | UserPromptExpansion（matcher `^voice-reply:toggle$`） | `scripts/toggle.js` | `/voice-reply:toggle` を受けて、オン・オフを切り替える。オフでは、見張り役が動かしているエンジンを全部止める |
 | UserPromptExpansion（matcher `^voice-reply:setup$`） | `scripts/setup.js` | `/voice-reply:setup` を受けて、読み上げエンジンの一覧・説明・進み具合を出す。`install` では、入れる処理（`scripts/setup-worker.js`）をフックから切り離して起動する |
+| UserPromptExpansion（matcher `^voice-reply:voice$`） | `scripts/voice-fallback.js` | `/voice-reply:voice` を、mod が受けなかったとき（v2.1.333 より古い版や、組織の設定で mod だけが動いていないとき）だけ受けて、声を選ぶ画面を開けない理由を1行で返す（v2.1.333 から v2.1.336 は、mod が受けて、同じ1行を返す）。`claude -p` では mod が受けてペインを置けないわけを返す。`--bare` では、フックは動かず、mod も（組織が管理するプラグインでなければ）読み込まれず、スキルの自動の読み込みも省かれるため、この案内は出ない可能性がある（`--plugin-dir` で読み込んだときは、スキルが1行を返す。通常インストールしたプラグインのスキルが読み込まれるかは、公式の資料に書かれていない。v2.1.341 では読み込まれなかった） |
 | PostToolUse | `scripts/record-touched-file.js` | Read・Edit・Write・NotebookEdit で扱ったファイルのパスを書き留める（バックグラウンドで動く。matcher でこの4つに絞る） |
 | Stop | `scripts/speak.js` | 返事を読み上げる（バックグラウンドで動く）。読む前に、書き留めたファイルから作業の場所を決め、使う声のエンジンを用意する（起動の途中なら待つ）。読み終わったら、見張り役に作業が終わったと知らせる |
 | SessionEnd | `scripts/session-end.js` | セッションが終わったとき（Claude Code を閉じた、`/clear`、`/resume` で移ったなど）に、すべての見張り役に作業が終わったと知らせる（Stop の読み上げが、Claude Code が終わるときに止められて、知らせが届かなかったときのため。async にしない。何も出力しない） |
@@ -22,8 +23,9 @@
 | `scripts/lib/terminal-copy-watcher.js` | 読み上げの間だけ、ターミナルでのコピーを見張る処理（Mac は `osascript`、Windows は Windows PowerShell の子プロセスで見張る）。ターミナルとして扱うアプリの一覧（`TERMINAL_APPS`）もここに置きます。アプリを足すときは、この一覧だけを直します |
 | `scripts/voices/` | 声ごとの読み上げ処理（OS の声は `mac-say.js`、`windows-sapi.js`、エンジンの声は `engine-voice.js`）と、倍率から OS の声の速さ（`say -r` の値、Rate）を引く表、速さの設定から1秒に読む文字数を見積もる処理。どの声で読むかは `index.js` で決めます。エンジンの声は、どのエンジンも `engine-voice.js` で読み、エンジンごとの違い（環境変数の名前、初期の声、速さの見積もり）は `scripts/engines/catalog.js` の `voice` から引きます（エンジンの名前で分ける書き方を入れない）。読み上げに使うスタイルの種類（`talk` と `streaming_talk`）は、どのエンジンも同じなので、表には持たず `engine-voice.js` の決まりにしています（根拠はコードの説明）。速さ（`VOICE_REPLY_ENGINE_SPEED`）と文と文の間（`VOICE_REPLY_PAUSE`）も、どのエンジンにも効く1つの設定です（エンジンごとの環境変数は、`VOICE_REPLY_（接頭辞）_URL` と `_STYLE` だけ）。OS の声を足すときは、ここにファイルを足して `index.js` で選べるようにします。1秒に読む文字数（`charsPerSecond()`）を持たない声では、時間の上限を設けません。声を選ぶ画面の OS の声の試し聞きは、`os-preview.js` が画面を開いたときに声ごとに WAV に書いておき（OS の声の `render()`）、先に起動しておいた再生のプロセスで鳴らします（say などは鳴り始めるまでに約2秒かかるため。測った値はファイルの頭の説明） |
 | `scripts/engines/` | 読み上げエンジンを入れる処理（`/voice-reply:setup`）と、プラグインの更新で表の版が上がったときの入れ替え（`replacer.js`。版の読み方と比べ方は `versions.js` で、engine-update も使う）と、自動で起動して止める処理（見張り役。`keeper.js`、入り口は `scripts/engine-keeper.js`、呼ぶ側は `keeper-client.js`、取り残しの記録は `keeper-record.js`。起動したエンジンの扱いは、入れる処理と同じ `launched-engine.js`）。`catalog.js` はエンジンごとの違いの表（版、配布物と sha256、ポート、uuid、要るもの、外に送るもの、ライセンス、読み上げの違い（`voice`）など）、`platforms.js` は OS ごとの違い（tar、パスの長さの上限、手で起動するコマンドの形）。止めるまでの時間（`idleMinutes`）と起動を待つ上限（`startWaitSeconds`）も `catalog.js` に持つ。エンジンを足すときや版を上げるときは `catalog.js` だけを直し、共通の処理に、エンジンの名前で分ける書き方を入れない。文はすべて `setup-text.js` に置く |
-| `skills/toggle/`、`skills/setup/` | `/voice-reply:toggle` と `/voice-reply:setup` コマンド。どちらも、フックの結果を Claude がそのまま見せるだけで、Claude はシェルを使わない |
-| `scripts/voice-picker.js` | 声を選ぶ画面（#29）の係。画面を開いている間だけ動き、1行の JSON で命令（`list`、`preview`、`save`、`close`）を受けて答える。エンジンを全部起動して声の一覧を出し、試し聞きを読み、選んだ声を書いて、使うエンジンだけを残す（命令と答えの形は、ファイルの頭の説明） |
+| `skills/toggle/`、`skills/setup/`、`skills/voice/` | `/voice-reply:toggle`、`/voice-reply:setup`、`/voice-reply:voice` コマンド。どれも、フックの結果を Claude がそのまま見せるだけで、Claude はシェルを使わない（`/voice-reply:voice` は、ふだんは mod が先に受けるので、スキルとフックは mod が動かないときだけ動く） |
+| `hooks/voice-pane.tsx`、`hooks/voice-pane-logic.ts`、`types/index.d.ts` | 声を選ぶ画面（#29）の mod。`/voice-reply:voice` をスキルより先に受けてペインを開き（mod が足すコマンドの名前には「:」を使えないため）、係（`scripts/voice-picker.js`）を起動してやり取りする。`voice-pane.tsx` は、描く・キー・焦点・係とのやり取りと、見出しの横で回す印のタイマー（`$.clock.every`）だけを持ち、判断（描く行の組み立て、行に描く名前、印を回すか、次の焦点、一覧が届いたあとの焦点と描く key、Esc で何をするか、ペインの幅、試し聞きと保存に送る声、出す文）は `voice-pane-logic.ts` の純粋な関数に置く（mod の TSX はカバレッジを測れず、ui.key はテストの道具から起こせないため）。`types/index.d.ts` は、mod が `$.state` に持つ値と係の答えの形の決まり（`plugin.json` の `types`）。Claude Code v2.1.337 以上で使う（係を起動する `$.process.open` は v2.1.336、一覧をスクロールさせる `overflowY="scroll"` は v2.1.337 から）。v2.1.333 から v2.1.336 は、mod を読み込むが機能が足りないので、mod が開く前に `$.session.version()` で版を確かめ、開かずに代わりのフックと同じ1行を返す（`voice-pane-logic.ts` の `PANE_MIN_VERSION`。版を上げるときは、`scripts/voice-fallback.js`、README、`skills/voice/SKILL.md` の版の文も合わせる）。v2.1.333 より古い版（矢印と Esc を受け取る ui.key がない）は、mod の仕組みがあっても、読み込むときの検査で ui.key を知らずにファイルごと断る（ふつうに入れたプラグインでは、そのわけはデバッグの記録にだけ出る。`--plugin-dir` で開くと会話にも出る）。そのときも読み上げのフックはふだんどおり動き、`/voice-reply:voice` には代わりのフックとスキルが1行で答える |
+| `scripts/voice-picker.js` | 声を選ぶ画面（#29）の係。画面を開いている間だけ動き、1行の JSON で命令（`list`、`preview`、`stop`、`save`、`close`）を受けて答える。エンジンを全部起動して声の一覧を出し、一番上のキャラクターの声を前もって読み込ませ、試し聞きを読み、選んだ声を書いて、使うエンジンだけを残す（命令と答えの形は、ファイルの頭の説明） |
 
 ### 読み上げエンジンの入れ方（`/voice-reply:setup`）
 
@@ -97,11 +99,12 @@ claude plugin validate ./voice-reply
 
 ## テストの流し方
 
-テストは、clone したフォルダの中で流す。`npm test` はテストだけを流し、`npm run test:coverage` はテストを流してカバレッジ（テストで通った行・分岐・関数の割合）も測る。
+テストは、clone したフォルダの中で流す。`npm test` はテストだけを流し、`npm run test:coverage` はテストを流してカバレッジ（テストで通った行・分岐・関数の割合）も測る。`npm run test:mod` は、声を選ぶ画面の mod のテスト（`hooks/*.test.tsx`）を、Claude Code のテストの道具（`claude plugin test .`）で流す。
 
 ```text
 npm test
 npm run test:coverage
+npm run test:mod
 ```
 
 `--` のあとに書いたオプションは、Node に渡る。たとえば、名前で絞って流す、lcov のファイルに書き出す。
@@ -111,18 +114,21 @@ npm test -- --test-name-pattern="テストの名前の一部"
 npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書き出すファイル）
 ```
 
-- 要るのは Node.js だけ。テストは Node の標準の機能（`node:test` と `node:assert`）だけで書いていて、`package.json` に依存がないので、`npm install` は要らない。
+- 要るのは Node.js だけ（`npm run test:mod` は、Claude Code も要る）。テストは Node の標準の機能（`node:test` と `node:assert`）だけで書いていて、`package.json` に依存がないので、`npm install` は要らない。
+- 声を選ぶ画面の判断（`hooks/voice-pane-logic.ts`）は、`test/voice-pane-logic.test.js` が Node の型を外す機能でそのまま `require` して確かめる（Node 22.18 から既定で動く。`npm test` の Node 24 以上で足りる）。
+- `npm run test:mod` は、mod（`hooks/voice-pane.tsx`）を Claude Code の中のテストの道具で動かす。係（`scripts/voice-picker.js`）は起動せず、テストが係の代わりに答える。ログインは要らない（ログインしていないホームと設定のフォルダで流して確かめた）。テストの道具から起こせないもの（ui.key、マウスのホイールとトラックパッドのスクロール、mod が `$.ui.focus` で置く焦点）は、`hooks/voice-pane.test.tsx` の頭の説明に書き、判断は `test/voice-pane-logic.test.js` で確かめる。カバレッジは測れない。
 - `npm test` は、Node.js 24 以上で流す。テストで使う `RegExp.escape` が、24 で入ったため。`npm test` と `npm run test:coverage` は `test/run.js` を呼び、`test/run.js` が `node --test` を起動する。`test/run.js` は、`--` のあとのオプションをテストのファイルの指定（`test/*.test.js`）より前に並べ、ファイルの指定は展開せずに渡して Node に展開させる（Node が展開するのは 21 から）。シェルを通さずに起動するので、Mac と Windows で同じに動く。
 - `package.json` のスクリプトは、テストのファイルの指定で終わらせない。npm は `--` のあとの引数をスクリプトの最後に付け足し、Node はファイルの指定より後ろにあるものをオプションとして読まないので、付け足したオプションが何も言われずに無視される（issue #21）。
 - ファイルの指定なしの `node --test` は使わない。Node は、場所の指定がないと `test/` の下の `.js` をすべて拾い、`test/fixtures/` の偽物のスクリプトまでテストとして流して失敗する。
 - `npm run test:coverage` は、Node.js 26.7 以上で流す。テストが一度も読み込まないファイルも表に出すオプション（`--test-coverage-include-all`）が、26.7.0 で入ったため。
 - PR では、GitHub Actions（`.github/workflows/test.yml`）が Mac（`macos-latest`）と Windows（`windows-latest`）で `npm run test:coverage` を流す。Node の版は開発用の PC と同じ 26.13.1 に固定しているので、PC の Node を上げるときは、ワークフローの `node-version` も合わせて上げる。
+- `npm run test:mod` は、同じワークフローの「plugin-test」のジョブが Linux で流す。Claude Code の版は、声を選ぶ画面に要る一番下の版（`hooks/voice-pane-logic.ts` の `PANE_MIN_VERSION`。今は v2.1.337）に固定し、その版で動くことを確かめる（mod の API とテストの道具が版で変わるため）。`PANE_MIN_VERSION` を上げるときは、手元でその版の `npm run test:mod` が通ることを確かめてから、ワークフローの版も合わせて上げる。手元の新しい版でも `npm run test:mod` を流す。
 - プラグイン本体は Node.js 18 以上で動くが、古い版でテストを動かす仕組み（テストのファイルを自分で探して並べ、Node に渡すスクリプトなど）は足さない。テストを流すのは開発する人だけなので、新しい版で流せば足りる。`test/run.js` はオプションの順番を並べ直すだけで、ファイルは Node に探させる。
 - Windows の PowerShell から流すときも、`npm test` と `npm run test:coverage` のままで動く。`--` も、引用符で囲まずにそのまま書いてよい（PowerShell 7 で確かめた）。
 - 名前で絞ると、当たるテストがないファイルも、ファイルごとに1件と数えられる（たとえば1件に絞ると、テストは1件だけ流れ、件数は `tests 18` と出る）。
 - `--test-reporter` を指定すると、画面の表示（spec）は出なくなる。画面にも出したいときは、`--test-reporter=spec --test-reporter-destination=stdout` も並べる。書き出す先に clone したフォルダの中のパスを書くと、git の追跡していないファイルとして残るので、フォルダの外に書くか、使い終えたら消す。
 - 待ち時間を確かめるテストがあるため、終わるまで20秒ほどかかる。すべて通ると、最後に `fail 0` と出る。
-- `npm run test:coverage` は、`scripts/` の下のファイルごとに、行・分岐・関数の割合を表で出す。テストが一度も読み込まないファイルも、行 0% で表に出る（分岐と関数は 100% と出るので、行の割合で気づく）。どれか1つでも100%を切ると、テストがすべて通っていても失敗し（終了コード 1）、`ℹ Error: 99.71% line coverage does not meet threshold of 100%.` のように、足りない項目ごとに1行出る。結果はファイルには書き出さない（書き出すときは、上の lcov の例のように `--` のあとで指定する）。
+- `npm run test:coverage` は、`scripts/` の下のファイルと `hooks/` の下の `.ts`（声を選ぶ画面の判断）ごとに、行・分岐・関数の割合を表で出す（mod の `.tsx` は Node で読み込めないので測らない）。テストが一度も読み込まないファイルも、行 0% で表に出る（分岐と関数は 100% と出るので、行の割合で気づく）。どれか1つでも100%を切ると、テストがすべて通っていても失敗し（終了コード 1）、`ℹ Error: 99.71% line coverage does not meet threshold of 100%.` のように、足りない項目ごとに1行出る。結果はファイルには書き出さない（書き出すときは、上の lcov の例のように `--` のあとで指定する）。
 - テストでは本物の声も音も出さない。声を出す子プロセス（`say`、PowerShell、`osascript`）は偽物にし、Mac として動いていることにするテストもあるので、Windows でも Mac 向けの処理まで確かめられる。
 - 読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE）は、テストの中で動く偽のエンジンを使う。本物のエンジンが動いている PC でも、本物にはつながない。
 - `/voice-reply:setup` のテストは、本物の GitHub やエンジンにつながず、何も落とさない。fetch の行き先を差し替え（`test/fixtures/route-fetch.js`）、GitHub への要求は偽の GitHub（`test/fixtures/fake-github.js`）に、エンジンのポートへの要求は偽のエンジンに届け、それ以外の行き先は、何も待ち受けていないポートに送る。tar とエンジンは偽の子プロセスにする。フック（`setup.js`）と入れる処理（`setup-worker.js`）は、偽の PC（`test/fixtures/fake-setup.js`。OS、CPU、ディスクの空き、メモリ、tar --version を決める）の上で起動する。
@@ -132,7 +138,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 
 ## カバレッジ
 
-- PR を作る前に、手元の PC で `npm run test:coverage` を流し、`scripts/` の行・分岐・関数がすべて100%であることを確かめる。100%を切ったまま PR を作らない。PR を作ったあとの push も、100%を確かめてから行う（PR への push で、GitHub Actions のチェックが動くため）。
+- PR を作る前に、手元の PC で `npm run test:coverage` を流し、`scripts/` と `hooks/` の `.ts` の行・分岐・関数がすべて100%であることを確かめる。100%を切ったまま PR を作らない。PR を作ったあとの push も、100%を確かめてから行う（PR への push で、GitHub Actions のチェックが動くため）。
 - 差分の合意を取る段階（プロダクトコードだけを先に push して、合意のあとでテストを書くとき）では、カバレッジが100%を切ったままブランチを push してよい。PR を作る前には100%にする。
 - Mac と Windows の両方の確かめは、GitHub Actions に任せる（分岐の数え方が OS で変わるため、片方だけでは足りない）。チェック「test-coverage (mac)」と「test-coverage (windows)」の両方が通らないと、main に merge できない（main のルールセット）。もう1台の PC で流し直さなくてよい。
 - チェックが落ちたら、Actions のログで落ちたテストか足りないカバレッジを見て直す。ルールセットを止めて merge しない。

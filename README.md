@@ -10,6 +10,7 @@ Claude Code の返事を声で読み上げるプラグインです。OS 標準�
 | :- | :- |
 | `/voice-reply:setup` | 読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE）を入れる（「[読み上げエンジンを入れる](#読み上げエンジンを入れる)」を参照） |
 | `/voice-reply:toggle` | 読み上げを止めたり、再開したりする（「[オン・オフ](#オンオフ)」を参照） |
+| `/voice-reply:voice` | 声を選ぶ画面を開く。読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE）の声と OS の声を上下の矢印で選び、焦点が当たった声で試し聞きできる。Enter で決めると、次の読み上げからその声で読む |
 
 ## できること
 
@@ -27,7 +28,7 @@ Claude Code の返事を声で読み上げるプラグインです。OS 標準�
 
 | もの | 内容 |
 | :- | :- |
-| Claude Code | v2.1.332 で動作を確認しています |
+| Claude Code | v2.1.333 以上。声を選ぶ画面（`/voice-reply:voice`）は v2.1.337 以上（それより古いと、画面だけ使えません） |
 | Node.js | 18 以上（Node に標準で入っている `fetch` を使うため）。`/voice-reply:setup` でエンジンを入れるときは 18.15 以上（ディスクの空きを確かめるのに使う `fs.statfsSync` が、18.15 から入ったため。古いと、空きを確かめられずに止まります）。`node` コマンドが PATH から使えること。npm パッケージは使いません |
 | Mac の声 | `say` コマンド（macOS に標準で入っています）と、日本語の声「Kyoko」。Kyoko が入っていないときは、システム設定の「アクセシビリティ」→「読み上げコンテンツ」で追加するか、`VOICE_REPLY_MAC_VOICE` で入っている声を指定してください |
 | Windows の声 | Windows PowerShell 5.1（Windows に標準で入っています）と、日本語の声「Microsoft Haruka Desktop」。Haruka が入っていないときは、入っている日本語の女性の声、なければ日本語の声に自動で切り替えます。`VOICE_REPLY_WIN_VOICE` で、入っているほかの声を指定することもできます |
@@ -359,7 +360,7 @@ setup で入れられないとき（7z を展開できない tar しかない Wi
 - **書かれないとき**：AivisSpeech Engine 以外のエンジンを入れたときに、`current-voice.json` がなくても、AivisSpeech Engine（アプリを含む）がそのとき応答していれば書きません。声を選んでいない人は AivisSpeech の声を聞いているので、今までの声のままにします（書くと、読み上げが、入れたエンジンの声に変わるため）
   - 入れたエンジンの声で読みたいとき：`VOICE_REPLY_ENGINE` で選びます（例：`VOICE_REPLY_ENGINE=voicevox`。「声と速さの変え方」を参照）。`/voice-reply:setup status` と一覧にも、この案内が出ます
 - **書けなかったとき**：理由を `/voice-reply:setup status` に出します。エンジンは入ったままで、読み上げは今までの声のまま続きます
-- **声を変える**：声を選ぶコマンドは、このあとの版で作ります。それまでは、環境変数で変えます（「声と速さの変え方」を参照）。環境変数は `current-voice.json` より先に効きます
+- **声を変える**：`/voice-reply:voice` の画面で声を選んで決めると、`current-voice.json` に書かれ、次の読み上げからその声で読みます（Claude Code v2.1.337 以上）。環境変数でも変えられます（「声と速さの変え方」を参照）。環境変数は `current-voice.json` より先に効きます
 - **声を選んでいないとき**：`current-voice.json` がないときや、読めないとき、形が合わないときは、声を選んでいないものとして扱います
 - **0.9.0 までのファイルの名前**：0.9.0 までは `voice.json` でした。0.10.0 からは古い名前のファイルを読まず、`current-voice.json` に移しもしません（残っていても使いません。要らなければ消してかまいません）
 

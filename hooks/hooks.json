@@ -1,5 +1,6 @@
 {
   "description": "Claude Code の返事を声で読み上げる",
+  "modules": ["./voice-pane.tsx"],
   "hooks": {
     "SessionStart": [
       {
@@ -45,6 +46,17 @@
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/setup.js"],
             "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "^voice-reply:voice$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/voice-fallback.js"],
+            "timeout": 10
           }
         ]
       }

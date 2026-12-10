@@ -6,6 +6,8 @@
  *     FAKE_STARTS        エンジンの名前ごとの startEngines() の結果（StartResult の値）の JSON。表にないエンジンは ready。
  *                        wait なら、取りやめる（signal）まで待って cancelled
  *     FAKE_KEEP_ONLY_MS  keepOnly() が終わるまでのミリ秒（初期値 0）
+ *     FAKE_KEEP_ONLY_AFTER_LIST  を付けると、keepOnly() は、係が問い合わせているエンジンの声の一覧が全部届き、係がそれを受け取り終えてから終わる
+ *                        （save か close の片付けの途中に一覧が届いたときを、時間に頼らずに起こす）
  * - fetch の行き先を差し替える（test/fixtures/route-fetch.js。本物のエンジンにつながないため）
  *     FAKE_ROUTES        origin から行き先の URL（偽のエンジン）への表の JSON
  *     FAKE_BLOCKED       表にない origin への要求を送る URL（何も待ち受けていない URL）
@@ -22,6 +24,8 @@
  *     { event: 'render', voice, text }    say -o で書いた
  *     { event: 'play', wav }              再生のプロセスが WAV を鳴らし始めた（中身）
  *     { event: 'stopPlaying' }            再生のプロセスを止めた
+ *     { event: 'listed', engine }         係が、エンジンの声の一覧（scripts/voices/engine-voice.js の listSpeakers()）を受け取った
+ *     { event: 'preload', engine, styleId }  係が、その声を前もって読み込ませた（engine-voice.js の createWithStyle() の preload()）
  * - FAKE_SIGTERM_ON_PLAY を付けると、WAV を鳴らし始めたときに、プロセスに SIGTERM が届いたことにする
  *   （Windows では外から送るとハンドラーが動かずに終わるため、process.emit で起こす）
  * - FAKE_STDOUT_ERROR を付けると、標準出力に最初に書いたあとで、標準出力の error を起こす（画面が先に閉じたとき）
@@ -38,6 +42,7 @@ const fake = require('./fake-spawn').install();
 const osascript = require('./fake-osascript');
 const { routedFetch } = require('./route-fetch');
 const keeperClient = require('../../scripts/engines/keeper-client');
+const engineVoice = require('../../scripts/voices/engine-voice');
 
 const env = process.env;
 const log = (event) => fs.appendFileSync(env.FAKE_LOG, `${JSON.stringify(event)}\n`);
@@ -65,9 +70,48 @@ keeperClient.startEngines = (engines, _dataDir, _env, signal) => {
   });
   return new Map(engines.map((engine) => [engine.name, startAs(lookup(starts, engine.name, 'ready'), signal)]));
 };
+// エンジンの声（係は engineVoice の関数を呼ぶたびに読むので、ここで差し替えたものを使う）
+/** 係が問い合わせた声の一覧が届き、受け取ったことを書き留め終えたら resolve するもの */
+const listing = [];
+const realCreate = engineVoice.create;
+engineVoice.create = (engine, ...rest) => {
+  const voice = realCreate(engine, ...rest);
+  const listSpeakers = voice.listSpeakers.bind(voice);
+  voice.listSpeakers = () => {
+    const speakers = listSpeakers();
+    listing.push(speakers.then(() => log({ event: 'listed', engine: engine.name })));
+    return speakers;
+  };
+  return voice;
+};
+const realCreateWithStyle = engineVoice.createWithStyle;
+engineVoice.createWithStyle = (engine, voiceEnv, styleId) => {
+  const voice = realCreateWithStyle(engine, voiceEnv, styleId);
+  const preload = voice.preload.bind(voice);
+  voice.preload = () => {
+    log({ event: 'preload', engine: engine.name, styleId });
+    return preload();
+  };
+  return voice;
+};
+
+/**
+ * keepOnly() が終わるのを待つもの。FAKE_KEEP_ONLY_AFTER_LIST なら、問い合わせている声の一覧が全部届くまで待ち、係がそれを受け取ったあとの
+ * 処理（一覧を書き換え、前もって読み込ませるかを決める）を終えるまで、もう 1 回り待つ
+ */
+const keepOnlyWaits = lookup(
+  {
+    true: async () => {
+      await Promise.all(listing);
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+  },
+  has('FAKE_KEEP_ONLY_AFTER_LIST'),
+  () => new Promise((resolve) => setTimeout(resolve, Number(env.FAKE_KEEP_ONLY_MS || 0))),
+);
 keeperClient.keepOnly = (_dataDir, keep, reason) => {
   log({ event: 'keepOnly', keep, reason });
-  return new Promise((resolve) => setTimeout(resolve, Number(env.FAKE_KEEP_ONLY_MS || 0)));
+  return keepOnlyWaits();
 };
 
 // エンジンへの要求
