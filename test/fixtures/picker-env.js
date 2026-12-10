@@ -26,6 +26,7 @@
  *     { event: 'stopPlaying' }            再生のプロセスを止めた
  *     { event: 'listed', engine }         係が、エンジンの声の一覧（scripts/voices/engine-voice.js の listSpeakers()）を受け取った
  *     { event: 'preload', engine, styleId }  係が、その声を前もって読み込ませた（engine-voice.js の createWithStyle() の preload()）
+ *     { event: 'sleep', ms }              係が、node:timers/promises の setTimeout() で待ち始めた（試し聞きを読み始めるまでの待ちは 150）
  * - FAKE_SIGTERM_ON_PLAY を付けると、WAV を鳴らし始めたときに、プロセスに SIGTERM が届いたことにする
  *   （Windows では外から送るとハンドラーが動かずに終わるため、process.emit で起こす）
  * - FAKE_STDOUT_ERROR を付けると、標準出力に最初に書いたあとで、標準出力の error を起こす（画面が先に閉じたとき）
@@ -35,6 +36,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const timersPromises = require('node:timers/promises');
 const { lookup } = require('../helpers');
 
 Object.defineProperty(process, 'platform', { value: process.env.FAKE_PLATFORM || 'darwin' });
@@ -46,6 +48,12 @@ const engineVoice = require('../../scripts/voices/engine-voice');
 
 const env = process.env;
 const log = (event) => fs.appendFileSync(env.FAKE_LOG, `${JSON.stringify(event)}\n`);
+// 待ち（係は読み込んだ時点で setTimeout を受け取るので、係より先に差し替える）
+const realSleep = timersPromises.setTimeout;
+timersPromises.setTimeout = (ms, ...rest) => {
+  log({ event: 'sleep', ms });
+  return realSleep(ms, ...rest);
+};
 const has = (name) => String(name in env);
 /** startEngines() の signal で取りやめたら resolve する */
 let markAborted;
@@ -85,8 +93,8 @@ engineVoice.create = (engine, ...rest) => {
   return voice;
 };
 const realCreateWithStyle = engineVoice.createWithStyle;
-engineVoice.createWithStyle = (engine, voiceEnv, styleId) => {
-  const voice = realCreateWithStyle(engine, voiceEnv, styleId);
+engineVoice.createWithStyle = (engine, voiceEnv, styleId, options) => {
+  const voice = realCreateWithStyle(engine, voiceEnv, styleId, options);
   const preload = voice.preload.bind(voice);
   voice.preload = () => {
     log({ event: 'preload', engine: engine.name, styleId });

@@ -247,6 +247,30 @@ test('previewRequest と shouldPreview: 声の行に焦点が移ったら試し�
   assert.deepEqual([L.shouldPreview('person', K.mao), L.shouldPreview('plugin', K.mao), L.shouldPreview('person', null)], [true, false, false]);
 });
 
+test('nearbyRequest: 焦点の近くの声を、すぐ下、すぐ上、2 つ下、2 つ上の順に並べる（上下 2 つまで）。見出しと ‹ 戻るは数えず、OS の声は数えるが送らない。焦点が声のない所か一覧にない key なら、一番上の声の上にあるものとする', () => {
+  assert.equal(L.NEARBY_REACH, 2);
+  // 声の行は、まお（11）、Anna（21）、ずんだもん（3）、Kyoko、Otoya の順（間に見出しがある）
+  const rows = L.characterRows(list(), '');
+  const aivisStyle = (styleId) => ({ engine: 'aivisspeech', styleId });
+  const ZUNDA_VOICE = { engine: 'voicevox', styleId: 3 };
+  // [説明, 焦点の key, 送る声]
+  const cases = [
+    ['一番上の声', K.mao, [aivisStyle(21), ZUNDA_VOICE]],
+    ['見出しをはさむ', K.anna, [ZUNDA_VOICE, aivisStyle(11)]],
+    ['下が OS の声', K.zunda, [aivisStyle(21), aivisStyle(11)]],
+    ['一番下の声', K.otoya, [ZUNDA_VOICE]],
+    ['検索欄', L.SEARCH_KEY, [aivisStyle(11), aivisStyle(21)]],
+    ['焦点がない', null, [aivisStyle(11), aivisStyle(21)]],
+    ['一覧にない key', 'speaker:aivisspeech:u-none', [aivisStyle(11), aivisStyle(21)]],
+  ];
+  for (const [label, key, voices] of cases) assert.deepEqual(L.nearbyRequest(rows, key), { type: 'nearby', voices }, label);
+
+  const styles = L.styleRows(list(), stylesView(), true);
+  assert.deepEqual(L.nearbyRequest(styles, L.BACK_KEY), { type: 'nearby', voices: [aivisStyle(11), aivisStyle(12)] }, '‹ 戻るは数えない');
+  assert.deepEqual(L.nearbyRequest(styles, K.amaama), { type: 'nearby', voices: [aivisStyle(11)] }, 'スタイルの一覧');
+  assert.deepEqual(L.nearbyRequest([], null), { type: 'nearby', voices: [] }, '行がない');
+});
+
 test('drawnKey、positionKey、rowKeyOf: 描く key は行の key に一覧の中の位置を付け、検索欄には付けない。描いた key から行の key に戻せる', () => {
   const rows = L.characterRows(list(), '');
   assert.equal(L.drawnKey(rows, K.anna), `${K.anna}@2`);

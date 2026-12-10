@@ -1,12 +1,12 @@
 /**
- * 声を選ぶ画面の OS の声の試し聞き（scripts/voices/os-preview.js）のテスト: 先に WAV に書く、温めておいた再生のプロセスで鳴らす、
- * 書き終える前に止めたとき、片付け、前に落ちた係が残したフォルダ
+ * 声を選ぶ画面の OS の声の試し聞き（scripts/voices/os-preview.js）のテスト: 先に WAV に書く、受け取った再生のプロセスで鳴らす、
+ * すぐ鳴らせるか、書き終える前に止めたとき、片付け、前に落ちた係が残したフォルダ
  *   node --test test/*.test.js
  *
  * 声も音も出さない。
  * - OS の声（render() を持つもの）は、このテストの偽物にする。書くのを頼まれたら、テストが write()（WAV を書いて true）か fail()（false）を
  *   呼ぶまで待つ
- * - 再生のプロセス（lib/wav-player.js の createWavPlayer()）は、os-preview.js が読み込む前に、このテストの偽物に差し替える。
+ * - 再生のプロセスは、OsPreviewAudio に渡す takePlayer()（係では lib/spare-players.js の take()）が、このテストの偽物を渡す。
  *   鳴らし方は、テストが playAs に入れた関数で決める
  *
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く）。
@@ -19,8 +19,8 @@ const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
-const wavPlayer = require('../scripts/lib/wav-player');
 const { SpeakOutcome } = require('../scripts/voices/engine-voice');
+const { OsPreviewAudio } = require('../scripts/voices/os-preview');
 
 /** 鳴らし方: 最後まで鳴らす */
 const PLAYED = () => Promise.resolve({ played: true, started: true });
@@ -29,11 +29,11 @@ const UNTIL_STOPPED = (player) => new Promise((resolve) => {
   player.onStop = () => resolve({ played: false, started: true });
 });
 
-/** 偽の再生のプロセス（作った順）。テストごとに空にする */
+/** 偽の再生のプロセス（渡した順）。テストごとに空にする */
 const players = [];
 /** 次に作る偽の再生のプロセスの play() の鳴らし方（(player, file) => Promise<{ played, started }>） */
 let playAs = PLAYED;
-/** 偽の createWavPlayer() が返すもの。null なら、再生のプロセスがない OS */
+/** 偽の takePlayer() が再生のプロセスを渡すか。false なら null を渡す（再生のプロセスがない OS） */
 let playerAvailable = true;
 
 function fakePlayer() {
@@ -52,9 +52,8 @@ function fakePlayer() {
   players.push(player);
   return player;
 }
-wavPlayer.createWavPlayer = () => h.lookup({ true: fakePlayer }, String(playerAvailable), () => null)();
-// 再生のプロセスを差し替えたあとに読み込む（os-preview.js は読み込んだ時点で createWavPlayer を受け取る）
-const { OsPreviewAudio } = require('../scripts/voices/os-preview');
+/** OsPreviewAudio に渡す takePlayer() */
+const takePlayer = () => h.lookup({ true: fakePlayer }, String(playerAvailable), () => null)();
 
 /** 試し聞きの文 */
 const textOf = (name) => `こんにちは、${name}です。`;
@@ -92,14 +91,14 @@ function setUp(t, { throws = [] } = {}) {
       });
     },
   });
-  const audio = new OsPreviewAudio({ parentDir, makeVoice });
+  const audio = new OsPreviewAudio({ parentDir, makeVoice, takePlayer });
   return { parentDir, dir: path.join(parentDir, `preview-${process.pid}`), audio, renders, renderOf: (name) => renders.find((render) => render.name === name) };
 }
 
 /** 頼まれた順に、書くのを頼まれた声の名前 */
 const renderedNames = (ctx) => ctx.renders.map((render) => render.name);
 
-test('prepare() は、声ごとの試し聞きを、並んだ順に 2 つずつ、preview-（pid）のフォルダの WAV に書き、再生のプロセスを 1 つ起動しておく', async (t) => {
+test('prepare() は、声ごとの試し聞きを、並んだ順に 2 つずつ、preview-（pid）のフォルダの WAV に書く。再生のプロセスは受け取らない', async (t) => {
   const ctx = setUp(t);
   const items = ['Kyoko', 'Otoya', 'Eddy'].map((name) => ({ name, text: textOf(name) }));
   ctx.audio.prepare(items);
@@ -113,39 +112,41 @@ test('prepare() は、声ごとの試し聞きを、並んだ順に 2 つずつ�
     ],
   );
   assert.equal(ctx.renders[0].signal.aborted, false);
-  assert.equal(players.length, 1, '再生のプロセスを 1 つ起動しておく');
+  assert.equal(players.length, 0, '再生のプロセスは、鳴らすときに受け取る');
   ctx.renders[0].write();
   await h.waitFor(() => ctx.renders.length === 3, 5000, '1 つ書き終えたら、次を書き始める');
   assert.equal(ctx.renderOf('Eddy').file, path.join(ctx.dir, '2.wav'));
-  // 同じ声をもう一度並べても、書き直さない。再生のプロセスも増やさない
+  // 同じ声をもう一度並べても、書き直さない
   ctx.audio.prepare(items);
   await h.sleep(20);
-  assert.deepEqual([ctx.renders.length, players.length], [3, 1]);
+  assert.equal(ctx.renders.length, 3);
   ctx.renderOf('Otoya').write();
   ctx.renderOf('Eddy').write();
   await ctx.audio.close();
 });
 
-test('voice() の speak() は、書いておいた WAV を、温めておいた再生のプロセスで鳴らして FINISHED。次のために、もう 1 つ起動しておき、使ったプロセスは閉じる', async (t) => {
+test('voice() の speak() は、書いておいた WAV を、そのとき受け取った再生のプロセスで鳴らして FINISHED し、使ったプロセスは閉じる。canPlayAtOnce() は、書き終えたら true', async (t) => {
   const ctx = setUp(t);
   ctx.audio.prepare([{ name: 'Kyoko', text: textOf('Kyoko') }]);
   await h.waitFor(() => ctx.renders.length === 1, 5000, '書き始める');
-  ctx.renders[0].write();
   const voice = ctx.audio.voice('Kyoko', textOf('Kyoko'));
+  assert.equal(await voice.canPlayAtOnce(textOf('Kyoko')), false, '書き終える前は、すぐには鳴らせない');
+  ctx.renders[0].write();
   assert.equal(voice.started, false, '鳴らす前');
   assert.equal(await voice.speak(), SpeakOutcome.FINISHED);
   assert.equal(voice.started, true);
-  const [warm, spare] = players;
-  assert.deepEqual(warm.files, [path.join(ctx.dir, '0.wav')], '温めておいたプロセスで鳴らす');
-  assert.equal(warm.closed, true, '鳴らし終えたら閉じる');
-  assert.deepEqual([players.length, spare.files, spare.closed], [2, [], false], '次のために、もう 1 つ起動しておく');
-  assert.equal(fs.readFileSync(warm.files[0], 'utf8'), 'WAV:Kyoko');
+  assert.equal(await voice.canPlayAtOnce(textOf('Kyoko')), true, '書き終えたら、すぐに鳴らせる');
+  assert.equal(await ctx.audio.voice('Kyoko', textOf('Kyoko')).canPlayAtOnce(textOf('Kyoko')), true, '同じ声の、あとで作った声も');
+  const [player] = players;
+  assert.deepEqual([players.length, player.files], [1, [path.join(ctx.dir, '0.wav')]], '受け取ったプロセスで鳴らす');
+  assert.equal(player.closed, true, '鳴らし終えたら閉じる');
+  assert.equal(fs.readFileSync(player.files[0], 'utf8'), 'WAV:Kyoko');
   await ctx.audio.close();
 });
 
 test('voice() は、まだ書き始めていない声なら、並んだ順を待たずにすぐ書き始め、書き終わるのを待ってから鳴らす。prepare() の前でも使える', async (t) => {
   const ctx = setUp(t);
-  // prepare() の前: 再生のプロセスは、鳴らすときに起動する
+  // prepare() の前
   const first = ctx.audio.voice('Eddy', textOf('Eddy'));
   const speaking = h.track(first.speak());
   await h.waitFor(() => ctx.renders.length === 1, 5000, 'すぐ書き始める');
@@ -173,14 +174,14 @@ test('voice() は、まだ書き始めていない声なら、並んだ順を待
 });
 
 test('speak() は、書けなかったとき（false、例外）と、再生のプロセスがない OS では FAILED_BEFORE_START。鳴らせなかったときは、鳴らし始めていれば FAILED、そうでなければ FAILED_BEFORE_START', async (t) => {
-  // [説明, 書き方（render を受け取る）, 鳴らし方, 再生のプロセスがあるか, 結果, 鳴らし始めたか]
+  // [説明, 書き方（render を受け取る）, 鳴らし方, 再生のプロセスがあるか, 結果, 鳴らし始めたか, そのあと canPlayAtOnce()]
   const cases = [
-    ['書けなかった', (render) => render.fail(), PLAYED, true, SpeakOutcome.FAILED_BEFORE_START, false],
-    ['再生のプロセスがない', (render) => render.write(), PLAYED, false, SpeakOutcome.FAILED_BEFORE_START, false],
-    ['鳴らし始めてから鳴らせなくなった', (render) => render.write(), () => Promise.resolve({ played: false, started: true }), true, SpeakOutcome.FAILED, true],
-    ['鳴らし始める前に鳴らせなかった', (render) => render.write(), () => Promise.resolve({ played: false, started: false }), true, SpeakOutcome.FAILED_BEFORE_START, false],
+    ['書けなかった', (render) => render.fail(), PLAYED, true, SpeakOutcome.FAILED_BEFORE_START, false, false],
+    ['再生のプロセスがない', (render) => render.write(), PLAYED, false, SpeakOutcome.FAILED_BEFORE_START, false, true],
+    ['鳴らし始めてから鳴らせなくなった', (render) => render.write(), () => Promise.resolve({ played: false, started: true }), true, SpeakOutcome.FAILED, true, true],
+    ['鳴らし始める前に鳴らせなかった', (render) => render.write(), () => Promise.resolve({ played: false, started: false }), true, SpeakOutcome.FAILED_BEFORE_START, false, true],
   ];
-  for (const [label, finish, play, available, outcome, started] of cases) {
+  for (const [label, finish, play, available, outcome, started, ready] of cases) {
     const ctx = setUp(t);
     playAs = play;
     playerAvailable = available;
@@ -190,6 +191,7 @@ test('speak() は、書けなかったとき（false、例外）と、再生の�
     finish(ctx.renders[0]);
     assert.equal(await speaking, outcome, label);
     assert.equal(voice.started, started, `${label}: started`);
+    assert.equal(await voice.canPlayAtOnce(), ready, `${label}: 書けなかった声は、すぐには鳴らせない`);
     await ctx.audio.close();
   }
   // render() が例外を投げたときも、書けなかったことにする
@@ -199,7 +201,7 @@ test('speak() は、書けなかったとき（false、例外）と、再生の�
   await throwing.audio.close();
 });
 
-test('kill() は、書き終わるのを待っている間なら、待つのをやめて STOPPED（温めておいた再生のプロセスを使わない）。鳴っている間なら、再生のプロセスごと止めて STOPPED。kill() のあとの speak() は STOPPED', async (t) => {
+test('kill() は、書き終わるのを待っている間なら、待つのをやめて STOPPED（再生のプロセスを受け取らない）。鳴っている間なら、再生のプロセスごと止めて STOPPED。kill() のあとの speak() は STOPPED', async (t) => {
   const ctx = setUp(t);
   ctx.audio.prepare([{ name: 'Kyoko', text: textOf('Kyoko') }]);
   await h.waitFor(() => ctx.renders.length === 1, 5000, '書き始める');
@@ -211,12 +213,12 @@ test('kill() は、書き終わるのを待っている間なら、待つのを�
   assert.equal(waiting.started, false);
   ctx.renders[0].write();
   await h.sleep(20);
-  assert.deepEqual([players.length, players[0].files], [1, []], '温めておいたプロセスを使わない');
+  assert.equal(players.length, 0, '再生のプロセスを受け取らない');
 
   playAs = UNTIL_STOPPED;
   const playing = ctx.audio.voice('Kyoko', textOf('Kyoko'));
   const sounding = playing.speak();
-  await h.waitFor(() => players[0].files.length === 1, 5000, '鳴らし始める');
+  await h.waitFor(() => players.some((player) => player.files.length === 1), 5000, '鳴らし始める');
   playing.kill();
   assert.equal(await sounding, SpeakOutcome.STOPPED, '鳴っている間');
   assert.equal(playing.started, true);
@@ -228,7 +230,7 @@ test('kill() は、書き終わるのを待っている間なら、待つのを�
   await ctx.audio.close();
 });
 
-test('close() は、書いている途中のものを取りやめ（signal）、待たせている再生のプロセスを閉じ、書き終わるのを待ってから、もう一度フォルダを消す。close() のあとの prepare() は何もせず、voice() は書かない', async (t) => {
+test('close() は、書いている途中のものを取りやめ（signal）、書き終わるのを待ってから、もう一度フォルダを消す。close() のあとの prepare() は何もせず、voice() は書かない（書き終えていた声は鳴らせる）', async (t) => {
   const ctx = setUp(t);
   ctx.audio.prepare(['Kyoko', 'Otoya', 'Eddy'].map((name) => ({ name, text: textOf(name) })));
   await h.waitFor(() => ctx.renders.length === 2, 5000, '書き始める');
@@ -236,7 +238,6 @@ test('close() は、書いている途中のものを取りやめ（signal）、
   await h.waitFor(() => ctx.renders.length === 3, 5000, '3 つ目を書き始める');
   const closing = h.track(ctx.audio.close());
   assert.deepEqual(ctx.renders.map(({ signal }) => signal.aborted), [true, true, true], '取りやめる');
-  assert.equal(players[0].closed, true, '待たせている再生のプロセスを閉じる');
   assert.equal(fs.existsSync(ctx.dir), false, 'すぐにフォルダを消す');
   await h.sleep(20);
   assert.equal(closing.settled, false, '書き終わるのを待つ');
@@ -248,10 +249,10 @@ test('close() は、書いている途中のものを取りやめ（signal）、
 
   ctx.audio.prepare([{ name: 'Ayumi', text: textOf('Ayumi') }]);
   assert.equal(await ctx.audio.voice('Haruka', textOf('Haruka')).speak(), SpeakOutcome.FAILED_BEFORE_START, 'close() のあとの voice()');
-  assert.deepEqual([ctx.renders.length, players.length], [3, 1], 'close() のあとは、書かず、再生のプロセスも起動しない');
-  // close() の前に書き終えていた声は、鳴らせる（そのあと、次のための再生のプロセスは起動しない）
+  assert.deepEqual([ctx.renders.length, players.length], [3, 0], 'close() のあとは書かない（書けなかった声は、再生のプロセスも受け取らない）');
+  // close() の前に書き終えていた声は、鳴らせる
   assert.equal(await ctx.audio.voice('Kyoko', textOf('Kyoko')).speak(), SpeakOutcome.FINISHED, 'close() の前に書き終えていた声');
-  assert.equal(players.length, 2);
+  assert.equal(players.length, 1);
 });
 
 test('close() は、フォルダを消せなくても reject しない（次に画面を開いたときに消す）', async (t) => {

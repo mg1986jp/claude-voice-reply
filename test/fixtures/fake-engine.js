@@ -6,10 +6,12 @@
  *     engine.requests     届いた要求（届いた順）: { path, n（その path への何回目か）, speaker, text, query（本文の JSON） }
  *     engine.aborted      応えずにいる間に、つないだ側が取りやめた要求（requests と同じもの）
  *     engine.count(path)  その path に届いた要求の数
+ *     engine.loaded       /initialize_speaker で読み込んだスタイル ID（文字列）
  *
  *   speakers  GET /speakers が返す一覧（初期値は まお／ノーマル だけ）
  *   uuid      GET /engine_manifest が返す uuid（初期値は AivisSpeech Engine の uuid）
  *   version   GET /version が返す版（初期値は、表の AivisSpeech Engine の版より 1 段古い版）
+ *   userDict  GET /user_dict が返すもの（初期値は {}）
  *   plan      path ごとに「何回目の要求に、どう応えるか」の表。表にない回は、ふつうに応える
  *               { '/synthesis': { 2: fail(500) } }   2 回目だけ失敗を返す
  *               { '/version': { other: hold } }       いつも応えずに止めておく
@@ -20,7 +22,9 @@
  *   GET  /engine_manifest  { uuid, name: 'Fake Engine' }
  *   POST /audio_query  { accent_phrases: [], speedScale: 1, text }（本物にはない text を入れて、synthesis に読む文章を伝える）
  *   POST /synthesis    「WAV:<audio_query の text>」というバイト列（本物の WAV ではない。偽の再生で、どの文かを見分けるため）
- *   POST /initialize_speaker  中身のない 204（声を前もって読み込んだことにする）
+ *   POST /initialize_speaker  中身のない 204（声を前もって読み込んだことにする。そのスタイルを読み込んだものとして覚える）
+ *   GET  /is_initialized_speaker  そのスタイルを /initialize_speaker で読み込んだか（true か false）
+ *   GET  /user_dict    ユーザー辞書（userDict。初期値は {}）
  *
  *   closedUrl()  何も待ち受けていない URL（エンジンが動いていないとき）
  */
@@ -50,7 +54,12 @@ const ANSWERS = {
     res.writeHead(200, { 'Content-Type': 'audio/wav' });
     res.end(Buffer.from(`WAV:${record.query.text}`, 'utf8'));
   },
-  '/initialize_speaker': ({ res }) => res.writeHead(204).end(),
+  '/initialize_speaker': ({ res, record, engine }) => {
+    engine.loaded.add(record.speaker);
+    res.writeHead(204).end();
+  },
+  '/is_initialized_speaker': ({ res, record, engine }) => sendJson(res, engine.loaded.has(record.speaker)),
+  '/user_dict': ({ res, userDict }) => sendJson(res, userDict),
 };
 const notFound = ({ res }) => res.writeHead(404).end();
 
@@ -74,12 +83,16 @@ async function readBody(req) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function startFakeEngine(t, { speakers = DEFAULT_SPEAKERS, plan = {}, uuid = AIVISSPEECH_UUID, version = olderVersion(AIVISSPEECH.version) } = {}) {
+async function startFakeEngine(
+  t,
+  { speakers = DEFAULT_SPEAKERS, plan = {}, uuid = AIVISSPEECH_UUID, version = olderVersion(AIVISSPEECH.version), userDict = {} } = {},
+) {
   const counts = {};
   const engine = {
     url: '',
     requests: [],
     aborted: [],
+    loaded: new Set(),
     count: (target) => engine.requests.filter((request) => request.path === target).length,
   };
   const server = http.createServer(async (req, res) => {
@@ -96,7 +109,7 @@ async function startFakeEngine(t, { speakers = DEFAULT_SPEAKERS, plan = {}, uuid
     engine.requests.push(record);
     const calls = lookup(plan, url.pathname, {});
     const answer = lookup(calls, record.n, lookup(calls, 'other', lookup(ANSWERS, url.pathname, notFound)));
-    answer({ res, record, engine, speakers, uuid, version });
+    answer({ res, record, engine, speakers, uuid, version, userDict });
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
