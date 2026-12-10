@@ -335,7 +335,7 @@ function run(argv) {
  * holdDeviceMs は、MAC_PLAY_SCRIPT に引数で渡す（ファイルの頭の説明）
  */
 class OsascriptPlayer extends PersistentPlayer {
-  constructor({ holdDeviceMs = 0 } = {}) {
+  constructor({ holdDeviceMs }) {
     super({
       command: 'osascript',
       args: ['-l', 'JavaScript', '-e', MAC_PLAY_SCRIPT, String(holdDeviceMs)],

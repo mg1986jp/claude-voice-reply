@@ -267,18 +267,26 @@ export function pressAction(row: FocusRow, list: PickerList | null): PressAction
   }
 }
 
-/** 焦点が当たったときに試し聞きする声。焦点に入らない行と、戻る行は null */
-export function previewVoice(row: Row | undefined): PickerVoice | null {
+/** 声の行（キャラクター、OS の声、スタイル）の key と、焦点が当たったときに試し聞きする声 */
+type VoiceRow = { key: string; voice: PickerVoice }
+
+/** 声の行なら、その key と試し聞きする声。焦点に入らない行と、戻る行は null */
+function voiceRowOf(row: Row | undefined): VoiceRow | null {
   switch (row?.kind) {
     case 'speaker':
-      return { engine: row.engine, styleId: row.previewStyleId }
+      return { key: row.key, voice: { engine: row.engine, styleId: row.previewStyleId } }
     case 'os':
-      return { engine: 'os', osVoice: row.voice.name }
+      return { key: row.key, voice: { engine: 'os', osVoice: row.voice.name } }
     case 'style':
-      return { engine: row.engine, styleId: row.style.id }
+      return { key: row.key, voice: { engine: row.engine, styleId: row.style.id } }
     default:
       return null
   }
+}
+
+/** 焦点が当たったときに試し聞きする声。焦点に入らない行と、戻る行は null */
+export function previewVoice(row: Row | undefined): PickerVoice | null {
+  return voiceRowOf(row)?.voice ?? null
 }
 
 /** 焦点が移ったときに、係に送る命令（試し聞きするか、止めるか） */
@@ -305,15 +313,16 @@ export type NearbyRequest = { type: 'nearby'; voices: PickerVoice[] }
  * key は焦点の行の key。声のない所（検索欄、‹ 戻る）か null なら、一覧の一番上の声より上にあるものとする（どちらも一覧の上にある）
  */
 export function nearbyRequest(rows: readonly Row[], key: string | null): NearbyRequest {
-  const voiceRows = rows.filter(row => previewVoice(row) !== null)
-  const at = voiceRows.findIndex(row => isFocusRow(row) && row.key === key)
-  const order: Row[] = []
+  // 声の行だけにする（ここで、key と声を持つ形に決まる）
+  const voiceRows = rows.map(voiceRowOf).filter((row): row is VoiceRow => row !== null)
+  const at = voiceRows.findIndex(row => row.key === key)
+  const voices: PickerVoice[] = []
   for (let distance = 1; distance <= NEARBY_REACH; distance++) {
-    const below = voiceRows[at + distance]
-    if (below !== undefined) order.push(below)
-    if (at - distance >= 0) order.push(voiceRows[at - distance])
+    // すぐ下、すぐ上の順。一覧の端を越えたところは undefined
+    for (const near of [voiceRows[at + distance], voiceRows[at - distance]]) {
+      if (near !== undefined && near.voice.engine !== 'os') voices.push(near.voice)
+    }
   }
-  const voices = order.map(previewVoice).filter((voice): voice is PickerVoice => voice !== null && voice.engine !== 'os')
   return { type: 'nearby', voices }
 }
 
