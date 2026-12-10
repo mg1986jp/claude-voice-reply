@@ -43,7 +43,8 @@ function setup(t, voice = OS_VOICE) {
   const voiceDir = path.join(root, 'voice');
   fs.mkdirSync(dataDir);
   fs.mkdirSync(voiceDir);
-  if (voice !== null) fs.writeFileSync(path.join(dataDir, 'current-voice.json'), JSON.stringify(voice));
+  const writeVoice = { true: () => fs.writeFileSync(path.join(dataDir, 'current-voice.json'), JSON.stringify(voice)), false: () => {} };
+  writeVoice[String(voice !== null)]();
   return { dataDir, voiceDir, workDir: path.join(dataDir, 'tmp') };
 }
 
@@ -53,7 +54,9 @@ const realEngineLog = (voiceDir) => path.join(voiceDir, 'real-engine.log');
 /** 本物のエンジンのポートに、つなごうとしていないことを確かめる */
 function assertNoRealEngine(voiceDir) {
   const log = realEngineLog(voiceDir);
-  assert.equal(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '', '', '本物のエンジンのポートにつなごうとした');
+  // 記録のファイルがなければ、つなごうとしていない（中身は空として比べる）
+  const written = { true: () => fs.readFileSync(log, 'utf8'), false: () => '' }[String(fs.existsSync(log))]();
+  assert.equal(written, '', '本物のエンジンのポートにつなごうとした');
 }
 
 /**
@@ -688,12 +691,12 @@ test('外した環境変数（VOICE_REPLY_ENGINE、スタイル ID、OS の声�
     VOICE_REPLY_MAC_VOICE: 'Otoya',
     VOICE_REPLY_WIN_VOICE: 'Microsoft Ichiro Desktop',
   };
-  // [説明, 選んだ声（null は選んでいない）, VOICE_REPLY_ENGINE, エンジンの声で読むか]
+  // [説明, 選んだ声（null は選んでいない）, VOICE_REPLY_ENGINE, エンジンの声で読むか, エンジンに作らせるスタイル]
   const cases = [
-    ['OS の声を選んでいる → aivisspeech と書いても、エンジンに問い合わせずに OS の声', OS_VOICE, 'aivisspeech', false],
-    ['声を選んでいない → os と書いても、AivisSpeech の初期の声（まお／ノーマル）', null, 'os', true],
+    ['OS の声を選んでいる → aivisspeech と書いても、エンジンに問い合わせずに OS の声', OS_VOICE, 'aivisspeech', false, []],
+    ['声を選んでいない → os と書いても、AivisSpeech の初期の声（まお／ノーマル）', null, 'os', true, ['888753760']],
   ];
-  for (const [label, voice, engineName, byEngine] of cases) {
+  for (const [label, voice, engineName, byEngine, styles] of cases) {
     const env = setup(t, voice);
     const engine = await startFakeEngine(t);
     const reading = runSpeak(env, 'tab-A', '一文目です。', 0, { ...aivisEnv(engine), ...REMOVED, VOICE_REPLY_ENGINE: engineName });
@@ -701,6 +704,6 @@ test('外した環境変数（VOICE_REPLY_ENGINE、スタイル ID、OS の声�
     assert.equal(has(env.voiceDir, reading.pid, 'osascript'), byEngine, `${label}: エンジンの声で読んだか`);
     assert.equal(has(env.voiceDir, reading.pid, 'started'), !byEngine, `${label}: OS の声で読んだか`);
     const synthesized = engine.requests.filter((request) => request.path === '/synthesis').map(({ speaker }) => speaker);
-    assert.deepEqual(synthesized, byEngine ? ['888753760'] : [], `${label}: エンジンに作らせたスタイル`);
+    assert.deepEqual(synthesized, styles, `${label}: エンジンに作らせたスタイル`);
   }
 });

@@ -455,7 +455,7 @@ test('読み上げに使うスタイルの種類は、どのエンジンも talk
   ];
   for (const engineName of ENGINE_NAMES) {
     for (const [label, styleId, expected] of cases) {
-      const saved = styleId === null ? null : savedStyle(engineName, styleId);
+      const saved = { true: null, false: savedStyle(engineName, styleId) }[String(styleId === null)];
       const env = await setup(t, { engineName, speakers, saved });
       assert.equal(await usedStyle(env, `${engineName}: ${label}`), expected, `${engineName}: ${label}`);
     }

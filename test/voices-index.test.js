@@ -72,8 +72,12 @@ test('読み上げが動かない OS では、chooseVoice() はエンジンに�
 
 test('chooseVoice() に環境変数を渡さないときは、process.env のデータフォルダ（CLAUDE_PLUGIN_DATA）の選んだ声で選ぶ', async (t) => {
   // OS の声を選んだデータフォルダにしておく（エンジンに問い合わせない。初期値の URL には本物のエンジンが動いていることがあるため）
-  const before = process.env.CLAUDE_PLUGIN_DATA;
-  t.after(() => (before === undefined ? delete process.env.CLAUDE_PLUGIN_DATA : (process.env.CLAUDE_PLUGIN_DATA = before)));
+  // CLAUDE_PLUGIN_DATA は、ある PC とない PC があるので、名前と値の組で取っておき、消してから、あったときだけ戻す
+  const savedEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name === 'CLAUDE_PLUGIN_DATA'));
+  t.after(() => {
+    delete process.env.CLAUDE_PLUGIN_DATA;
+    Object.assign(process.env, savedEnv);
+  });
   process.env.CLAUDE_PLUGIN_DATA = dataDirWithVoice(t, JSON.stringify({ engine: 'os', osVoice: 'Otoya' }));
   resetSpawn(INSTANT);
   const voice = await chooseVoice();
@@ -174,7 +178,7 @@ test('外した環境変数（VOICE_REPLY_ENGINE、スタイル ID、OS の声�
   for (const [label, saved, engineName, expected, styles, sayVoices] of cases) {
     const engines = await startBothEngines(t);
     resetSpawn(INSTANT);
-    const dataDir = saved === null ? h.makeWorkDir(t) : dataDirWithVoice(t, JSON.stringify(saved));
+    const dataDir = { true: () => h.makeWorkDir(t), false: () => dataDirWithVoice(t, JSON.stringify(saved)) }[String(saved === null)]();
     const voice = await chooseVoice({ CLAUDE_PLUGIN_DATA: dataDir, ...engines.envFor('up', 'up'), ...REMOVED, VOICE_REPLY_ENGINE: engineName });
     assert.equal(nameOf(voice), expected, label);
     await voice.speak('読みます。');

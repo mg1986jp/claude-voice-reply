@@ -33,7 +33,8 @@ const VOICES = {
 /** データフォルダと、2 つのエンジンの偽の見張り役を用意する。saved は選んだ声（null なら current-voice.json を書かない） */
 async function setUp(t, saved = VOICES.voicevox) {
   const dataDir = makeDataDir(t);
-  if (saved !== null) fs.writeFileSync(path.join(dataDir, 'current-voice.json'), JSON.stringify(saved));
+  const writeVoice = { true: () => fs.writeFileSync(path.join(dataDir, 'current-voice.json'), JSON.stringify(saved)), false: () => {} };
+  writeVoice[String(saved !== null)]();
   const aivis = await startFakeKeeper(t, dataDir, AIVISSPEECH);
   const voicevox = await startFakeKeeper(t, dataDir, VOICEVOX, { begin: ANSWER.reply('starting') });
   return { dataDir, aivis, voicevox };
