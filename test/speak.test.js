@@ -3,8 +3,9 @@
  *   node --test test/*.test.js
  *
  * speak.js に渡す環境変数からは、PC に設定された voice-reply の設定（VOICE_REPLY_*）を取り除き、テストに要る値だけを入れる。
- * VOICE_REPLY_ENGINE は初めから os にする（本物の AivisSpeech Engine が動いている PC でも、本物の声を出さないため）。
- * AivisSpeech で読むテストは、テストの中で動く偽のエンジン（test/fixtures/fake-engine.js）につなぐ。
+ * データフォルダには、初めから OS の声を選んでおく（current-voice.json。本物の AivisSpeech Engine が動いている PC でも、エンジンに問い合わせないため）。
+ * AivisSpeech で読むテストは、声を選ばずに（初期の AivisSpeech Engine）、テストの中で動く偽のエンジン（test/fixtures/fake-engine.js）につなぐ。
+ * どの speak.js も、本物のエンジンのポートにはつながせず（test/fixtures/no-real-engine.js）、終わったときに、つなごうとしていないことを確かめる。
  * 思いがけない例外は、test/fixtures/acquire-rejects.js で起こす。
  * 作業の場所のテストで書き留める「触ったファイル」は、ホームの下の、ないパス（ファイルは作らない）。
  */
@@ -27,35 +28,56 @@ const FAKE_SAY = path.join(__dirname, 'fixtures', 'fake-say.js');
 const PLATFORM = path.join(__dirname, 'fixtures', 'platform.js');
 const ACQUIRE_REJECTS = path.join(__dirname, 'fixtures', 'acquire-rejects.js');
 const SOCKET_ROUTES = path.join(__dirname, 'fixtures', 'socket-routes.js');
+const NO_REAL_ENGINE = path.join(__dirname, 'fixtures', 'no-real-engine.js');
 
-/** データフォルダと、偽の声の印を書くフォルダを用意する */
-function setup(t) {
+/** 初めから選んでおく声（OS の声。Mac の初期の声） */
+const OS_VOICE = { engine: 'os', osVoice: 'Kyoko' };
+
+/**
+ * データフォルダと、偽の声の印を書くフォルダを用意する。
+ * voice は、選んでおく声（current-voice.json の中身）。null なら選ばない（初期の AivisSpeech Engine で読む）
+ */
+function setup(t, voice = OS_VOICE) {
   const root = h.makeWorkDir(t);
   const dataDir = path.join(root, 'data');
   const voiceDir = path.join(root, 'voice');
   fs.mkdirSync(dataDir);
   fs.mkdirSync(voiceDir);
+  if (voice !== null) fs.writeFileSync(path.join(dataDir, 'current-voice.json'), JSON.stringify(voice));
   return { dataDir, voiceDir, workDir: path.join(dataDir, 'tmp') };
+}
+
+/** 本物のエンジンにつなごうとした記録（test/fixtures/no-real-engine.js が書く）。偽の声の印と同じフォルダに置く */
+const realEngineLog = (voiceDir) => path.join(voiceDir, 'real-engine.log');
+
+/** 本物のエンジンのポートに、つなごうとしていないことを確かめる */
+function assertNoRealEngine(voiceDir) {
+  const log = realEngineLog(voiceDir);
+  assert.equal(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '', '', '本物のエンジンのポートにつなごうとした');
 }
 
 /**
  * speak.js を Stop フックとして起動し、フックの入力として input（文字列）をそのまま渡す。
- * fixtures は、偽の声と一緒に読み込む道具。終わったら終了コードで resolve する
+ * fixtures は、偽の声と一緒に読み込む道具。終わったら、本物のエンジンにつなごうとしていないことを確かめて、終了コードで resolve する
  */
 function startSpeak({ dataDir, voiceDir }, input, extraEnv = {}, fixtures = []) {
-  const child = spawn(process.execPath, ['--require', FAKE_SAY, ...fixtures.flatMap((fixture) => ['--require', fixture]), SPEAK], {
+  const requires = [FAKE_SAY, NO_REAL_ENGINE, ...fixtures].flatMap((fixture) => ['--require', fixture]);
+  const child = spawn(process.execPath, [...requires, SPEAK], {
     env: {
       ...h.envWithoutVoiceReply(),
       CLAUDE_PLUGIN_DATA: dataDir,
       FAKE_VOICE_DIR: voiceDir,
       FAKE_VOICE_MS: '0',
-      VOICE_REPLY_ENGINE: 'os',
+      REAL_ENGINE_LOG: realEngineLog(voiceDir),
       ...extraEnv,
     },
     stdio: ['pipe', 'ignore', 'ignore'],
   });
   child.stdin.end(input);
-  const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+  const exited = new Promise((resolve) => child.on('close', (code) => resolve(code))).then((code) => {
+    assertNoRealEngine(voiceDir);
+    return code;
+  });
   return { pid: child.pid, exited };
 }
 
@@ -73,8 +95,8 @@ const content = (voiceDir, pid, name) => has(voiceDir, pid, name) && fs.readFile
 const timers = (voiceDir, pid) => JSON.parse(fs.readFileSync(marker(voiceDir, pid, 'timers'), 'utf8'));
 /** 読み上げの時間の上限のタイマー（上限はいつも 30 秒以上。fetch が中で作る短いタイマーなどは除く） */
 const limitTimers = (voiceDir, pid) => timers(voiceDir, pid).filter((delay) => delay >= 30000);
-/** AivisSpeech で読ませるときの環境変数 */
-const aivisEnv = (engine) => ({ VOICE_REPLY_ENGINE: 'auto', VOICE_REPLY_AIVIS_URL: engine.url });
+/** AivisSpeech で読ませるときの環境変数（声を選ばずに用意したデータフォルダで、偽のエンジンにつなぐ） */
+const aivisEnv = (engine) => ({ VOICE_REPLY_AIVIS_URL: engine.url });
 
 test('同じタブの新しい返事が来ると、前の読み上げは自分の声を止めて終わり、新しい返事が読まれる', async (t) => {
   const env = setup(t);
@@ -264,7 +286,7 @@ test('読んでいる途中でオフにされても、最後まで読む', async
 });
 
 test('AivisSpeech で読むときは、文に取りかかるたびに、その文の文字数で上限のタイマーを測り直す', async (t) => {
-  const env = setup(t);
+  const env = setup(t, null);
   const engine = await startFakeEngine(t);
   const reading = runSpeak(env, 'tab-A', '一文目です。二文目は少し長い文章です。', 0, aivisEnv(engine));
 
@@ -279,7 +301,7 @@ test('AivisSpeech で読むときは、文に取りかかるたびに、その�
 });
 
 test('AivisSpeech が 1 文目を鳴らす前に失敗して OS の声に切り替えたら、上限を OS の声の速さで、全体の文字数に測り直す', async (t) => {
-  const env = setup(t);
+  const env = setup(t, null);
   const engine = await startFakeEngine(t, { plan: { '/audio_query': { 1: fail(500) } } });
   const reading = runSpeak(env, 'tab-A', '一文目です。二文目は少し長い文章です。', 0, aivisEnv(engine));
 
@@ -292,11 +314,13 @@ test('AivisSpeech が 1 文目を鳴らす前に失敗して OS の声に切り�
 });
 
 test('声を選んでいる最中（エンジンの応えを待っている間）に同じタブの新しい返事が来たら、選び終えても読まずに終わる', async (t) => {
-  const env = setup(t);
+  const env = setup(t, null);
   const engine = await startFakeEngine(t, { plan: { '/version': { other: hold } } });
   const first = runSpeak(env, 'tab-A', '前の返事', 300, aivisEnv(engine));
   await h.waitFor(() => engine.count('/version') === 1, 5000, '前の返事が、エンジンに問い合わせている');
 
+  // 新しい返事は、OS の声ですぐに読む（前の返事は、選んだ声をもう読み終えて、エンジンに問い合わせている）
+  fs.writeFileSync(path.join(env.dataDir, 'current-voice.json'), JSON.stringify(OS_VOICE));
   const second = runSpeak(env, 'tab-A', '新しい返事', 300);
   assert.equal(await first.exited, 0, '前の読み上げは、エンジンを待つのをやめたあと（1.5 秒）、読まずに自分で終わる');
   assert.equal(await second.exited, 0);
@@ -418,12 +442,18 @@ test('古くなった書き留めと場所は、読み上げの最後（読み�
 test('読み上げが動かない OS では、順番待ちにも入らずに、何もせずに終わる', (t) => {
   const env = setup(t);
   // OS は test/fixtures/platform.js で linux にする（声を出す前に終わるので、偽の声は使わない）
-  const result = spawnSync(process.execPath, ['--require', PLATFORM, SPEAK], {
-    env: { ...h.envWithoutVoiceReply(), CLAUDE_PLUGIN_DATA: env.dataDir, FAKE_PLATFORM: 'linux', VOICE_REPLY_ENGINE: 'os' },
+  const result = spawnSync(process.execPath, ['--require', PLATFORM, '--require', NO_REAL_ENGINE, SPEAK], {
+    env: {
+      ...h.envWithoutVoiceReply(),
+      CLAUDE_PLUGIN_DATA: env.dataDir,
+      FAKE_PLATFORM: 'linux',
+      REAL_ENGINE_LOG: realEngineLog(env.voiceDir),
+    },
     input: JSON.stringify({ session_id: 'tab-A', last_assistant_message: '<speak>読まない返事</speak>', cwd: '' }),
   });
   assert.equal(result.status, 0);
   assert.equal(fs.existsSync(env.workDir), false, '順番待ちのフォルダも作らない');
+  assertNoRealEngine(env.voiceDir);
 });
 
 test('順番待ちの間（声を選ぶ前）に SIGTERM を受けたら、何も読まずに終わり、ほかのタブのロックに触らない', async (t) => {
@@ -628,14 +658,13 @@ test('思いがけない例外が起きても、何も読まずに終了コー�
 });
 
 test('使う声のエンジンの見張り役がいれば、読み上げの間つながったままにし、読み終わったら切って、作業が終わったと知らせる', async (t) => {
-  // データフォルダは、ソケットのパスの上限（103 バイト）に収まる短い名前にする
-  const env = { ...setup(t), dataDir: makeDataDir(t) };
+  // データフォルダは、ソケットのパスの上限（103 バイト）に収まる短い名前にする。声は選ばない（初期の AivisSpeech Engine で読む）
+  const env = { ...setup(t, null), dataDir: makeDataDir(t) };
   const engine = await startFakeEngine(t);
   const keeper = await startFakeKeeper(t, env.dataDir, findEngine('aivisspeech'), { hold: ANSWER.send('ready') });
   const input = JSON.stringify({ session_id: 'tab-A', last_assistant_message: '<speak>一文目です。</speak>', cwd: '' });
   // speak.js は Mac として動く（test/fixtures/fake-say.js）ので、Mac のソケットのパスにつなぐ。そのつなぐ先を偽の見張り役に向ける
   const extraEnv = {
-    VOICE_REPLY_ENGINE: 'aivisspeech',
     VOICE_REPLY_AIVIS_URL: engine.url,
     FAKE_SOCKET_ROUTES: JSON.stringify(macRoutes(env.dataDir)),
   };
@@ -649,4 +678,29 @@ test('使う声のエンジンの見張り役がいれば、読み上げの間�
   assert.ok(started <= at && at <= Date.now(), `返事が終わった時刻（${at}）`);
   assert.equal(holdAt, at, 'hold と end に同じ時刻を付ける');
   await h.waitFor(() => keeper.closed.some((message) => message.type === 'hold'), 5000, '読み終わったら hold を切る');
+});
+
+test('外した環境変数（VOICE_REPLY_ENGINE、スタイル ID、OS の声の名前）を書いても効かず、選んだ声（current-voice.json）で読む', async (t) => {
+  // VOICE_REPLY_ENGINE のほかの、外した環境変数
+  const REMOVED = {
+    VOICE_REPLY_AIVIS_STYLE: '888753762',
+    VOICE_REPLY_VOICEVOX_STYLE: '1',
+    VOICE_REPLY_MAC_VOICE: 'Otoya',
+    VOICE_REPLY_WIN_VOICE: 'Microsoft Ichiro Desktop',
+  };
+  // [説明, 選んだ声（null は選んでいない）, VOICE_REPLY_ENGINE, エンジンの声で読むか]
+  const cases = [
+    ['OS の声を選んでいる → aivisspeech と書いても、エンジンに問い合わせずに OS の声', OS_VOICE, 'aivisspeech', false],
+    ['声を選んでいない → os と書いても、AivisSpeech の初期の声（まお／ノーマル）', null, 'os', true],
+  ];
+  for (const [label, voice, engineName, byEngine] of cases) {
+    const env = setup(t, voice);
+    const engine = await startFakeEngine(t);
+    const reading = runSpeak(env, 'tab-A', '一文目です。', 0, { ...aivisEnv(engine), ...REMOVED, VOICE_REPLY_ENGINE: engineName });
+    assert.equal(await reading.exited, 0, label);
+    assert.equal(has(env.voiceDir, reading.pid, 'osascript'), byEngine, `${label}: エンジンの声で読んだか`);
+    assert.equal(has(env.voiceDir, reading.pid, 'started'), !byEngine, `${label}: OS の声で読んだか`);
+    const synthesized = engine.requests.filter((request) => request.path === '/synthesis').map(({ speaker }) => speaker);
+    assert.deepEqual(synthesized, byEngine ? ['888753760'] : [], `${label}: エンジンに作らせたスタイル`);
+  }
 });

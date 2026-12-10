@@ -636,7 +636,7 @@ test('close と、標準入力が閉じたときは、選んである声で読�
     ['VOICEVOX の声を選んである（close）', zunda, {}, (picker) => picker.send({ type: 'close' }), 'voicevox'],
     ['OS の声を選んである（標準入力が閉じた）', { engine: 'os', osVoice: 'Kyoko' }, {}, (picker) => picker.end(), null],
     ['声を選んでいない（初期のエンジン）', null, {}, (picker) => picker.end(), 'aivisspeech'],
-    ['VOICE_REPLY_ENGINE で決めている', { engine: 'os', osVoice: 'Kyoko' }, { VOICE_REPLY_ENGINE: 'voicevox' }, (picker) => picker.send({ type: 'close' }), 'voicevox'],
+    ['外した VOICE_REPLY_ENGINE を書いても、選んである声で決める', { engine: 'os', osVoice: 'Kyoko' }, { VOICE_REPLY_ENGINE: 'voicevox' }, (picker) => picker.send({ type: 'close' }), null],
   ];
   for (const [label, current, env, finish, keep] of cases) {
     const ctx = await setUp(t);

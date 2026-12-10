@@ -37,8 +37,10 @@ const aivisspeech = { create: (env) => engineVoice.create(findEngine('aivisspeec
 const ENGINE_NAMES = ['aivisspeech', 'voicevox'];
 /** そのエンジンの URL の環境変数の名前（VOICE_REPLY_AIVIS_URL、VOICE_REPLY_VOICEVOX_URL） */
 const urlEnv = (engineName) => `VOICE_REPLY_${findEngine(engineName).voice.envPrefix}_URL`;
-/** そのエンジンのスタイル ID の環境変数の名前（VOICE_REPLY_AIVIS_STYLE、VOICE_REPLY_VOICEVOX_STYLE） */
+/** 外したスタイル ID の環境変数の名前（VOICE_REPLY_AIVIS_STYLE、VOICE_REPLY_VOICEVOX_STYLE。書いても効かないことを確かめる） */
 const styleEnv = (engineName) => `VOICE_REPLY_${findEngine(engineName).voice.envPrefix}_STYLE`;
+/** そのエンジンのスタイル ID だけが分かる、選んだ声（current-voice.json。話者とスタイルの名前はない） */
+const savedStyle = (engineName, styleId) => ({ engine: engineName, speakerUuid: null, styleId, speakerName: null, styleName: null, osVoice: null });
 
 const { SpeakOutcome } = aivisspeech;
 
@@ -145,18 +147,18 @@ test('1 文を鳴らしている間に、次の文を作る（onSegment を渡�
   assert.deepEqual(listDir(env.audioDir), []);
 });
 
-test('設定のスタイルがエンジンに入っていれば、それを使い、入っていなければ入っている声の最初のスタイル（読み上げ用のもの）を使う', async (t) => {
-  // [説明, エンジンの声の一覧, VOICE_REPLY_AIVIS_STYLE, 使うスタイル ID]
+test('選んだスタイル（選んでいなければ初期の声）がエンジンに入っていれば、それを使い、入っていなければ入っている声の最初のスタイル（読み上げ用のもの）を使う', async (t) => {
+  // [説明, エンジンの声の一覧, 選んだ声, 使うスタイル ID]
   const cases = [
-    ['設定（初期値のまお／ノーマル）が入っていれば、それを使う', [{ styles: [{ id: 1, type: 'talk' }, { id: 888753760, type: 'talk' }] }], undefined, '888753760'],
-    ['設定したスタイル（負の数の ID）が入っていれば、それを使う', [{ styles: [{ id: 1 }, { id: -5 }] }], '-5', '-5'],
-    ['入っていなければ、最初の声の最初のスタイル', [{ styles: [{ id: 5, type: 'talk' }] }, { styles: [{ id: 6, type: 'talk' }] }], undefined, '5'],
-    ['歌の種類（sing）のスタイルは飛ばす', [{ styles: [{ id: 7, type: 'sing' }, { id: 8, type: 'talk' }] }], undefined, '8'],
-    ['type のないスタイルは、読み上げ用として扱う', [{ styles: [{ id: 9 }] }], undefined, '9'],
-    ['形のおかしい声とスタイルは飛ばす', [null, { name: 'styles なし' }, { styles: 'x' }, { styles: [null, { id: '10' }, { id: 1.5 }, { id: 11 }] }], undefined, '11'],
+    ['選んでいなくて、初期の声（まお／ノーマル）が入っていれば、それを使う', [{ styles: [{ id: 1, type: 'talk' }, { id: 888753760, type: 'talk' }] }], null, '888753760'],
+    ['選んだスタイル（負の数の ID）が入っていれば、それを使う', [{ styles: [{ id: 1 }, { id: -5 }] }], savedStyle('aivisspeech', -5), '-5'],
+    ['入っていなければ、最初の声の最初のスタイル', [{ styles: [{ id: 5, type: 'talk' }] }, { styles: [{ id: 6, type: 'talk' }] }], null, '5'],
+    ['歌の種類（sing）のスタイルは飛ばす', [{ styles: [{ id: 7, type: 'sing' }, { id: 8, type: 'talk' }] }], null, '8'],
+    ['type のないスタイルは、読み上げ用として扱う', [{ styles: [{ id: 9 }] }], null, '9'],
+    ['形のおかしい声とスタイルは飛ばす', [null, { name: 'styles なし' }, { styles: 'x' }, { styles: [null, { id: '10' }, { id: 1.5 }, { id: 11 }] }], null, '11'],
   ];
-  for (const [label, speakers, style, expected] of cases) {
-    const env = await setup(t, { speakers, env: { VOICE_REPLY_AIVIS_STYLE: style } });
+  for (const [label, speakers, saved, expected] of cases) {
+    const env = await setup(t, { speakers, saved });
     assert.equal(await env.voice.speak('読みます。'), SpeakOutcome.FINISHED, label);
     const used = env.engine.requests.filter((request) => request.path !== '/speakers').map(({ speaker }) => speaker);
     assert.deepEqual(used, [expected, expected], label);
@@ -375,24 +377,21 @@ test('読むもの（文字か数字）がない文章は、エンジンに問�
   }
 });
 
-test('VOICE_REPLY_AIVIS_STYLE は整数（負の数も）だけを使い、それ以外は初期値の 888753760（まお／ノーマル）にする', async (t) => {
-  // 最初のスタイルを 1000 にしておく（設定のスタイルが入っていないと、1000 を使う）
-  const env = await setup(t, { speakers: [{ styles: [{ id: 1000 }, { id: 12 }, { id: -5 }, { id: 7 }, { id: 888753760 }] }] });
-  // [VOICE_REPLY_AIVIS_STYLE, 使うスタイル ID]
-  const cases = [
-    ['12', '12'],
-    ['-5', '-5'],
-    [' 7 ', '7'],
-    ['1.5', '888753760'],
-    ['abc', '888753760'],
-    ['', '888753760'],
-    [undefined, '888753760'],
-    ['9007199254740993', '888753760'], // Number で正確に表せない大きさ
-  ];
-  for (const [style, expected] of cases) {
-    const voice = aivisspeech.create({ CLAUDE_PLUGIN_DATA: env.dataDir, VOICE_REPLY_AIVIS_URL: env.engine.url, VOICE_REPLY_AIVIS_STYLE: style });
-    assert.equal(await voice.speak('読みます。'), SpeakOutcome.FINISHED, String(style));
-    assert.equal(env.engine.requests.at(-1).speaker, expected, String(style));
+test('外したスタイル ID の環境変数（VOICE_REPLY_AIVIS_STYLE、VOICE_REPLY_VOICEVOX_STYLE）は、書いても読まず、選んだ声か初期の声を使う', async (t) => {
+  for (const engineName of ENGINE_NAMES) {
+    const defaultId = findEngine(engineName).voice.defaultStyleId;
+    // 最初のスタイルを 1000 にし、環境変数に書くスタイル（12）と初期の声も入れておく
+    const speakers = [{ speaker_uuid: 'speaker-uuid', styles: [{ id: 1000 }, { id: 12 }, { id: defaultId }] }];
+    // [説明, 選んだ声, 環境変数, 使うスタイル ID]
+    const cases = [
+      ['選んでいなければ、初期の声', null, { [styleEnv(engineName)]: '12' }, String(defaultId)],
+      ['選んでいれば、選んだスタイル', savedStyle(engineName, 1000), { [styleEnv(engineName)]: '12' }, '1000'],
+      ['ほかのエンジンの名前の環境変数も読まない', null, { VOICE_REPLY_AIVIS_STYLE: '12', VOICE_REPLY_VOICEVOX_STYLE: '12' }, String(defaultId)],
+    ];
+    for (const [label, saved, styleSettings, expected] of cases) {
+      const env = await setup(t, { engineName, speakers, saved, env: styleSettings });
+      assert.equal(await usedStyle(env, `${engineName}: ${label}`), expected, `${engineName}: ${label}`);
+    }
   }
 });
 
@@ -443,20 +442,21 @@ test('読み上げに使うスタイルの種類は、どのエンジンも talk
       ],
     },
   ];
-  // [説明, スタイル ID の環境変数, 使うスタイル ID]
+  // [説明, 選んだスタイル ID, 使うスタイル ID]
   const cases = [
-    ['設定がなければ、歌の種類と知らない種類を飛ばした、最初の読み上げ用のスタイル（streaming_talk）', undefined, '201'],
-    ['streaming_talk のスタイルを設定すれば、それ', '201', '201'],
-    ['talk のスタイルを設定すれば、それ', '202', '202'],
-    ['type のないスタイルを設定すれば、talk として、それ', '203', '203'],
-    ['sing のスタイルを設定しても使わず、最初の読み上げ用のスタイル', '6000', '201'],
-    ['singing_teacher のスタイルを設定しても使わない', '6001', '201'],
-    ['frame_decode のスタイルを設定しても使わない', '6002', '201'],
-    ['知らない種類のスタイルを設定しても使わない', '200', '201'],
+    ['選んでいなければ、歌の種類と知らない種類を飛ばした、最初の読み上げ用のスタイル（streaming_talk）', null, '201'],
+    ['streaming_talk のスタイルを選べば、それ', 201, '201'],
+    ['talk のスタイルを選べば、それ', 202, '202'],
+    ['type のないスタイルを選べば、talk として、それ', 203, '203'],
+    ['sing のスタイルを選んでも使わず、最初の読み上げ用のスタイル', 6000, '201'],
+    ['singing_teacher のスタイルを選んでも使わない', 6001, '201'],
+    ['frame_decode のスタイルを選んでも使わない', 6002, '201'],
+    ['知らない種類のスタイルを選んでも使わない', 200, '201'],
   ];
   for (const engineName of ENGINE_NAMES) {
-    for (const [label, style, expected] of cases) {
-      const env = await setup(t, { engineName, speakers, env: { [styleEnv(engineName)]: style } });
+    for (const [label, styleId, expected] of cases) {
+      const saved = styleId === null ? null : savedStyle(engineName, styleId);
+      const env = await setup(t, { engineName, speakers, saved });
       assert.equal(await usedStyle(env, `${engineName}: ${label}`), expected, `${engineName}: ${label}`);
     }
     assert.deepEqual(
@@ -537,22 +537,20 @@ test('このエンジンの声を選んでいるときは、保存したスタ�
   const noUuid = { name: 'UUID のない人', speaker_uuid: null, styles: [{ name: 'ノーマル', id: 50, type: 'streaming_talk' }] };
   const speakers = [other, zundamon];
   const saved = { engine: 'voicevox', speakerUuid: 'zundamon-uuid', styleId: 22, speakerName: 'ずんだもん', styleName: 'ささやき', osVoice: null };
-  // [説明, 声の一覧, 選んだ声, VOICE_REPLY_VOICEVOX_STYLE, 使うスタイル ID]
+  // [説明, 声の一覧, 選んだ声, 使うスタイル ID]
   const cases = [
-    ['保存したスタイル ID があれば、それ', speakers, saved, undefined, '22'],
-    ['ID がなければ、同じ話者で同じ名前のスタイル', speakers, { ...saved, styleId: 999 }, undefined, '22'],
-    ['同じ名前もなければ、同じ話者の最初のスタイル', speakers, { ...saved, styleId: 999, styleName: 'ないもの' }, undefined, '1'],
-    ['保存した名前がないときは、名前で探さず、同じ話者の最初のスタイル', speakers, { ...saved, styleId: 999, styleName: null }, undefined, '1'],
-    ['話者もいなければ、エンジンの初期の声', speakers, { ...saved, styleId: 999, speakerUuid: 'gone' }, undefined, '3'],
-    ['保存した UUID がないときは、UUID のない声と取り違えず、エンジンの初期の声', [noUuid, ...speakers], { ...saved, styleId: 999, speakerUuid: null }, undefined, '3'],
-    ['初期の声もなければ、最初のスタイル', [other], { ...saved, styleId: 999 }, undefined, '100'],
-    ['スタイル ID の環境変数は、選んだ声より先に効く', speakers, saved, '1', '1'],
-    ['環境変数のスタイルがなければ、選んだ声ではなく、エンジンの初期の声', speakers, saved, '999', '3'],
-    ['ほかのエンジンの声を選んでいるときは、その声を使わず、このエンジンの初期の声', speakers, { ...saved, engine: 'aivisspeech' }, undefined, '3'],
-    ['OS の声を選んでいるときは、このエンジンの初期の声', speakers, { engine: 'os', osVoice: 'Kyoko' }, undefined, '3'],
+    ['保存したスタイル ID があれば、それ', speakers, saved, '22'],
+    ['ID がなければ、同じ話者で同じ名前のスタイル', speakers, { ...saved, styleId: 999 }, '22'],
+    ['同じ名前もなければ、同じ話者の最初のスタイル', speakers, { ...saved, styleId: 999, styleName: 'ないもの' }, '1'],
+    ['保存した名前がないときは、名前で探さず、同じ話者の最初のスタイル', speakers, { ...saved, styleId: 999, styleName: null }, '1'],
+    ['話者もいなければ、エンジンの初期の声', speakers, { ...saved, styleId: 999, speakerUuid: 'gone' }, '3'],
+    ['保存した UUID がないときは、UUID のない声と取り違えず、エンジンの初期の声', [noUuid, ...speakers], { ...saved, styleId: 999, speakerUuid: null }, '3'],
+    ['初期の声もなければ、最初のスタイル', [other], { ...saved, styleId: 999 }, '100'],
+    ['ほかのエンジンの声を選んでいるときは、その声を使わず、このエンジンの初期の声', speakers, { ...saved, engine: 'aivisspeech' }, '3'],
+    ['OS の声を選んでいるときは、このエンジンの初期の声', speakers, { engine: 'os', osVoice: 'Kyoko' }, '3'],
   ];
-  for (const [label, list, savedVoice, style, expected] of cases) {
-    const env = await setup(t, { engineName: 'voicevox', speakers: list, saved: savedVoice, env: { VOICE_REPLY_VOICEVOX_STYLE: style } });
+  for (const [label, list, savedVoice, expected] of cases) {
+    const env = await setup(t, { engineName: 'voicevox', speakers: list, saved: savedVoice });
     assert.equal(await usedStyle(env, label), expected, label);
   }
 });
@@ -784,10 +782,10 @@ test('listSpeakers() は、エンジンの /speakers を speakerList() の形で
   assert.equal(await closed.listSpeakers(), null, '応答しない');
 });
 
-test('createWithStyle() は、渡したスタイル ID だけで読む（環境変数のスタイルも、選んだ声も見ない）。エンジンにそのスタイルがなければ、ほかのスタイルで読まずに FAILED_BEFORE_START', async (t) => {
+test('createWithStyle() は、渡したスタイル ID だけで読む（選んだ声は見ない）。エンジンにそのスタイルがなければ、ほかのスタイルで読まずに FAILED_BEFORE_START', async (t) => {
   const speakers = [{ name: 'まお', speaker_uuid: 'fake-mao', styles: [{ name: 'ノーマル', id: 888753760 }, { name: 'あまあま', id: 888753761 }] }];
   const env = await setup(t, { speakers });
-  const settings = { CLAUDE_PLUGIN_DATA: env.dataDir, [urlEnv('aivisspeech')]: env.engine.url, [styleEnv('aivisspeech')]: '888753760' };
+  const settings = { CLAUDE_PLUGIN_DATA: env.dataDir, [urlEnv('aivisspeech')]: env.engine.url };
   const voice = engineVoice.createWithStyle(findEngine('aivisspeech'), settings, 888753761);
   assert.equal(await usedStyle({ voice, engine: env.engine }, 'あまあま'), '888753761');
 

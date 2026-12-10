@@ -1,0 +1,29 @@
+/**
+ * テスト用: 本物の読み上げエンジン（表の port。AivisSpeech Engine は 10101、VOICEVOX ENGINE は 50021）につながせない（node --require で読み込む）
+ *
+ * 手元の PC（127.0.0.1、localhost、::1）の、表のエンジンのポートへのつなぎは、つながずに失敗させ（ECONNREFUSED）、
+ * つなごうとした先を、環境変数 REAL_ENGINE_LOG のファイルに 1 行ずつ書き足す。テストは、このファイルができていないことを確かめる
+ * （本物のエンジンが動いている PC でも、テストが本物に声を作らせないため）。
+ * fetch も http も、net.Socket の connect() でつなぐので、ここを差し替えれば、どの道でもつながらない。
+ * 偽のエンジン（fake-engine.js）は空いているポートで、見張り役はソケットのパスで待ち受けるので、ここでは止めない
+ */
+'use strict';
+
+const fs = require('node:fs');
+const net = require('node:net');
+const { ENGINES } = require('../../scripts/engines/catalog');
+
+const PORTS = new Set(ENGINES.map((engine) => engine.port));
+const LOCAL_HOSTS = new Set([undefined, 'localhost', '127.0.0.1', '::1', '[::1]']);
+const connect = net.Socket.prototype.connect;
+
+net.Socket.prototype.connect = function connectUnlessRealEngine(...args) {
+  // net.connect() は、引数をそろえた配列（[options, callback]）を 1 つ渡す。socket.connect(port, host) と呼ばれることもある
+  const first = Array.isArray(args[0]) ? args[0][0] : args[0];
+  const target = typeof first === 'object' && first !== null ? first : { port: first, host: args[1] };
+  if (!PORTS.has(Number(target.port)) || !LOCAL_HOSTS.has(target.host)) return connect.apply(this, args);
+  fs.appendFileSync(process.env.REAL_ENGINE_LOG, `${target.host ?? 'localhost'}:${target.port}\n`);
+  const error = Object.assign(new Error(`本物のエンジン（${target.port}）にはつながない`), { code: 'ECONNREFUSED' });
+  process.nextTick(() => this.destroy(error));
+  return this;
+};
