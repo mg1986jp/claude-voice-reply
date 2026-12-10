@@ -18,11 +18,11 @@ const fake = require('./fixtures/fake-spawn').install();
 const { SparePlayers } = require('../scripts/lib/spare-players');
 const { WIN_POWERSHELL } = require('../scripts/lib/windows');
 
-/** 偽の控えを作る。made に、作った順に入る */
+/** 偽の控えを作る。made に、作った順に入る（usable を false にすると、終わった控えになる） */
 function fakeCreate() {
   const made = [];
   const create = () => {
-    const player = { id: made.length + 1, closed: false };
+    const player = { id: made.length + 1, closed: false, usable: true };
     player.close = () => {
       player.closed = true;
     };
@@ -50,6 +50,19 @@ test('take() は一番先に起動した控えを渡し、代わりを起動す�
   assert.equal(spares.take().id, 3);
   assert.equal(made.length, 5, '渡すたびに代わりを起動する');
   assert.equal(made.some(({ closed }) => closed), false, '渡したものも、控えも、閉じない');
+});
+
+test('take() は、終わった控え（起動に失敗した、ready を待ちきれずに止めた）を閉じて捨て、使える控えを渡す。使える控えがなければ、その場で起動して渡す', () => {
+  const { made, create } = fakeCreate();
+  const spares = new SparePlayers(create);
+  spares.fill();
+  made[0].usable = false;
+  assert.equal(spares.take().id, 2, '終わった 1 つ目を飛ばす');
+  assert.deepEqual(made.map(({ id, closed }) => [id, closed]), [[1, true], [2, false], [3, false], [4, false]], '終わった控えは閉じ、代わりを 2 つにする');
+  made[2].usable = false;
+  made[3].usable = false;
+  assert.equal(spares.take().id, 5, '使える控えがないので、その場で起動したもの');
+  assert.deepEqual(made.slice(2).map(({ id, closed }) => [id, closed]), [[3, true], [4, true], [5, false], [6, false], [7, false]]);
 });
 
 test('close() は控えを全部閉じる（渡したものは、受け取った側が閉じる）。そのあとは控えを起動せず、take() はその場で起動して渡す', () => {

@@ -16,7 +16,8 @@
  *   new SparePlayers(create)  create() は、再生のプロセスを 1 つ起動して返す（対応していない OS では null を返してよい）。
  *                             渡さなければ、createWavPlayer() で、HOLD_DEVICE_MS のあいだ装置をつかむものを起動する
  *   fill()   控えを COUNT 個にする（close() のあとは何もしない）
- *   take()   一番先に起動した控えを渡し、代わりを起動する。控えがなければ、その場で起動して渡す。渡したものは、受け取った側が閉じる
+ *   take()   一番先に起動した控えを渡し、代わりを起動する。控えがなければ、その場で起動して渡す。渡したものは、受け取った側が閉じる。
+ *            終わった控え（usable が false。起動に失敗した、ready を待ちきれずに止めた）は、閉じて捨てる（渡すと、鳴らせずに試し聞きが失敗するため）
  *   close()  控えを全部終わらせる。このあとの take() は、その場で起動して渡す（代わりは起動しない）
  */
 'use strict';
@@ -42,6 +43,8 @@ class SparePlayers {
   }
 
   take() {
+    // 対応していない OS の控え（null）は、終わったものとして扱わない（null を渡す）
+    while (this.#spares.length > 0 && this.#spares[0]?.usable === false) this.#spares.shift().close();
     const player = this.#spares.length > 0 ? this.#spares.shift() : this.#create();
     this.fill();
     return player;

@@ -224,6 +224,18 @@ test('Windows と Mac: close() は標準入力を閉じる。プロセスが終�
   }
 });
 
+test('Windows と Mac: usable は、まだ鳴らせるか。起動したあとは true、stop() のあとと、プロセスが終わったあと（起動できない、ready を待ちきれずに止めた、落ちた）は false', async () => {
+  for (const platform of BOTH) {
+    const stopped = await createOn(platform);
+    assert.equal(stopped.player.usable, true, `${platform}: 起動したあと`);
+    stopped.player.stop();
+    assert.equal(stopped.player.usable, false, `${platform}: stop() のあと`);
+    const ended = await createOn(platform);
+    ended.child.finish(1);
+    assert.equal(ended.player.usable, false, `${platform}: プロセスが終わったあと`);
+  }
+});
+
 test('Windows: Windows PowerShell 5.1 を窓を出さずに起動し、標準入力から 1 行ずつ WAV のパスを読んで SoundPlayer で鳴らすスクリプトを渡す', () => {
   resetSpawn();
   const player = createWavPlayer('win32');

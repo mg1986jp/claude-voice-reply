@@ -5,12 +5,14 @@
  *                 holdDeviceMs  Mac で、温めたあと、音の装置をつかんでおく時間（ミリ秒。初期値 0 は、温めたらすぐに離す）。
  *                               声を選ぶ画面の試し聞きで、先に起動しておく控え（lib/spare-players.js）が使う。Windows では使わない
  *
- * 返すものは、次の 3 つを持つ:
+ * 返すものは、次の 4 つを持つ:
  *   play(file): Promise<{ played, started }>  reject せず、次の 2 つで resolve する
  *                 played   最後まで鳴らしたか（止められたときや失敗したときは false）
  *                 started  音を鳴らし始めたか（音を出す処理が実際に始まったか。false なら、まだ何も聞こえていない）
  *   stop(): void  鳴っている音をすぐに止め、このあとの play() も鳴らさない（自分の子プロセスだけを止める）
  *   close(): void もう鳴らさないことを伝え、子プロセスを終わらせる（鳴っている音は最後まで鳴らす）
+ *   usable: boolean  まだ鳴らせるか（stop() していない、子プロセスが終わっていない）。先に起動しておいた控え（lib/spare-players.js）が、
+ *                 渡す前に、起動に失敗したものや ready を待ちきれずに止めたものを除くのに使う
  *
  * Windows: Windows PowerShell 5.1 を 1 つ起動したままにし、標準入力で受け取った WAV を System.Media.SoundPlayer で順に鳴らす。
  *          文ごとに PowerShell を起動すると、起動にかかる時間（0.2〜1 秒）が文と文の間に挟まるため。
@@ -109,6 +111,10 @@ class PersistentPlayer {
   stop() {
     this.#stopped = true;
     if (isRunning(this.#proc)) this.#stopProcess(this.#proc);
+  }
+
+  get usable() {
+    return !this.#stopped && !this.#exited;
   }
 
   close() {
