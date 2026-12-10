@@ -71,12 +71,14 @@ function listDir(dir) {
   }
 }
 
-/** ファイルやフォルダを消す。消せなければ（使っている途中など）、次の機会に消す */
+/** ファイルやフォルダを消す。消せたら true。消せなければ（使っている途中など）false を返し、次の機会に消す */
 function removeQuietly(target) {
   try {
     fs.rmSync(target, { recursive: true, force: true });
+    return true;
   } catch {
     // 次の save() で消し直す
+    return false;
   }
 }
 
@@ -176,8 +178,8 @@ class PreviewCache {
     let total = kept.reduce((sum, entry) => sum + entry.size, 0);
     for (const entry of kept.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
       if (total <= MAX_BYTES) break;
-      removeQuietly(entry.file);
-      total -= entry.size;
+      // 消せなかったものは残っているので、大きさから引かず、次に古いものを消す
+      if (removeQuietly(entry.file)) total -= entry.size;
     }
   }
 }

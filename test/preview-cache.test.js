@@ -219,6 +219,23 @@ test('save() のたびに、合わせて 32 MiB を超えていたら、使っ�
   assert.deepEqual([first, second, third, newest].map((file) => fs.existsSync(file)), [true, false, true, true]);
 });
 
+test('32 MiB を超えた分を消すときに、一番古いものを消せなかったら、消せたことにせず、次に古いものを消す', (t) => {
+  const { cache } = setUp(t);
+  const first = saved(cache, { ...KEY, styleId: 1 });
+  const second = saved(cache, { ...KEY, styleId: 2 });
+  const third = saved(cache, { ...KEY, styleId: 3 });
+  for (const file of [first, second, third]) fs.truncateSync(file, 11 * MIB);
+  age(first, 3 * DAY_MS);
+  age(second, 2 * DAY_MS);
+  age(third, 1 * DAY_MS);
+  const restore = h.hookFs('rmSync', { [first]: { other: h.throws('EBUSY') } });
+  t.after(restore);
+  // 合わせて 33 MiB と少し。一番古い first は消せないので、次に古い second を消して、22 MiB と少しにする
+  const newest = saved(cache, { ...KEY, text: 'こんにちは。' });
+  assert.deepEqual([first, second, third, newest].map((file) => fs.existsSync(file)), [true, false, true, true]);
+  assert.deepEqual(restore.counts, { [first]: 1 });
+});
+
 test('消せなかったもの（使っている途中など）と、調べる前に消えたものは、読み飛ばし、次の save() で消し直す', (t) => {
   const { dir, cache } = setUp(t);
   const old = saved(cache, { ...KEY, styleId: 1 });
