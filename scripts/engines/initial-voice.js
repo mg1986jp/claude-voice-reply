@@ -3,14 +3,14 @@
  *
  * 決め方（上から順に見る）:
  *   入れたのが DEFAULT_VOICE_ENGINE でなく、current-voice.json がなく、DEFAULT_VOICE_ENGINE がそのとき応答するとき
- *       書かない。声を選んでいない人は、auto で DEFAULT_VOICE_ENGINE の声を聞いているので、今までの声のままにする
+ *       書かない。声を選んでいない人は、DEFAULT_VOICE_ENGINE の声を聞いているので、今までの声のままにする
  *       （AivisSpeech のアプリで読ませている人が VOICEVOX ENGINE を入れても、読み上げを AivisSpeech から外さない。
  *        書くと、読み上げが、入れたエンジンの声に変わるため）
  *   current-voice.json がまだないとき
  *       入れたエンジンの初期の声を書く（DEFAULT_VOICE_ENGINE 自身を入れたときは、書いても書かなくても聞こえる声は同じ）
  *   current-voice.json があるとき
  *       書かない（すでに選んでいる声は変えない。lib/voice-settings.js の writeVoiceIfAbsent() は、ある current-voice.json を上書きしない）
- * 応答するかは、読み上げの auto と同じく、DEFAULT_VOICE_ENGINE の /version に問い合わせて決める（voices/engine-voice.js の isAvailable()。
+ * 応答するかは、読み上げと同じく、DEFAULT_VOICE_ENGINE の /version に問い合わせて決める（voices/engine-voice.js の isAvailable()。
  * URL は、読み上げと同じ環境変数で変わる）。
  *
  * 結果（state.json の voice。setup-text.js が一覧と status に出す）:

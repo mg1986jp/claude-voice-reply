@@ -6,8 +6,6 @@
  * ここに、エンジンの名前で分ける書き方を入れない。
  *
  * 設定（環境変数。（接頭辞）は表の voice.envPrefix。AivisSpeech は AIVIS、VOICEVOX は VOICEVOX）:
- *   VOICE_REPLY_（接頭辞）_STYLE  スタイル ID（整数）。選んだ声（データフォルダの current-voice.json。lib/voice-settings.js）より先に効く。
- *                               どちらもなければ、表の voice.defaultStyleId（AivisSpeech はまお／ノーマル、VOICEVOX はずんだもん／ノーマル）
  *   VOICE_REPLY_（接頭辞）_URL    エンジンの URL（初期値: http://127.0.0.1:（表の port））。初期値から変えているときは、
  *                               ほかの PC などのエンジンを使っているものとして、見張り役はエンジンを自動では起動しない（usesCustomUrl()）
  *   VOICE_REPLY_ENGINE_SPEED    話す速さ（speedScale。0.5〜2.0、初期値 1.4）。どのエンジンの声にも効く
@@ -15,11 +13,12 @@
  *                               速さ 1.0 のときの長さで、速くすると同じ割合で短くなる（エンジンが speedScale で割って入れるため。
  *                               初期の速さ 1.4 なら約 0.29 秒）。どのエンジンの声にも効く
  *
- * 使うスタイル（#resolveStyle()。エンジンの /speakers のうち、読み上げ用の種類（SPEECH_STYLE_TYPES）のスタイルから、次の順に探す）:
- *   環境変数のスタイル ID があるとき  その ID、エンジンの初期の声（表の voice.defaultStyleId）、読み上げ用の最初のスタイル
+ * 使うスタイル（選んだ声（データフォルダの current-voice.json。lib/voice-settings.js）だけで決め、環境変数では変えない。
+ * #resolveStyle()。エンジンの /speakers のうち、読み上げ用の種類（SPEECH_STYLE_TYPES）のスタイルから、次の順に探す）:
  *   このエンジンの声を選んでいるとき  保存したスタイル ID、同じ話者で同じ名前のスタイル、同じ話者の最初のスタイル、
  *                                     エンジンの初期の声、読み上げ用の最初のスタイル（#38 の「設定の持ち方」の順）
- *   どちらでもないとき                エンジンの初期の声、読み上げ用の最初のスタイル
+ *   選んでいないとき                  エンジンの初期の声（表の voice.defaultStyleId。AivisSpeech はまお／ノーマル、VOICEVOX はずんだもん／ノーマル）、
+ *                                     読み上げ用の最初のスタイル
  *   声を選ぶ画面の試し聞き            決めたスタイル ID だけ（createWithStyle()。なければ読まない）
  *
  * 声を選ぶ画面の試し聞き（createWithStyle() の options）:
@@ -153,13 +152,6 @@ const SpeakOutcome = Object.freeze({
   FAILED: 'failed',
 });
 
-/** スタイル ID。整数でなければ null（設定がないとき。ID は負の数のこともある） */
-function parseStyleId(value) {
-  const text = (value ?? '').trim();
-  const id = Number(text);
-  return /^-?\d+$/.test(text) && Number.isSafeInteger(id) ? id : null;
-}
-
 /** speedScale。SPEED_MIN〜SPEED_MAX の数でなければ初期値を使う（設定がないときは NaN になり、初期値を使う） */
 function parseSpeed(value) {
   const speed = Number.parseFloat(value);
@@ -254,14 +246,12 @@ function speakerList(speakers) {
 /**
  * 使うスタイルの探し方（上から順に試し、最初に見つかったものを使う）。どれも、読み上げに使えるスタイルの並びを受け取り、
  * 見つかったスタイルか undefined を返す
- * @param {object} voice             表の voice
- * @param {number|null} envStyleId  環境変数のスタイル ID（ないときは null）
- * @param {object|null} saved       選んだ声（このエンジンの声を選んでいないときは null）
+ * @param {object} voice        表の voice
+ * @param {object|null} saved  選んだ声（このエンジンの声を選んでいないときは null）
  */
-function styleChoices(voice, envStyleId, saved) {
+function styleChoices(voice, saved) {
   const byId = (id) => (styles) => styles.find((style) => style.id === id);
   const fallbacks = [byId(voice.defaultStyleId), (styles) => styles[0]];
-  if (envStyleId !== null) return [byId(envStyleId), ...fallbacks];
   if (saved === null) return fallbacks;
   const sameSpeaker = (style) => saved.speakerUuid !== null && style.speakerUuid === saved.speakerUuid;
   return [
@@ -293,7 +283,7 @@ function textOrNull(value) {
  * 入れたエンジンの声の一覧（/speakers）から引く。読み上げに使えるスタイルが 1 つもなければ null
  */
 function defaultVoice(engine, speakers) {
-  const style = findStyle(styleChoices(engine.voice, null, null), speechStyles(speakers));
+  const style = findStyle(styleChoices(engine.voice, null), speechStyles(speakers));
   if (style === undefined) return null;
   return {
     engine: engine.name,
@@ -308,10 +298,10 @@ function defaultVoice(engine, speakers) {
  * 選んだ声（current-voice.json の中身）を、声の一覧（/speakers の中身）から引き直す。保存したスタイルがなければ、読み上げと同じ順
  * （styleChoices()。同じ話者で同じ名前のスタイル、同じ話者の最初のスタイル、エンジンの初期の声、読み上げ用の最初のスタイル）に探す。
  * エンジンを新しい版に入れ替えたときに、読み上げがどの声で読むかを知らせるために使う（engines/replacer.js。current-voice.json は書き換えない）。
- * 環境変数のスタイルは見ない。読み上げに使えるスタイルが 1 つもなければ null
+ * 読み上げに使えるスタイルが 1 つもなければ null
  */
 function resolveSavedStyle(engine, saved, speakers) {
-  return findStyle(styleChoices(engine.voice, null, saved), speechStyles(speakers)) ?? null;
+  return findStyle(styleChoices(engine.voice, saved), speechStyles(speakers)) ?? null;
 }
 
 /** 中身の sha256（16 進） */
@@ -701,17 +691,16 @@ function usesCustomUrl(engine, env) {
 }
 
 /**
- * エンジンの表の 1 つ（voice を持つもの）と、環境変数の設定、選んだ声から作る
+ * エンジンの表の 1 つ（voice を持つもの）と、選んだ声から作る。URL、速さ、文と文の間は、環境変数の設定を使う
  * @param {object} engine       エンジンの表（engines/catalog.js）の 1 つ
  * @param {object|null} saved  選んだ声（lib/voice-settings.js の readVoice()）。ほかのエンジンの声のときは使わない
  */
 function create(engine, env, saved = null) {
-  const styleId = parseStyleId(env[`VOICE_REPLY_${engine.voice.envPrefix}_STYLE`]);
-  return build(engine, env, styleChoices(engine.voice, styleId, saved?.engine === engine.name ? saved : null));
+  return build(engine, env, styleChoices(engine.voice, saved?.engine === engine.name ? saved : null));
 }
 
 /**
- * スタイルを決めて作る（声を選ぶ画面の試し聞き）。そのスタイル ID だけで読む（環境変数のスタイルも、選んだ声も見ない）。
+ * スタイルを決めて作る（声を選ぶ画面の試し聞き）。そのスタイル ID だけで読む（選んだ声は見ない）。
  * エンジンにそのスタイルがなければ、ほかのスタイルで読まずに失敗する（試し聞きで、選んだものと違う声を聞かせないため）。
  * URL、速さ、文と文の間は、環境変数の設定を使う。options は、ファイルの頭の「声を選ぶ画面の試し聞き」
  * @param {{ takePlayer?: () => object|null, firstSentenceCache?: object|null, activity?: object|null }} [options]

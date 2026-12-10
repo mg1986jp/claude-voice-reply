@@ -9,8 +9,8 @@
  *   styleName    表示用の、スタイルの名前。保存したスタイルがエンジンにないとき、同じ話者の同じ名前のスタイルを探すのにも使う
  *   osVoice      OS の声の名前（ないこともある）。OS の声を選んだときと、エンジンが応答しなくて OS の声で読むときに使う
  *
- * 環境変数（VOICE_REPLY_ENGINE、VOICE_REPLY_（接頭辞）_STYLE、VOICE_REPLY_MAC_VOICE、VOICE_REPLY_WIN_VOICE）は、
- * このファイルより先に効く（voices/index.js、voices/engine-voice.js、voices/mac-say.js、voices/windows-sapi.js）。
+ * どの声で読むかは、このファイルだけで決める（環境変数では変えない。voices/index.js、voices/engine-voice.js、voices/mac-say.js、
+ * voices/windows-sapi.js）。ないときは、初期の声で読む（AivisSpeech Engine のまお。動いていなければ OS の声）。
  *
  * 書く人と書き方（同時に書いても、書きかけのファイルを読まれず、選んだ声が消えないように）:
  *   setup の worker（setup-worker.js）  writeVoiceIfAbsent()。別の名前に書いてから、ハードリンクで current-voice.json を作る。

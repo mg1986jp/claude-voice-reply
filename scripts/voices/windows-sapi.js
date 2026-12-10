@@ -1,9 +1,10 @@
 /**
  * 声: Windows の SAPI の声（Windows PowerShell 5.1 の System.Speech で読む）
  *
+ * 声の名前は、選んだ声（データフォルダの current-voice.json の osVoice）。なければ Microsoft Haruka Desktop（環境変数では変えない）。
+ * その声が入っていなければ、日本語の声に切り替える
+ *
  * 設定（環境変数）:
- *   VOICE_REPLY_WIN_VOICE  声の名前（初期値: 選んだ声（データフォルダの current-voice.json の osVoice）、なければ Microsoft Haruka Desktop）
- *                          指定した声が入っていなければ、日本語の声に切り替える
  *   VOICE_REPLY_OS_SPEED   速さの倍率（0.5〜2.0、初期値 1.4。Mac の声と共通）。lib/os-speed.js で 0.1 刻みに丸めて読み、
  *                          RATE_BY_SPEED で System.Speech の Rate に変える
  *
@@ -183,15 +184,15 @@ class WindowsSapi {
 }
 
 /**
- * 環境変数の設定から作る
- * @param {string|null} savedName  選んだ OS の声の名前（current-voice.json の osVoice）。環境変数のほうが先に効く
+ * 選んだ声の名前で作る。速さは環境変数の設定を使う
+ * @param {string|null} savedName  選んだ OS の声の名前（current-voice.json の osVoice）。ないときは Microsoft Haruka Desktop
  */
 function create(env, savedName = null) {
-  return createNamed(env, env.VOICE_REPLY_WIN_VOICE || savedName || DEFAULT_VOICE);
+  return createNamed(env, savedName || DEFAULT_VOICE);
 }
 
 /**
- * 声の名前を決めて作る（声を選ぶ画面の試し聞きを書く render()。環境変数の声の設定は見ない）。速さは環境変数の設定を使う。
+ * 声の名前を決めて作る（声を選ぶ画面の試し聞きを書く render()）。速さは環境変数の設定を使う。
  * 読み上げと同じく、その声が入っていなければ、日本語の声に切り替わる
  */
 function createNamed(env, name) {

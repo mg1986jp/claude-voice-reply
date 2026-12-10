@@ -57,7 +57,7 @@
  *   一覧の上から。voices/preview-prefetch.js）。
  *   URL を環境変数で変えているエンジンは起動せず、その URL に声の一覧を問い合わせる（応答すれば ready）。
  *   save と close では、つながりを全部切り（起動の途中のものは取りやめる）、起動の取りやめが終わってから、残すエンジンのほかを止める
- *   （keepOnly()）。読み上げに使うエンジンは、voices/index.js の chosenEngine() で決める（VOICE_REPLY_ENGINE も効く）。
+ *   （keepOnly()）。読み上げに使うエンジンは、voices/index.js の chosenEngine() で決める。
  *
  * シグナル（SIGTERM、SIGINT、SIGHUP）を受けたときは、試し聞きの声を止めて、すぐに終わる（エンジンを止めるのは、見張り役の時間に任せる。
  * つながりは OS が切るので、見張り役は、そこから止めるまでの時間を数える）。
@@ -327,8 +327,8 @@ class VoicePicker {
     this.#finishing = true;
     this.#prefetcher.close();
     await this.#previewer.stop();
-    const keep = chosenEngine(this.#env, readVoice(this.#dataDir));
-    await this.#finish(keep?.engine.name ?? null, '声を選ぶ画面を閉じた（選んである声のエンジンのほかは止める）');
+    const keep = chosenEngine(readVoice(this.#dataDir));
+    await this.#finish(keep?.name ?? null, '声を選ぶ画面を閉じた（選んである声のエンジンのほかは止める）');
   }
 
   /** シグナルを受けたとき。試し聞きの声を止め、書いておいた WAV を消し、先に起動しておいた再生のプロセスを終わらせる（待たない） */
@@ -506,7 +506,7 @@ class VoicePicker {
       // 指示を読めないときは、渡さない（toggle.js と同じ）
       prompt: wasEnabled ? null : readSpeakPrompt() || null,
     });
-    const keep = chosenEngine(this.#env, record)?.engine ?? null;
+    const keep = chosenEngine(record);
     if (keep !== null) await engineVoice.create(keep, this.#env, record).preload();
     await this.#finish(keep?.name ?? null, '声を選ぶ画面で、ほかのエンジンの声を選んだ');
   }
