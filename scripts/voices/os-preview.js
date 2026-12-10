@@ -19,7 +19,8 @@
  *       （voices/index.js の namedOsVoice()）。takePlayer() は、再生のプロセスを 1 つ渡す（lib/spare-players.js の take()）。
  *       前に落ちた係が残したフォルダ（pid のプロセスがもういないもの）は、ここで消す
  *   prepare(items)     [{ name, text }] を、RENDER_CONCURRENCY ずつ、並んだ順に書く
- *   voice(name, text)  その声の試し聞きを鳴らす声（RenderedVoice）。まだ書き始めていなければ、すぐに書き始める（並んだ順を待たない）
+ *   voice(name, text)  その声の試し聞きを鳴らす声（RenderedVoice）。鳴らすとき（speak()）に、まだ書き始めていなければ、書き始める
+ *                      （並んだ順を待たない）。声を作っただけでは書き始めない（続けて押して通り過ぎた行の声を、待っている間に書き始めないため）
  *   close()            書いている途中のものを取りやめ、フォルダを消す
  */
 'use strict';
@@ -51,7 +52,7 @@ class RenderedVoice {
   #stopWaiting = () => {};
 
   /**
-   * @param {Promise<string|null>} file          書いた WAV のパス（書けなかったときは null）
+   * @param {() => Promise<string|null>} file    書いた WAV のパス（書けなかったときは null）を返す。まだ書き始めていなければ書き始める（speak() で呼ぶ）
    * @param {() => object|null} takePlayer        再生のプロセス（lib/wav-player.js の createWavPlayer() が返すもの）を受け取る。
    *                                              WAV ができてから呼ぶ（待っている間に止められた声が、温めておいたプロセスを使い捨てないように）。
    *                                              受け取ったプロセスは、この声だけが使い、終わったら閉じる
@@ -82,7 +83,7 @@ class RenderedVoice {
     const stopped = new Promise((resolve) => {
       this.#stopWaiting = () => resolve(null);
     });
-    const file = await Promise.race([this.#file, stopped]);
+    const file = await Promise.race([this.#file(), stopped]);
     if (this.#killed) return SpeakOutcome.STOPPED;
     if (file === null) return SpeakOutcome.FAILED_BEFORE_START;
     this.#player = this.#takePlayer();
@@ -144,8 +145,11 @@ class OsPreviewAudio {
   /** その声の試し聞きを鳴らす声 */
   voice(name, text) {
     const entry = this.#entry(name, text);
-    if (entry.done === null) this.#render(name);
-    return new RenderedVoice(entry.done, this.#takePlayer, () => entry.rendered);
+    const file = () => {
+      if (entry.done === null) this.#render(name);
+      return entry.done;
+    };
+    return new RenderedVoice(file, this.#takePlayer, () => entry.rendered);
   }
 
   /** 書いている途中のものを取りやめ、書き終わるのを待ってからフォルダを消す。reject しない */

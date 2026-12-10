@@ -144,7 +144,25 @@ test('voice() の speak() は、書いておいた WAV を、そのとき受け�
   await ctx.audio.close();
 });
 
-test('voice() は、まだ書き始めていない声なら、並んだ順を待たずにすぐ書き始め、書き終わるのを待ってから鳴らす。prepare() の前でも使える', async (t) => {
+test('voice() だけでは、まだ書き始めていない声を書き始めず、speak() で書き始める。speak() の前に止められた声（続けて押して通り過ぎた行）は書かない。書き終えた声は、書き直さずに鳴らす', async (t) => {
+  const ctx = setUp(t);
+  const passed = ctx.audio.voice('Eddy', textOf('Eddy'));
+  const chosen = ctx.audio.voice('Otoya', textOf('Otoya'));
+  assert.equal(ctx.renders.length, 0, 'voice() では書き始めない');
+  passed.kill();
+  assert.equal(await passed.speak(), SpeakOutcome.STOPPED);
+  const speaking = chosen.speak();
+  assert.deepEqual(renderedNames(ctx), ['Otoya'], 'speak() で書き始める。止めた Eddy は書かない');
+  ctx.renderOf('Otoya').write();
+  assert.equal(await speaking, SpeakOutcome.FINISHED);
+  const again = ctx.audio.voice('Otoya', textOf('Otoya'));
+  assert.equal(await again.canPlayAtOnce(), true);
+  assert.equal(await again.speak(), SpeakOutcome.FINISHED);
+  assert.equal(ctx.renders.length, 1, '書き終えた声は書き直さない');
+  await ctx.audio.close();
+});
+
+test('speak() は、まだ書き始めていない声なら、並んだ順を待たずにすぐ書き始め、書き終わるのを待ってから鳴らす。prepare() の前でも使える', async (t) => {
   const ctx = setUp(t);
   // prepare() の前
   const first = ctx.audio.voice('Eddy', textOf('Eddy'));
