@@ -116,10 +116,17 @@ function scriptContext(script, { error = NIL, player = NIL, warm }) {
 
 /**
  * 温めるときの偽の AVAudioPlayer。play は、読むと呼んだことになり、canPlay を返す（JavaScript for Automation では、引数のないメソッドは、
- * プロパティを読むと呼ばれる）。stop も、読むと呼んだことになる。playing は false（鳴り終わっている）
+ * プロパティを読むと呼ばれる）。stop も、読むと呼んだことになる。playing は false（鳴り終わっている）で、読んだ回数を polls に数える
+ * （鳴り終わるのを待ったか）
  */
 function warmPlayer(canPlay) {
-  const warm = { isNil: () => false, playing: false, volume: 1, numberOfLoops: 0, plays: 0, stops: 0 };
+  const warm = { isNil: () => false, volume: 1, numberOfLoops: 0, plays: 0, stops: 0, polls: 0 };
+  Object.defineProperty(warm, 'playing', {
+    get: () => {
+      warm.polls += 1;
+      return false;
+    },
+  });
   Object.defineProperty(warm, 'play', {
     get: () => {
       warm.plays += 1;
@@ -338,7 +345,7 @@ test('Mac: 音の装置をつかんでおく時間（holdDeviceMs）を渡すと
   player.close();
 });
 
-test('Mac: 再生のスクリプトの warmUp は、音量 0 の無音を鳴らす。つかんでおく時間がなければ鳴り終わるのを待ち、あれば繰り返し鳴らしたままにして、WAV を鳴らし始めたら止める', async () => {
+test('Mac: 再生のスクリプトの warmUp は、音量 0 の無音を鳴らす。つかんでおく時間がなければ鳴り終わるのを待ち、あれば繰り返し鳴らしたままにして、WAV を鳴らし始めたら止める。鳴らせなければ、待たず、つかまない', async () => {
   const { player, child } = await createOn('darwin');
   const script = child.args[child.args.indexOf('-e') + 1];
   player.close();
@@ -347,13 +354,19 @@ test('Mac: 再生のスクリプトの warmUp は、音量 0 の無音を鳴ら�
   const quick = warmPlayer(true);
   const once0 = scriptContext(script, { warm: quick });
   once0.warmUp(0);
-  assert.deepEqual([quick.volume, quick.numberOfLoops, quick.plays, once0.holder()], [0, 0, 1, null], '0 ミリ秒');
+  assert.deepEqual([quick.volume, quick.numberOfLoops, quick.plays, quick.polls, once0.holder()], [0, 0, 1, 1, null], '0 ミリ秒');
+
+  // つかんでおく時間がない（0）で、無音を鳴らせなかった: 鳴り終わるのを待たず、つかんだままにしない
+  const quickRefused = warmPlayer(false);
+  const quickNotHeld = scriptContext(script, { warm: quickRefused });
+  quickNotHeld.warmUp(0);
+  assert.deepEqual([quickRefused.plays, quickRefused.polls, quickRefused.stops, quickNotHeld.holder()], [1, 0, 0, null], '0 ミリ秒で鳴らせなかった');
 
   // 60 秒: 20 ミリ秒の無音を 3000 回鳴らす（numberOfLoops は、くり返す回数なので 1 少ない）。鳴らしたまま、holder に持つ
   const held = warmPlayer(true);
   const holding = scriptContext(script, { warm: held, error: NIL, player: loadedPlayer({ prepareToPlay: true, play: true }) });
   holding.warmUp(60000);
-  assert.deepEqual([held.volume, held.numberOfLoops, held.plays, held.stops], [0, 2999, 1, 0], '60 秒');
+  assert.deepEqual([held.volume, held.numberOfLoops, held.plays, held.stops, held.polls], [0, 2999, 1, 0, 0], '60 秒（鳴り終わるのを待たない）');
   assert.equal(holding.holder(), held, 'つかんだまま持っておく');
   const lines = [];
   holding.playFile('test.wav', lines);
