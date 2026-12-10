@@ -73,6 +73,8 @@ type Opening = { isPlaced: true } | { isPlaced: false; reason: string }
  * Claude Code の代わりのフックを置く。返すもの:
  *   opens, closes    mod の $.ui.open と $.ui.close に渡されたもの
  *   spawned, sent    起動した係（argv と env）、係に送った命令（JSON を読んだもの）
+ *   commands()       係に送った命令のうち、nearby でないもの
+ *   nearby()         係に送った nearby の voices（送った順）
  *   ended, closed    標準入力を閉じた係、閉じた係（token）
  *   version          $.session.version の答え（動いている Claude Code の版。初期値は v2.1.340）
  *   answer(message)  係の答えを 1 行書き、時計を進める。exit() は係が終わったことにする（token は、何番目に起動した係か）
@@ -88,13 +90,16 @@ function setUp(on: On, opening: Opening = { isPlaced: true }) {
     names.set(String(token), names.get(String(token)) ?? `helper-${names.size + 1}`)
     return names.get(String(token)) ?? ''
   }
+  const sent: Message[] = []
   const world = {
     clock,
     session,
     opens: [] as Message[],
     closes: [] as Message[],
     spawned: [] as Message[],
-    sent: [] as Message[],
+    sent,
+    commands: () => sent.filter(message => message.type !== 'nearby'),
+    nearby: () => sent.filter(message => message.type === 'nearby').map(message => message.voices),
     ended: [] as string[],
     closed: [] as string[],
     version: { version: '2.1.340', base: '2.1.340' },
@@ -183,7 +188,7 @@ test('/voice-reply:voice を受けて、中身の幅でペインを開き、係�
   expect(world.spawned).toEqual([
     { argv: ['node', `${ROOT}/scripts/voice-picker.js`, SESSION], env: { CLAUDE_PLUGIN_ROOT: ROOT, CLAUDE_CODE_SESSION_ID: SESSION } },
   ])
-  expect(world.sent).toEqual([{ type: 'list' }])
+  expect(world.commands()).toEqual([{ type: 'list' }])
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: PANE, props: PANE_PROPS })
     expect((await ui.find({ type: 'Input', key: 'search' }))?.props.placeholder, surface).toBe('名前で絞り込む')
@@ -226,7 +231,7 @@ test('開いている画面にもう一度打つと、その画面に焦点を�
   await openPane($, world)
   expect(world.opens.map(open => open.focus)).toEqual([true, true])
   expect(world.spawned).toHaveLength(1)
-  expect(world.sent).toEqual([{ type: 'list' }])
+  expect(world.commands()).toEqual([{ type: 'list' }])
 })
 
 test('一覧が届くと、全部の行を 1 つの Box に入れて描く（ターミナルでは overflowY="scroll" で、その Box だけがスクロールする）。検索欄、知らせ、キーの説明はその外。選んでいる声の行は名前の前に ✓、名前の後ろに (スタイル)', async ($, on) => {
@@ -274,13 +279,77 @@ test('人が焦点を動かすと（Tab、クリック、Desktop と VS Code の
     ['ペインが入力を受け取ったとき', () => pluginFocus($, KEY.kyoko), [], FOOTER.decide],
   ] as const
   for (const [label, move, messages, footer] of cases) {
-    const before = world.sent.length
+    const before = world.commands().length
     await move()
     await world.clock.settle()
-    expect(world.sent.slice(before), label).toEqual(messages)
+    expect(world.commands().slice(before), label).toEqual(messages)
     expect((await ui.find({ type: 'Text', text: /^↑↓/ }))?.text, label).toBe(footer)
   }
   await ui.unmount()
+})
+
+test('一覧が届いたときと、人が焦点を動かしたときに、焦点の近くの声（すぐ下、すぐ上、2 つ下、2 つ上。OS の声は除く）を nearby で送る。前に送ったものと同じなら送らない', async ($, on) => {
+  const world = setUp(on)
+  await openPane($, world)
+  expect(world.nearby(), '一覧が届く前は送らない').toEqual([])
+  const mao = { engine: 'aivisspeech', styleId: 12 }
+  const anna = { engine: 'aivisspeech', styleId: 21 }
+  // 焦点は、選んでいる声（まお）。すぐ下の Anna を送る（2 つ下の Kyoko は OS の声なので送らない）
+  await world.answer(list())
+  expect(world.nearby()).toEqual([[anna]])
+  await world.answer(list())
+  expect(world.nearby(), '同じ一覧が届いても、送り直さない').toEqual([[anna]])
+  // 焦点を動かしたときの命令は、描いた行から決める
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: PANE, props: PANE_PROPS })
+  // [説明, 焦点を動かす, そこまでに送った nearby]
+  const cases = [
+    ['Anna', () => personFocus($, KEY.anna), [[anna], [mao]]],
+    ['同じ行', () => personFocus($, KEY.anna), [[anna], [mao]]],
+    ['Kyoko（上の 2 つ）', () => personFocus($, KEY.kyoko), [[anna], [mao], [anna, mao]]],
+    ['検索欄（一番上の声の上）', () => personFocus($, 'search'), [[anna], [mao], [anna, mao], [mao, anna]]],
+    ['Claude Code の止まり場所（✕ など）', () => personFocus($, undefined), [[anna], [mao], [anna, mao], [mao, anna]]],
+    ['ペインが入力を受け取ったとき', () => pluginFocus($, KEY.anna), [[anna], [mao], [anna, mao], [mao, anna]]],
+  ] as const
+  for (const [label, move, nearby] of cases) {
+    await move()
+    await world.clock.settle()
+    expect(world.nearby(), label).toEqual(nearby)
+  }
+  await ui.unmount()
+})
+
+test('人が動かした焦点を置き直さないときも、一覧が届いて焦点の近くの声が変われば、nearby を送り直す', async ($, on) => {
+  const world = setUp(on)
+  await openPane($, world)
+  await world.answer(list())
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: PANE, props: PANE_PROPS })
+  await personFocus($, KEY.anna)
+  await world.clock.settle()
+  expect(world.nearby()).toEqual([[{ engine: 'aivisspeech', styleId: 21 }], [{ engine: 'aivisspeech', styleId: 12 }]])
+  // Anna の下に声が増えた（Anna の位置は変わらないので、焦点は置き直さない）
+  const hana = { uuid: 'u-hana', name: 'はな', styles: [{ id: 31, name: 'ノーマル' }] }
+  await world.answer(list({ engines: [{ engine: 'aivisspeech', displayName: 'AivisSpeech Engine', state: 'ready', speakers: [MAO, ANNA, hana] }] }))
+  expect(world.nearby().at(-1)).toEqual([{ engine: 'aivisspeech', styleId: 31 }, { engine: 'aivisspeech', styleId: 12 }])
+  await ui.unmount()
+})
+
+test('close を送ったあとは nearby を送らない。開き直したら、前に送ったものと同じでも、新しい係に送る', { plugins: [CLOSER] }, async ($, on) => {
+  const world = setUp(on)
+  await openPane($, world)
+  await world.answer(list())
+  const anna = [{ engine: 'aivisspeech', styleId: 21 }]
+  expect(world.nearby()).toEqual([anna])
+  await $.command.run({ command: 'close-voice', ...TYPED })
+  await world.answer(list({ current: null }))
+  expect(world.nearby(), '閉じたあとに届いた一覧では送らない').toEqual([anna])
+
+  await openPane($, world)
+  await world.answer({ type: 'done' })
+  await world.exit()
+  await world.clock.settle()
+  await world.answer(list(), 'helper-2')
+  expect(world.nearby()).toEqual([anna, anna])
+  expect(world.sent.at(-1), '新しい係に送る').toEqual({ type: 'nearby', voices: anna })
 })
 
 for (const surface of SURFACES) {
@@ -299,12 +368,12 @@ for (const surface of SURFACES) {
       const back = { terminal: 'Esc', desktop: '‹ 戻る' }[surface]
       expect((await ui.find({ type: 'Text', text: /^↑↓/ }))?.text).toBe(`↑↓ で選ぶ · Enter で決める · ${back} で戻る`)
       expect((await ui.findAll({ type: 'Button' })).map(button => button.text).slice(-2), '選んでいるスタイルの右の端に ✓').toEqual(['ノーマル', 'あまあま ✓'])
-      expect(world.sent).toEqual([{ type: 'list' }])
+      expect(world.commands()).toEqual([{ type: 'list' }])
       await ui.press({ key: styles.at(-2) ?? '' })
-      expect(world.sent.at(-1)).toEqual({ type: 'save', voice: { engine: 'aivisspeech', styleId: 11 } })
+      expect(world.commands().at(-1)).toEqual({ type: 'save', voice: { engine: 'aivisspeech', styleId: 11 } })
       expect((await ui.find({ type: 'Text', text: /保存/ }))?.text).toBe(FOOTER.saving)
       await ui.press({ key: styles.at(-1) ?? '' })
-      expect(world.sent.filter(message => message.type === 'save'), '保存の答えを待っている間は、送り直さない').toHaveLength(1)
+      expect(world.commands().filter(message => message.type === 'save'), '保存の答えを待っている間は、送り直さない').toHaveLength(1)
       await ui.unmount()
     })
   }
@@ -319,7 +388,7 @@ test('スタイルの一覧の「‹ 戻る」（Desktop と VS Code。Esc で�
   await ui.press({ key: 'back@0' })
   expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([KEY.mao, KEY.anna, KEY.kyoko])
   expect(await ui.find({ type: 'Input', key: 'search' })).toBeDefined()
-  expect(world.sent).toEqual([{ type: 'list' }])
+  expect(world.commands()).toEqual([{ type: 'list' }])
   await ui.unmount()
 })
 
@@ -332,7 +401,7 @@ test('OS の声の行をクリックすると、その声を決める', async ($
     await ui.press({ key: KEY.kyoko })
     await ui.unmount()
   }
-  expect(world.sent).toEqual([{ type: 'list' }, { type: 'save', voice: { engine: 'os', osVoice: 'Kyoko' } }])
+  expect(world.commands()).toEqual([{ type: 'list' }, { type: 'save', voice: { engine: 'os', osVoice: 'Kyoko' } }])
 })
 
 test('決めた答えが届くと、会話に「声: 名前」を出してペインを閉じる。読み上げをオンにしたときは、知らせの行と、要約の指示も渡す。done で係の標準入力を閉じ、係が終わったら閉じる', async ($, on) => {
@@ -376,7 +445,7 @@ test('保存できなかった答えでは、ペインを開いたまま 1 行�
   expect((await ui.find({ type: 'Text', text: /^↑↓/ }))?.text).toBe(FOOTER.characters)
   expect(world.closes).toEqual([])
   await ui.press({ key: KEY.kyoko })
-  expect(world.sent.filter(message => message.type === 'save')).toHaveLength(2)
+  expect(world.commands().filter(message => message.type === 'save')).toHaveLength(2)
   await ui.unmount()
 })
 
@@ -444,7 +513,7 @@ test('人がペインを閉じたら（Esc、✕）、係に close を送り、�
   await openPane($, world)
   await world.answer(list({ engines: [{ engine: 'aivisspeech', displayName: 'AivisSpeech Engine', state: 'starting', speakers: [] }] }))
   await $.command.run({ command: 'close-voice', ...TYPED })
-  expect(world.sent).toEqual([{ type: 'list' }, { type: 'close' }])
+  expect(world.commands()).toEqual([{ type: 'list' }, { type: 'close' }])
   const long = { uuid: 'u-long', name: 'あ'.repeat(30), styles: [{ id: 1, name: 'ノーマル' }] }
   await world.answer(list({ engines: [{ engine: 'aivisspeech', displayName: 'AivisSpeech Engine', state: 'ready', speakers: [long] }] }))
   expect(world.opens).toHaveLength(1)
@@ -456,7 +525,7 @@ test('人がペインを閉じたら（Esc、✕）、係に close を送り、�
   await world.exit()
   await world.clock.settle()
   expect(world.spawned).toHaveLength(2)
-  expect(world.sent.at(-1)).toEqual({ type: 'list' })
+  expect(world.commands().at(-1)).toEqual({ type: 'list' })
 })
 
 test('声を決めて mod がペインを閉じたあとに、広い一覧や、done のない終わりが届いても、ペインを開き直さない（mod が自分で閉じても、ui.close のフックは呼ばれない）', async ($, on) => {
@@ -501,9 +570,9 @@ test('保存を待っている間に人がペインを閉じ、そのあとで�
   await ui.press({ key: KEY.kyoko })
   await ui.unmount()
   await $.command.run({ command: 'close-voice', ...TYPED })
-  expect(world.sent.at(-1), '保存の途中に閉じたときは、まだ close を送らない').toEqual({ type: 'save', voice: { engine: 'os', osVoice: 'Kyoko' } })
+  expect(world.commands().at(-1), '保存の途中に閉じたときは、まだ close を送らない').toEqual({ type: 'save', voice: { engine: 'os', osVoice: 'Kyoko' } })
   await world.answer({ type: 'error', request: 'save', message: '書けなかった (EACCES)' })
-  expect(world.sent.at(-1)).toEqual({ type: 'close' })
+  expect(world.commands().at(-1)).toEqual({ type: 'close' })
   expect(world.opens).toHaveLength(1)
 })
 
@@ -522,5 +591,5 @@ test('名前で絞り込むと、当てはまる行だけを描き、何もな�
     expect(await ui.findAll({ type: 'Button' }), surface).toHaveLength(3)
     await ui.unmount()
   }
-  expect(world.sent).toEqual([{ type: 'list' }])
+  expect(world.commands()).toEqual([{ type: 'list' }])
 })

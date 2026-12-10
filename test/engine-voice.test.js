@@ -27,6 +27,8 @@ const fake = require('./fixtures/fake-spawn').install();
 const osascript = require('./fixtures/fake-osascript');
 // spawn を差し替えたあとに読み込む（scripts/lib/wav-player.js は読み込んだ時点で spawn を受け取る）
 const engineVoice = require('../scripts/voices/engine-voice');
+const { PreviewCache } = require('../scripts/voices/preview-cache');
+const { EngineActivity } = require('../scripts/voices/preview-prefetch');
 const { findEngine } = require('../scripts/engines/catalog');
 
 /** エンジン共通の読み上げ処理を、AivisSpeech Engine の表で作る */
@@ -73,12 +75,13 @@ const holdPlaying = (held) => (file, child) => {
 
 /**
  * 偽のエンジンと、それにつなぐ声を用意する。偽の osascript は、渡された WAV をすぐに鳴らし終える
- * @param {{ env?: object, speakers?: object[], plan?: object, engineName?: string, saved?: object|null }} options
- *   engineName は表のエンジンの名前（初期値は aivisspeech）、saved は選んだ声（current-voice.json を読んだ形）
+ * @param {{ env?: object, speakers?: object[], plan?: object, userDict?: object, engineName?: string, saved?: object|null }} options
+ *   engineName は表のエンジンの名前（初期値は aivisspeech）、saved は選んだ声（current-voice.json を読んだ形）。
+ *   speakers、plan、userDict は偽のエンジンに渡す
  */
-async function setup(t, { env = {}, speakers, plan, engineName = 'aivisspeech', saved = null } = {}) {
+async function setup(t, { env = {}, speakers, plan, userDict, engineName = 'aivisspeech', saved = null } = {}) {
   const dataDir = h.makeWorkDir(t);
-  const engine = await startFakeEngine(t, { speakers, plan });
+  const engine = await startFakeEngine(t, { speakers, plan, userDict });
   const played = [];
   fake.spawned.length = 0;
   useOsascript(playInstantly(played));
@@ -806,4 +809,323 @@ test('started は、最後の speak() で音を鳴らし始めたか（読み始
   env.voice.kill();
   assert.equal(await speaking, SpeakOutcome.STOPPED);
   assert.equal(env.voice.started, false, '合成の途中で止めた');
+});
+
+// ---- 声を選ぶ画面の試し聞きと裏での用意（createWithStyle() の options） ----
+
+/** 偽のエンジンの plan に入れる応え: value を JSON で返す */
+const answerJson = (value) => ({ res }) => {
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(value));
+};
+/** 試し聞きの文（1 文目は「こんにちは、まおです。」） */
+const PREVIEW_TEXT = 'こんにちは、まおです。よろしくお願いします。';
+const FIRST_SENTENCE = 'こんにちは、まおです。';
+/** 話者の版（AivisSpeech Engine では声のモデルの版）を持つ、まお */
+const MAO_SPEAKERS = [
+  {
+    name: 'まお',
+    speaker_uuid: 'fake-mao',
+    version: '1.0.0',
+    styles: [{ name: 'ノーマル', id: 888753760, type: 'talk' }, { name: 'あまあま', id: 888753761, type: 'talk' }],
+  },
+];
+/** その文を作った回数（/audio_query） */
+const madeCount = (engine, sentence) => engine.requests.filter((request) => request.path === '/audio_query' && request.text === sentence).length;
+/** 取っておいた 1 文目を save() するのは、作り終えたあとの setImmediate()。それより後に積んだ setImmediate() を待てば、書き終えている */
+const afterStore = () => new Promise((resolve) => setImmediate(resolve));
+
+/**
+ * 偽のエンジンと、試し聞きの声の作り方を用意する。make(options) は、まおのスタイル（styleId、初期値はノーマル）で、
+ * データフォルダの preview-cache に 1 文目を取っておく声を作る（options の firstSentenceCache などで変えられる）
+ */
+async function setupPreview(t, { plan, userDict, speakers = MAO_SPEAKERS } = {}) {
+  const env = await setup(t, { plan, userDict, speakers });
+  const cache = new PreviewCache(path.join(env.dataDir, 'preview-cache'));
+  const make = ({ styleId = 888753760, settings = {}, ...options } = {}) =>
+    engineVoice.createWithStyle(
+      findEngine('aivisspeech'),
+      { CLAUDE_PLUGIN_DATA: env.dataDir, [urlEnv('aivisspeech')]: env.engine.url, ...settings },
+      styleId,
+      { firstSentenceCache: cache, ...options },
+    );
+  return { ...env, cache, make, cacheDir: path.join(env.dataDir, 'preview-cache') };
+}
+
+/** activity の偽物: begin() と end() を数える。ended は、最初の end() で resolve する */
+function countingActivity() {
+  let markEnded;
+  const activity = {
+    begins: 0,
+    ends: 0,
+    ended: new Promise((resolve) => {
+      markEnded = resolve;
+    }),
+    begin: () => {
+      activity.begins += 1;
+    },
+    end: () => {
+      activity.ends += 1;
+      markEnded();
+    },
+  };
+  return activity;
+}
+
+test('firstSentenceCache を渡すと、1 文目を作ったあとで取っておき、次からは 1 文目を作らずに、取ってある WAV を鳴らす（鳴らしたあとも消さない）。2 文目からは毎回作る', async (t) => {
+  const env = await setupPreview(t);
+  assert.equal(await env.make().speak(PREVIEW_TEXT), SpeakOutcome.FINISHED);
+  await afterStore();
+  assert.equal(await env.make().speak(PREVIEW_TEXT), SpeakOutcome.FINISHED);
+  assert.deepEqual([madeCount(env.engine, FIRST_SENTENCE), madeCount(env.engine, 'よろしくお願いします。')], [1, 2]);
+  assert.deepEqual(env.played.map(({ text }) => text), [`WAV:${FIRST_SENTENCE}`, 'WAV:よろしくお願いします。', `WAV:${FIRST_SENTENCE}`, 'WAV:よろしくお願いします。']);
+  const stored = env.played[2].file;
+  assert.equal(path.relative(env.cacheDir, stored).startsWith('..'), false, '取ってある WAV を鳴らす');
+  assert.equal(fs.existsSync(stored), true, '鳴らしたあとも消さない');
+  assert.deepEqual(listDir(env.audioDir), [], '作った WAV は、鳴らしたら消す');
+  assert.deepEqual(
+    ['/version', '/user_dict'].map((target) => env.engine.count(target)),
+    [2, 2],
+    '取っておく見分けに使うエンジンの版とユーザー辞書を、読むたびに問い合わせる',
+  );
+});
+
+test('取っておく見分けは、エンジンの版、話者、話者の版（モデルの版）、スタイル、速さ、間、ユーザー辞書、文。どれかが変われば、取ってある 1 文目を使わない', async (t) => {
+  const changedSpeakers = (change) => [{ ...MAO_SPEAKERS[0], ...change }];
+  // [説明, 2 回目の問い合わせへの応え（plan）, 声の作り方, 文]
+  const cases = [
+    ['同じ', {}, {}, PREVIEW_TEXT, true],
+    ['エンジンの版', { '/version': { 2: answerJson('9.9.9') } }, {}, PREVIEW_TEXT, false],
+    ['話者', { '/speakers': { 2: answerJson(changedSpeakers({ speaker_uuid: 'fake-mao-2' })) } }, {}, PREVIEW_TEXT, false],
+    ['話者の版', { '/speakers': { 2: answerJson(changedSpeakers({ version: '1.0.1' })) } }, {}, PREVIEW_TEXT, false],
+    ['ユーザー辞書', { '/user_dict': { 2: answerJson({ word: { surface: 'まお' } }) } }, {}, PREVIEW_TEXT, false],
+    ['スタイル', {}, { styleId: 888753761 }, PREVIEW_TEXT, false],
+    ['速さ', {}, { settings: { VOICE_REPLY_ENGINE_SPEED: '1.2' } }, PREVIEW_TEXT, false],
+    ['間', {}, { settings: { VOICE_REPLY_PAUSE: '0.2' } }, PREVIEW_TEXT, false],
+    ['文', {}, {}, 'こんばんは、まおです。', false],
+  ];
+  for (const [label, plan, options, text, expected] of cases) {
+    const env = await setupPreview(t, { plan });
+    assert.equal(await env.make().storeFirstSentence(PREVIEW_TEXT), true, label);
+    assert.equal(await env.make(options).canPlayAtOnce(text), expected, label);
+  }
+});
+
+test('canPlayAtOnce() は、1 文目を取ってあるかを返す。firstSentenceCache を渡していない、読むものがない、エンジンの版かユーザー辞書を取れない、声の一覧を取れない、300ms のうちに確かめられないときは false', async (t) => {
+  const env = await setupPreview(t);
+  assert.equal(await env.make().canPlayAtOnce(PREVIEW_TEXT), false, '取っておく前');
+  assert.equal(await env.make().storeFirstSentence(PREVIEW_TEXT), true);
+  assert.equal(await env.make().canPlayAtOnce(PREVIEW_TEXT), true, '取っておいたあと');
+  assert.equal(await env.make().canPlayAtOnce(`${FIRST_SENTENCE}ほかの文。`), true, '1 文目が同じなら、2 文目からは見ない');
+  const before = env.engine.requests.length;
+  assert.equal(await env.make({ firstSentenceCache: null }).canPlayAtOnce(PREVIEW_TEXT), false, 'firstSentenceCache を渡していない');
+  assert.equal(await env.make().canPlayAtOnce('。。'), false, '読むものがない');
+  assert.equal(env.engine.requests.length, before, 'どちらも、エンジンに問い合わせない');
+
+  // [説明, plan]
+  const cases = [
+    ['声の一覧が失敗', { '/speakers': { other: fail(500) } }],
+    ['声の一覧が応えない', { '/speakers': { other: hold } }],
+    ['エンジンの版が応えない', { '/version': { other: hold } }],
+  ];
+  for (const [label, plan] of cases) {
+    const failing = await setupPreview(t, { plan });
+    assert.equal(await failing.make().canPlayAtOnce(PREVIEW_TEXT), false, label);
+  }
+});
+
+test('エンジンの版かユーザー辞書を取れないとき（失敗した、版が文字列でない）は、1 文目を取っておかずに読み、storeFirstSentence() は false', async (t) => {
+  // [説明, plan]
+  const cases = [
+    ['エンジンの版が失敗', { '/version': { other: fail(500) } }],
+    ['エンジンの版が文字列でない', { '/version': { other: answerJson(1) } }],
+    ['ユーザー辞書が失敗', { '/user_dict': { other: fail(500) } }],
+  ];
+  for (const [label, plan] of cases) {
+    const env = await setupPreview(t, { plan });
+    assert.equal(await env.make().speak(PREVIEW_TEXT), SpeakOutcome.FINISHED, label);
+    await afterStore();
+    assert.equal(await env.make().storeFirstSentence(PREVIEW_TEXT), false, label);
+    assert.equal(await env.make().canPlayAtOnce(PREVIEW_TEXT), false, label);
+    assert.equal(fs.existsSync(env.cacheDir), false, `${label}: 取っておかない`);
+    assert.equal(madeCount(env.engine, FIRST_SENTENCE), 1, `${label}: storeFirstSentence() は作らない`);
+  }
+});
+
+test('取っておく見分けの問い合わせ（/version か /user_dict）が、声の一覧が届いてから 300ms のうちに応えなければ、取りやめて、取っておかずに作って鳴らす', async (t) => {
+  for (const target of ['/version', '/user_dict']) {
+    const env = await setupPreview(t, { plan: { [target]: { other: hold } } });
+    assert.equal(await env.make().speak(PREVIEW_TEXT), SpeakOutcome.FINISHED, target);
+    await afterStore();
+    assert.equal(fs.existsSync(env.cacheDir), false, `${target}: 取っておかない`);
+    assert.deepEqual(env.played.map(({ text }) => text), [`WAV:${FIRST_SENTENCE}`, 'WAV:よろしくお願いします。'], target);
+    await h.waitFor(() => env.engine.aborted.length === 1, 5000, `${target}: 取りやめる`);
+    assert.equal(env.engine.aborted[0].path, target);
+    assert.equal(await env.make().storeFirstSentence(PREVIEW_TEXT), false, `${target}: storeFirstSentence() も取っておかない`);
+  }
+});
+
+test('取っておく見分けの問い合わせは、エンジンが忙しくて声の一覧と一緒に遅れたときは、待ってから取っておく（期限は、声の一覧が届いてから数える）', async (t) => {
+  // エンジンが声のモデルを読み込んでいる間のように、声の一覧もユーザー辞書も、300ms より長く待たされてから、同じころに届く
+  let open;
+  const opened = new Promise((resolve) => {
+    open = resolve;
+  });
+  const busy = (value) => ({ res }) => {
+    opened.then(() => answerJson(value)({ res }));
+  };
+  const env = await setupPreview(t, { plan: { '/speakers': { 1: busy(MAO_SPEAKERS) }, '/user_dict': { 1: busy({}) } } });
+  const speaking = env.make().speak(PREVIEW_TEXT);
+  await h.waitFor(() => env.engine.count('/user_dict') === 1, 5000, '問い合わせが届く');
+  // 問い合わせを出したときから数えると、期限を過ぎている
+  await h.sleep(400);
+  open();
+  assert.equal(await speaking, SpeakOutcome.FINISHED);
+  await afterStore();
+  assert.equal(await env.make().canPlayAtOnce(PREVIEW_TEXT), true, '取っておいた');
+});
+
+test('取っておく見分けの問い合わせを待っている間に kill() すると、声の一覧と一緒に取りやめて STOPPED', async (t) => {
+  const env = await setupPreview(t, { plan: { '/speakers': { 1: hold }, '/version': { 1: hold }, '/user_dict': { 1: hold } } });
+  const voice = env.make();
+  const speaking = voice.speak(PREVIEW_TEXT);
+  await h.waitFor(() => ['/speakers', '/version', '/user_dict'].every((target) => env.engine.count(target) === 1), 5000, '問い合わせが届く');
+  voice.kill();
+  assert.equal(await speaking, SpeakOutcome.STOPPED);
+  await h.waitFor(() => env.engine.aborted.length === 3, 5000, '取りやめる');
+  assert.deepEqual(env.engine.aborted.map(({ path: target }) => target).sort(), ['/speakers', '/user_dict', '/version']);
+  assert.deepEqual(env.played, [], '鳴らさない');
+});
+
+test('1 文目を作れなかったときは、取っておかない', async (t) => {
+  const env = await setupPreview(t, { plan: { '/synthesis': { 1: fail(500) } } });
+  assert.equal(await env.make().speak(PREVIEW_TEXT), SpeakOutcome.FAILED_BEFORE_START);
+  await afterStore();
+  assert.equal(fs.existsSync(env.cacheDir), false);
+});
+
+test('storeFirstSentence() は、1 文目を作って取っておき（鳴らさない）、true を返す。取ってあれば作らずに true。作れない、取っておけない、声の一覧を取れない、firstSentenceCache を渡していない、読むものがないときは false', async (t) => {
+  const env = await setupPreview(t);
+  assert.equal(await env.make().storeFirstSentence(PREVIEW_TEXT), true);
+  assert.equal(await env.make().storeFirstSentence(PREVIEW_TEXT), true, '取ってある');
+  assert.deepEqual([madeCount(env.engine, FIRST_SENTENCE), madeCount(env.engine, 'よろしくお願いします。')], [1, 0], '1 文目だけを、1 回だけ作る');
+  assert.deepEqual([env.played, listDir(env.audioDir)], [[], []], '鳴らさず、作った WAV の一時ファイルも残さない');
+  assert.equal(await env.make({ firstSentenceCache: null }).storeFirstSentence(PREVIEW_TEXT), false, 'firstSentenceCache を渡していない');
+  assert.equal(await env.make().storeFirstSentence('。。'), false, '読むものがない');
+  // 書けない取っておく所（save() は例外を投げずに、何も取っておかない）
+  const unwritable = { has: () => false, find: () => null, save: () => {} };
+  assert.equal(await env.make({ firstSentenceCache: unwritable }).storeFirstSentence(PREVIEW_TEXT), false, '取っておけない');
+
+  const failing = await setupPreview(t, { plan: { '/synthesis': { 1: fail(500) } } });
+  assert.equal(await failing.make().storeFirstSentence(PREVIEW_TEXT), false, '作れない');
+  const noSpeakers = await setupPreview(t, { plan: { '/speakers': { 1: fail(500) } } });
+  assert.equal(await noSpeakers.make().storeFirstSentence(PREVIEW_TEXT), false, '声の一覧を取れない');
+});
+
+test('isLoaded() は、使うスタイルの声のモデルを、エンジンが読み込んであるか（/is_initialized_speaker）。答えが true か false でない、エンジンが失敗した、応答しない、スタイルがないときは null', async (t) => {
+  const env = await setupPreview(t);
+  assert.equal(await env.make().isLoaded(), false, '読み込む前');
+  assert.equal(await env.make().preload(), true);
+  assert.equal(await env.make().isLoaded(), true, '読み込んだあと');
+  assert.deepEqual(env.engine.requests.filter(({ path: target }) => target === '/is_initialized_speaker').map(({ speaker }) => speaker), ['888753760', '888753760']);
+
+  const odd = await setupPreview(t, { plan: { '/is_initialized_speaker': { 1: answerJson('yes') } } });
+  assert.equal(await odd.make().isLoaded(), null, '答えが true か false でない');
+  const failing = await setupPreview(t, { plan: { '/is_initialized_speaker': { 1: fail(500) } } });
+  assert.equal(await failing.make().isLoaded(), null, '失敗した');
+  assert.equal(await env.make({ styleId: 1 }).isLoaded(), null, 'スタイルがない');
+  const closed = engineVoice.createWithStyle(findEngine('aivisspeech'), { [urlEnv('aivisspeech')]: await closedUrl() }, 888753760);
+  assert.equal(await closed.isLoaded(), null, '応答しない');
+});
+
+test('takePlayer を渡すと、読むたびに、そこから再生のプロセスを 1 つ受け取って鳴らし、読み終えたら閉じる', async (t) => {
+  const env = await setupPreview(t);
+  const players = [];
+  const takePlayer = () => {
+    const player = { files: [], closed: 0, stopped: 0 };
+    player.play = async (file) => {
+      player.files.push(fs.readFileSync(file, 'utf8'));
+      return { played: true, started: true };
+    };
+    player.stop = () => {
+      player.stopped += 1;
+    };
+    player.close = () => {
+      player.closed += 1;
+    };
+    players.push(player);
+    return player;
+  };
+  assert.equal(await env.make({ takePlayer }).speak(PREVIEW_TEXT), SpeakOutcome.FINISHED);
+  assert.deepEqual(players.map(({ files, closed, stopped }) => [files, closed, stopped]), [[[`WAV:${FIRST_SENTENCE}`, 'WAV:よろしくお願いします。'], 1, 0]]);
+  assert.equal(fake.spawned.length, 0, '自分では起動しない');
+});
+
+test('activity を渡すと、作ったときに begin() し、最後の文を作り終えたときに 1 回だけ end() する（前の文を鳴らしている途中でも、鳴らし終えるのを待たない）', async (t) => {
+  const env = await setupPreview(t);
+  const held = [];
+  useOsascript(holdPlaying(held));
+  const activity = countingActivity();
+  const voice = env.make({ activity });
+  assert.deepEqual([activity.begins, activity.ends], [1, 0], '作ったとき');
+  const speaking = voice.speak(PREVIEW_TEXT);
+  await activity.ended;
+  assert.deepEqual(
+    [held.map(({ file }) => fs.readFileSync(file, 'utf8')), madeCount(env.engine, 'よろしくお願いします。')],
+    [[`WAV:${FIRST_SENTENCE}`], 1],
+    '1 文目を鳴らしている途中に、最後の文を作り終えた',
+  );
+  osascript.finishPlaying(held[0].child);
+  await h.waitFor(() => held.length === 2, 5000, '2 文目を鳴らす');
+  osascript.finishPlaying(held[1].child);
+  assert.equal(await speaking, SpeakOutcome.FINISHED);
+  assert.deepEqual([activity.begins, activity.ends], [1, 1], '読み終えても、もう end() しない');
+});
+
+test('activity の end() は、1 文だけのときは作り終えたとき、止められたとき（読む前も途中も）、失敗したときにも、1 回だけ', async (t) => {
+  // [説明, plan, 読ませ方]
+  const cases = [
+    ['1 文だけ', {}, (voice) => voice.speak(FIRST_SENTENCE), SpeakOutcome.FINISHED],
+    [
+      '読む前に止めた',
+      {},
+      (voice) => {
+        voice.kill();
+        return voice.speak(PREVIEW_TEXT);
+      },
+      SpeakOutcome.STOPPED,
+    ],
+    [
+      '作っている途中に止めた',
+      { '/synthesis': { 1: hold } },
+      async (voice, env) => {
+        const speaking = voice.speak(PREVIEW_TEXT);
+        await h.waitFor(() => env.engine.count('/synthesis') === 1, 5000, '1 文目を作り始める');
+        voice.kill();
+        return speaking;
+      },
+      SpeakOutcome.STOPPED,
+    ],
+    ['声の一覧を取れない', { '/speakers': { 1: fail(500) } }, (voice) => voice.speak(PREVIEW_TEXT), SpeakOutcome.FAILED_BEFORE_START],
+    ['2 文目を作れない', { '/synthesis': { 2: fail(500) } }, (voice) => voice.speak(PREVIEW_TEXT), SpeakOutcome.FAILED],
+  ];
+  for (const [label, plan, read, outcome] of cases) {
+    const env = await setupPreview(t, { plan });
+    const activity = countingActivity();
+    const voice = env.make({ activity });
+    assert.equal(await read(voice, env), outcome, label);
+    voice.kill();
+    assert.deepEqual([activity.begins, activity.ends], [1, 1], label);
+  }
+});
+
+test('activity は、裏での用意（voices/preview-prefetch.js の EngineActivity）に、試し聞きの声を作っている間を知らせる', async (t) => {
+  const env = await setupPreview(t);
+  const activity = new EngineActivity();
+  const voice = env.make({ activity });
+  assert.equal(activity.idle, false, '作ったとき');
+  assert.equal(await voice.speak(FIRST_SENTENCE), SpeakOutcome.FINISHED);
+  assert.equal(activity.idle, true, '作り終えた');
+  env.make();
+  assert.equal(activity.idle, true, 'activity を渡さない声は数えない');
 });

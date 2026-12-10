@@ -2,7 +2,7 @@
  * 声を選ぶ画面（hooks/voice-pane.tsx）の判断。どれも純粋な関数で、$ も画面も触らない。
  *   描く行の組み立て（characterRows()、styleRows()、paneLayout()）、キャラクターの一覧の行に描く名前（voiceRowName()）、
  *   回す印（isLoading()、spinnerFrame()）、次の焦点（nextFocusKey()）、Esc で何をするか（escapeAction()）、
- *   押したときに何をするか（pressAction()）、試し聞きに送る命令（previewRequest()）、
+ *   押したときに何をするか（pressAction()）、試し聞きに送る命令（previewRequest()）、裏で用意させる焦点の近くの声（nearbyRequest()）、
  *   行を描くときの key（drawnKey()、positionKey()、rowKeyOf()）、一覧が届いたあとの焦点（focusAfterList()）、
  *   ペインの幅（displayWidth()、contentColumns()）、係の答えの読み方（splitLines()、parseAnswer()）、画面と会話に出す文、
  *   動いている Claude Code で画面を開けるか（isPaneSupported()）
@@ -267,18 +267,26 @@ export function pressAction(row: FocusRow, list: PickerList | null): PressAction
   }
 }
 
-/** 焦点が当たったときに試し聞きする声。焦点に入らない行と、戻る行は null */
-export function previewVoice(row: Row | undefined): PickerVoice | null {
+/** 声の行（キャラクター、OS の声、スタイル）の key と、焦点が当たったときに試し聞きする声 */
+type VoiceRow = { key: string; voice: PickerVoice }
+
+/** 声の行なら、その key と試し聞きする声。焦点に入らない行と、戻る行は null */
+function voiceRowOf(row: Row | undefined): VoiceRow | null {
   switch (row?.kind) {
     case 'speaker':
-      return { engine: row.engine, styleId: row.previewStyleId }
+      return { key: row.key, voice: { engine: row.engine, styleId: row.previewStyleId } }
     case 'os':
-      return { engine: 'os', osVoice: row.voice.name }
+      return { key: row.key, voice: { engine: 'os', osVoice: row.voice.name } }
     case 'style':
-      return { engine: row.engine, styleId: row.style.id }
+      return { key: row.key, voice: { engine: row.engine, styleId: row.style.id } }
     default:
       return null
   }
+}
+
+/** 焦点が当たったときに試し聞きする声。焦点に入らない行と、戻る行は null */
+export function previewVoice(row: Row | undefined): PickerVoice | null {
+  return voiceRowOf(row)?.voice ?? null
 }
 
 /** 焦点が移ったときに、係に送る命令（試し聞きするか、止めるか） */
@@ -291,6 +299,31 @@ export type PreviewRequest = { type: 'preview'; voice: PickerVoice } | { type: '
 export function previewRequest(row: Row | undefined): PreviewRequest {
   const voice = previewVoice(row)
   return voice === null ? { type: 'stop' } : { type: 'preview', voice }
+}
+
+/** 裏で用意させる、焦点の近くの声の数（上と下それぞれ）。係が、エンジンごとの人数をさらに決める（voices/preview-prefetch.js の PREFETCH_LIMITS） */
+export const NEARBY_REACH = 2
+
+/** 焦点の近くの声を、係に知らせる命令（係が、裏で試し聞きを用意する。係の nearby） */
+export type NearbyRequest = { type: 'nearby'; voices: PickerVoice[] }
+
+/**
+ * 焦点の近くの声を、用意する順（すぐ下、すぐ上、2 つ下、2 つ上。NEARBY_REACH まで）に並べた命令。声の行（キャラクター、スタイル、OS の声）だけを
+ * 数え、見出しと案内の行は飛ばす。OS の声は数えるが、送らない（係が、画面を開いたときに書いておくため）。
+ * key は焦点の行の key。声のない所（検索欄、‹ 戻る）か null なら、一覧の一番上の声より上にあるものとする（どちらも一覧の上にある）
+ */
+export function nearbyRequest(rows: readonly Row[], key: string | null): NearbyRequest {
+  // 声の行だけにする（ここで、key と声を持つ形に決まる）
+  const voiceRows = rows.map(voiceRowOf).filter((row): row is VoiceRow => row !== null)
+  const at = voiceRows.findIndex(row => row.key === key)
+  const voices: PickerVoice[] = []
+  for (let distance = 1; distance <= NEARBY_REACH; distance++) {
+    // すぐ下、すぐ上の順。一覧の端を越えたところは undefined
+    for (const near of [voiceRows[at + distance], voiceRows[at - distance]]) {
+      if (near !== undefined && near.voice.engine !== 'os') voices.push(near.voice)
+    }
+  }
+  return { type: 'nearby', voices }
 }
 
 /**

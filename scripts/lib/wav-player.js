@@ -1,14 +1,18 @@
 /**
  * WAV ファイルを鳴らす（声に依存しない。鳴らし方は OS ごとに違う）
  *
- *   createWavPlayer(platform)  OS に合う鳴らし方を返す。対応していない OS では null
+ *   createWavPlayer(platform, { holdDeviceMs })  OS に合う鳴らし方を返す。対応していない OS では null。
+ *                 holdDeviceMs  Mac で、温めたあと、音の装置をつかんでおく時間（ミリ秒。初期値 0 は、温めたらすぐに離す）。
+ *                               声を選ぶ画面の試し聞きで、先に起動しておく控え（lib/spare-players.js）が使う。Windows では使わない
  *
- * 返すものは、次の 3 つを持つ:
+ * 返すものは、次の 4 つを持つ:
  *   play(file): Promise<{ played, started }>  reject せず、次の 2 つで resolve する
  *                 played   最後まで鳴らしたか（止められたときや失敗したときは false）
  *                 started  音を鳴らし始めたか（音を出す処理が実際に始まったか。false なら、まだ何も聞こえていない）
  *   stop(): void  鳴っている音をすぐに止め、このあとの play() も鳴らさない（自分の子プロセスだけを止める）
  *   close(): void もう鳴らさないことを伝え、子プロセスを終わらせる（鳴っている音は最後まで鳴らす）
+ *   usable: boolean  まだ鳴らせるか（stop() していない、子プロセスが終わっていない）。先に起動しておいた控え（lib/spare-players.js）が、
+ *                 渡す前に、起動に失敗したものや ready を待ちきれずに止めたものを除くのに使う
  *
  * Windows: Windows PowerShell 5.1 を 1 つ起動したままにし、標準入力で受け取った WAV を System.Media.SoundPlayer で順に鳴らす。
  *          文ごとに PowerShell を起動すると、起動にかかる時間（0.2〜1 秒）が文と文の間に挟まるため。
@@ -18,7 +22,11 @@
  *          AVFoundation の AVAudioPlayer で順に鳴らす。WAV ごとに再生のプロセスを起動すると、1 回ごとに約 1 秒、
  *          音を鳴らす準備と片付けの時間が文と文の間に挟まるため（起動したままなら、1 回ごとに増えるのは約 0.1 秒）。
  *          音は osascript のプロセスの中で鳴るので、プロセスを止めれば音も止まる。
- *          WAV を読み込めてから、鳴らし始める（started）。読み込めない（ない、音声のファイルでない）ときは、何も鳴らさない
+ *          WAV を読み込めてから、鳴らし始める（started）。読み込めない（ない、音声のファイルでない）ときは、何も鳴らさない。
+ *          温めたあと、音を鳴らさずに 1.2〜3 秒たつと、OS が音の装置を止め、次に鳴らし始めるのに約 60 ミリ秒よけいにかかる
+ *          （2026-12-10 に Intel の Mac で測ると、AVAudioPlayer の play の中で、待ちが 1.2 秒までは 5〜14 ミリ秒、3 秒では約 62 ミリ秒）。
+ *          holdDeviceMs を渡すと、その時間は音量 0 の無音を鳴らし続けて、装置を止めさせない（同じ測り方で、3 秒待っても約 7 ミリ秒）。
+ *          無音を鳴らしている間は、使っていないときの Mac のスリープを OS（coreaudiod）が止める
  *
  * どちらも、作った時点で再生のプロセスを起動しておく（最初の WAV ができるまでの間に、起動の時間を済ませるため）。
  * 共通の作りは PersistentPlayer にまとめ、OS ごとのクラス（PowerShellPlayer、OsascriptPlayer）は、起動するものと止め方などだけを決める。
@@ -103,6 +111,10 @@ class PersistentPlayer {
   stop() {
     this.#stopped = true;
     if (isRunning(this.#proc)) this.#stopProcess(this.#proc);
+  }
+
+  get usable() {
+    return !this.#stopped && !this.#exited;
   }
 
   close() {
@@ -203,6 +215,8 @@ const READY_TIMEOUT_MS = 5000;
  *
  * - 起動したら、音を鳴らす仕組みを温めてから（無音を音量 0 で鳴らす）、標準出力に ready と書く
  *   （温めないと、1 つ目だけ鳴り始めるまでに約 0.3 秒かかる）
+ * - 引数（ミリ秒）があれば、温めた無音を、その時間だけ繰り返し鳴らしておく（鳴らし終えるのは待たない。音の装置を止めさせないため）。
+ *   WAV を鳴らし始めたら、繰り返しはやめる（鳴らしている音が装置を使う）
  * - WAV のパスを標準入力から 1 行ずつ、UTF-8 で読む（読んだバイトは改行までそろってから文字にし、日本語の途中で区切られて届いても化けさせない）
  * - AVAudioPlayer で読み込めたら、標準出力に started と書いて鳴らし、鳴らし終えたら played と書く
  * - 読み込めない（ない、音声のファイルでない）、鳴らせないときは、何も鳴らさずに failed <理由> と書き、次の行を待つ
@@ -220,6 +234,9 @@ ObjC.import('AVFoundation');
 
 const POLL_SECONDS = 0.005;
 const WARM_UP_SAMPLES = 441;
+const WARM_UP_MS = 20;
+
+let holder = null;
 
 const stdout = $.NSFileHandle.fileHandleWithStandardOutput;
 function writeLine(line) {
@@ -255,11 +272,22 @@ function waitUntilDone(player) {
   while (player.playing) delay(POLL_SECONDS);
 }
 
-function warmUp() {
+function warmUp(holdMs) {
   const player = $.AVAudioPlayer.alloc.initWithDataError(silentWav(WARM_UP_SAMPLES), $());
   if (player.isNil()) return;
   player.volume = 0;
+  if (holdMs > 0) {
+    player.numberOfLoops = Math.ceil(holdMs / WARM_UP_MS) - 1;
+    if (player.play) holder = player;
+    return;
+  }
   if (player.play) waitUntilDone(player);
+}
+
+function releaseHolder() {
+  if (holder === null) return;
+  holder.stop;
+  holder = null;
 }
 
 function playFile(file) {
@@ -274,12 +302,13 @@ function playFile(file) {
     return;
   }
   writeLine('started');
+  releaseHolder();
   waitUntilDone(player);
   writeLine('played');
 }
 
-function run() {
-  warmUp();
+function run(argv) {
+  warmUp(Number(argv[0]) || 0);
   writeLine('ready');
   const stdin = $.NSFileHandle.fileHandleWithStandardInput;
   let pending = $.NSMutableData.data;
@@ -302,13 +331,14 @@ function run() {
 
 /**
  * Mac: 起動したままの osascript 1 つで、順に鳴らす。
- * ready を READY_TIMEOUT_MS まで待ち、failed も読む（MAC_PLAY_SCRIPT は、読み込めない WAV に started の前に failed と書き、次の行を待つ）
+ * ready を READY_TIMEOUT_MS まで待ち、failed も読む（MAC_PLAY_SCRIPT は、読み込めない WAV に started の前に failed と書き、次の行を待つ）。
+ * holdDeviceMs は、MAC_PLAY_SCRIPT に引数で渡す（ファイルの頭の説明）
  */
 class OsascriptPlayer extends PersistentPlayer {
-  constructor() {
+  constructor({ holdDeviceMs }) {
     super({
       command: 'osascript',
-      args: ['-l', 'JavaScript', '-e', MAC_PLAY_SCRIPT],
+      args: ['-l', 'JavaScript', '-e', MAC_PLAY_SCRIPT, String(holdDeviceMs)],
       options: { stdio: ['pipe', 'pipe', 'ignore'] },
       // 音は osascript の中で鳴るので、SIGKILL で止めれば音もすぐに止まる
       stopProcess: (proc) => proc.kill('SIGKILL'),
@@ -318,13 +348,13 @@ class OsascriptPlayer extends PersistentPlayer {
   }
 }
 
-/** OS に合う鳴らし方を返す。対応していない OS では null */
-function createWavPlayer(platform = process.platform) {
+/** OS に合う鳴らし方を返す。対応していない OS では null（options はファイルの頭の説明） */
+function createWavPlayer(platform = process.platform, { holdDeviceMs = 0 } = {}) {
   switch (platform) {
     case 'win32':
       return new PowerShellPlayer();
     case 'darwin':
-      return new OsascriptPlayer();
+      return new OsascriptPlayer({ holdDeviceMs });
     default:
       return null;
   }

@@ -6,7 +6,8 @@
  * Mac の osascript は、偽の osascript（test/fixtures/fake-osascript.js）に受け答えさせる。
  * Windows の鳴らし方も Mac の鳴らし方も、どちらの OS でも確かめられる。
  * 共通の作り（PersistentPlayer）は、Windows と Mac の両方で同じように動くことを、同じテストで確かめる。
- * Mac の再生のスクリプトの playFile は、node:vm で読み込み、偽の JavaScript for Automation の上で動かして、書く行を確かめる。
+ * Mac の再生のスクリプトの playFile と warmUp は、node:vm で読み込み、偽の JavaScript for Automation の上で動かして、書く行と、
+ * 温めた無音の鳴らし方を確かめる。
  */
 'use strict';
 
@@ -83,17 +84,61 @@ const WHT_ERROR = { isNil: () => false, domain: { js: 'NSOSStatusErrorDomain' },
  * writeLine は、書いた行を記録するものに差し替える。run() は呼ばない（呼ぶと標準入力を待つ）
  */
 function runPlayFile(script, { error, player }) {
+  const lines = [];
+  scriptContext(script, { error, player, warm: NIL }).playFile('test.wav', lines);
+  return lines;
+}
+
+/**
+ * Mac の再生のスクリプトを node:vm で読み込んだもの。warm は、温めるときの AVAudioPlayer（initWithDataError が返すもの）。
+ *   warmUp(holdMs)        warmUp を呼ぶ
+ *   playFile(file, lines) playFile を呼び、書いた行を lines に足す
+ *   holder()              スクリプトの holder（音の装置をつかんでおくために鳴らしている無音。なければ null）
+ */
+function scriptContext(script, { error = NIL, player = NIL, warm }) {
   const $ = Object.assign(() => error, {
     NSFileHandle: { fileHandleWithStandardOutput: {} },
     NSURL: { fileURLWithPath: (file) => ({ file }) },
-    AVAudioPlayer: { alloc: { initWithContentsOfURLError: () => player } },
+    NSData: { alloc: { initWithBase64EncodedStringOptions: (base64) => ({ base64 }) } },
+    AVAudioPlayer: { alloc: { initWithContentsOfURLError: () => player, initWithDataError: () => warm } },
   });
-  const context = { ObjC: { import: () => {} }, $, delay: () => {} };
-  vm.runInNewContext(script, context);
-  const lines = [];
-  context.writeLine = (line) => lines.push(line);
-  context.playFile('test.wav');
-  return lines;
+  const context = vm.createContext({ ObjC: { import: () => {} }, $, delay: () => {} });
+  vm.runInContext(script, context);
+  return {
+    warmUp: (holdMs) => context.warmUp(holdMs),
+    playFile: (file, lines) => {
+      context.writeLine = (line) => lines.push(line);
+      context.playFile(file);
+    },
+    holder: () => vm.runInContext('holder', context),
+  };
+}
+
+/**
+ * 温めるときの偽の AVAudioPlayer。play は、読むと呼んだことになり、canPlay を返す（JavaScript for Automation では、引数のないメソッドは、
+ * プロパティを読むと呼ばれる）。stop も、読むと呼んだことになる。playing は false（鳴り終わっている）で、読んだ回数を polls に数える
+ * （鳴り終わるのを待ったか）
+ */
+function warmPlayer(canPlay) {
+  const warm = { isNil: () => false, volume: 1, numberOfLoops: 0, plays: 0, stops: 0, polls: 0 };
+  Object.defineProperty(warm, 'playing', {
+    get: () => {
+      warm.polls += 1;
+      return false;
+    },
+  });
+  Object.defineProperty(warm, 'play', {
+    get: () => {
+      warm.plays += 1;
+      return canPlay;
+    },
+  });
+  Object.defineProperty(warm, 'stop', {
+    get: () => {
+      warm.stops += 1;
+    },
+  });
+  return warm;
 }
 
 test('OS ごとの鳴らし方を返す。Windows は PowerShell を、Mac は osascript を、作った時点で起動する。ほかの OS では null', async () => {
@@ -186,6 +231,18 @@ test('Windows と Mac: close() は標準入力を閉じる。プロセスが終�
   }
 });
 
+test('Windows と Mac: usable は、まだ鳴らせるか。起動したあとは true、stop() のあとと、プロセスが終わったあと（起動できない、ready を待ちきれずに止めた、落ちた）は false', async () => {
+  for (const platform of BOTH) {
+    const stopped = await createOn(platform);
+    assert.equal(stopped.player.usable, true, `${platform}: 起動したあと`);
+    stopped.player.stop();
+    assert.equal(stopped.player.usable, false, `${platform}: stop() のあと`);
+    const ended = await createOn(platform);
+    ended.child.finish(1);
+    assert.equal(ended.player.usable, false, `${platform}: プロセスが終わったあと`);
+  }
+});
+
 test('Windows: Windows PowerShell 5.1 を窓を出さずに起動し、標準入力から 1 行ずつ WAV のパスを読んで SoundPlayer で鳴らすスクリプトを渡す', () => {
   resetSpawn();
   const player = createWavPlayer('win32');
@@ -236,7 +293,7 @@ test('Mac: osascript を -l JavaScript -e で起動し、温めてから ready�
   const child = fake.spawned[0];
   assert.equal(child.command, 'osascript');
   assert.deepEqual(child.args.slice(0, 3), ['-l', 'JavaScript', '-e']);
-  assert.equal(child.args.length, 4, 'スクリプトは 1 つの引数で渡す');
+  assert.deepEqual([child.args.length, child.args[4]], [5, '0'], 'スクリプトは 1 つの引数で渡し、そのあとに音の装置をつかんでおく時間（初期値は 0）を渡す');
   assert.deepEqual(child.options, { stdio: ['pipe', 'pipe', 'ignore'] });
   const script = child.args[3];
   // [スクリプトに入っているはずのもの, 説明]
@@ -253,7 +310,7 @@ test('Mac: osascript を -l JavaScript -e で起動し、温めてから ready�
   }
   // 温める → ready と書く → 標準入力を読む → 読み込む → 読み込めなければ failed → started と書く → 鳴り終わるのを待つ → played と書く、の順
   const steps = [
-    'warmUp();', "writeLine('ready');", 'stdin.availableData', 'initWithContentsOfURLError',
+    'warmUp(Number(argv[0]) || 0);', "writeLine('ready');", 'stdin.availableData', 'initWithContentsOfURLError',
     "'failed '", "writeLine('started');", 'waitUntilDone(player);', "writeLine('played');",
   ];
   const positions = positionsInOrder(script, steps.slice(0, 3)).concat(positionsInOrder(script.slice(script.indexOf('function playFile')), steps.slice(3)));
@@ -279,6 +336,55 @@ test('Mac: 再生のスクリプトの playFile を動かすと、鳴らし始�
     assert.deepEqual(lines, expected, label);
     assert.equal(lines.includes('started'), starts, `${label}: started を書くのは、鳴らし始めたときだけ（鳴らし始める前の失敗では、OS の声に切り替わるように書かない）`);
   }
+});
+
+test('Mac: 音の装置をつかんでおく時間（holdDeviceMs）を渡すと、osascript の引数に、その時間（ミリ秒）を渡す', () => {
+  resetSpawn(asOsascript());
+  const player = createWavPlayer('darwin', { holdDeviceMs: 60000 });
+  assert.equal(fake.spawned[0].args[4], '60000');
+  player.close();
+});
+
+test('Mac: 再生のスクリプトの warmUp は、音量 0 の無音を鳴らす。つかんでおく時間がなければ鳴り終わるのを待ち、あれば繰り返し鳴らしたままにして、WAV を鳴らし始めたら止める。鳴らせなければ、待たず、つかまない', async () => {
+  const { player, child } = await createOn('darwin');
+  const script = child.args[child.args.indexOf('-e') + 1];
+  player.close();
+
+  // つかんでおく時間がない（0）: 鳴らし終えるのを待ち、つかんだままにしない
+  const quick = warmPlayer(true);
+  const once0 = scriptContext(script, { warm: quick });
+  once0.warmUp(0);
+  assert.deepEqual([quick.volume, quick.numberOfLoops, quick.plays, quick.polls, once0.holder()], [0, 0, 1, 1, null], '0 ミリ秒');
+
+  // つかんでおく時間がない（0）で、無音を鳴らせなかった: 鳴り終わるのを待たず、つかんだままにしない
+  const quickRefused = warmPlayer(false);
+  const quickNotHeld = scriptContext(script, { warm: quickRefused });
+  quickNotHeld.warmUp(0);
+  assert.deepEqual([quickRefused.plays, quickRefused.polls, quickRefused.stops, quickNotHeld.holder()], [1, 0, 0, null], '0 ミリ秒で鳴らせなかった');
+
+  // 60 秒: 20 ミリ秒の無音を 3000 回鳴らす（numberOfLoops は、くり返す回数なので 1 少ない）。鳴らしたまま、holder に持つ
+  const held = warmPlayer(true);
+  const holding = scriptContext(script, { warm: held, error: NIL, player: loadedPlayer({ prepareToPlay: true, play: true }) });
+  holding.warmUp(60000);
+  assert.deepEqual([held.volume, held.numberOfLoops, held.plays, held.stops, held.polls], [0, 2999, 1, 0, 0], '60 秒（鳴り終わるのを待たない）');
+  assert.equal(holding.holder(), held, 'つかんだまま持っておく');
+  const lines = [];
+  holding.playFile('test.wav', lines);
+  assert.deepEqual([lines, held.stops, holding.holder()], [['started', 'played'], 1, null], 'WAV を鳴らし始めたら、無音を止めて離す');
+  holding.playFile('test.wav', lines);
+  assert.equal(held.stops, 1, '離したあとは、もう止めない');
+
+  // 無音を鳴らせなかった: 持たない（WAV を鳴らしても止めない）
+  const refused = warmPlayer(false);
+  const notHeld = scriptContext(script, { warm: refused, player: loadedPlayer({ prepareToPlay: true, play: true }) });
+  notHeld.warmUp(60000);
+  notHeld.playFile('test.wav', []);
+  assert.deepEqual([refused.plays, refused.stops, notHeld.holder()], [1, 0, null], '鳴らせなかった');
+
+  // 温める無音を作れなかった（initWithDataError が nil）: 何もしない
+  const nothing = scriptContext(script, { warm: NIL });
+  nothing.warmUp(60000);
+  assert.equal(nothing.holder(), null, '作れなかった');
 });
 
 test('Mac: 偽の osascript が応えるとおりに結果を返す。failed が started より前なら started は false で、osascript はそのまま次の WAV を鳴らす', async () => {

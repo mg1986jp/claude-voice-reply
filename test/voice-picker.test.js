@@ -55,6 +55,7 @@ const MAO = { engine: 'aivisspeech', styleId: 888753760 };
 const MAO_AMAAMA = { engine: 'aivisspeech', styleId: 888753761 };
 const ZUNDA = { engine: 'voicevox', styleId: 3 };
 const KYOKO = { engine: 'os', osVoice: 'Kyoko' };
+const OTOYA = { engine: 'os', osVoice: 'Otoya' };
 
 /** 試し聞きの文（voice-picker.js の previewText()） */
 const previewText = (name) => `こんにちは、${name}です。この声で、Claude Code の返事を読み上げます。作業が終わったときも、この声でお知らせします。`;
@@ -144,27 +145,49 @@ const engineStates = (list) => list.engines.map(({ engine, state, speakers }) =>
 const previewOf = (voice) => (answer) => answer.type === 'preview' && JSON.stringify(answer.voice) === JSON.stringify(voice);
 
 /**
- * 偽のエンジンの plan に入れる応え: open() が呼ばれるまで応えずに待ち、そのあとで声の一覧（/speakers）を返す。
+ * 偽のエンジンの plan に入れる応え（answer）: open() が呼ばれるまで応えずに待ち、そのあとで respond(（plan の応えに渡されるもの）) で応える。
  * 届いたかは received で分かる
  */
-function speakersGate() {
+function gateWith(respond) {
   let open;
   const opened = new Promise((resolve) => {
     open = resolve;
   });
   const gate = { received: false, open: () => open() };
-  gate.answer = ({ res, speakers }) => {
+  gate.answer = (args) => {
     gate.received = true;
-    opened.then(() => {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(speakers));
-    });
+    opened.then(() => respond(args));
   };
   return gate;
 }
 
+/** 開いたら、声の一覧（/speakers）を返す門 */
+const speakersGate = () =>
+  gateWith(({ res, speakers }) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(speakers));
+  });
+
+/** 開いたら、ふつうの合成の結果（WAV:（文））を返す門 */
+const synthesisGate = () =>
+  gateWith(({ res, record }) => {
+    res.writeHead(200, { 'Content-Type': 'audio/wav' });
+    res.end(Buffer.from(`WAV:${record.query.text}`, 'utf8'));
+  });
+
 /** 前もって読み込ませた（/initialize_speaker）スタイル ID（届いた順） */
 const initialized = (engine) => engine.requests.filter((request) => request.path === '/initialize_speaker').map(({ speaker }) => speaker);
+
+/** 試し聞きの 1 文目（「こんにちは、（名前）です。」）を作った回数（/audio_query） */
+const firstMade = (engine, name) =>
+  engine.requests.filter((request) => request.path === '/audio_query' && request.text === `こんにちは、${name}です。`).length;
+/** 取っておいた試し聞きの 1 文目の WAV（voices/preview-cache.js の置き場所） */
+const cachedWavs = (ctx) =>
+  fs.readdirSync(path.join(ctx.dataDir, 'preview-cache'), { recursive: true }).filter((name) => String(name).endsWith('.wav'));
+/** 試し聞きを読み始めるまで待った時間（test/fixtures/picker-env.js の sleep のうち、150 のもの） */
+const waits = (ctx) => ctx.events('sleep').map(({ ms }) => ms).filter((ms) => ms === 150);
+/** 読み上げの順番待ちに並んだタブ（lib/speech-queue.js の、タブごとの最新の要求のファイル） */
+const latestRequests = (workDir) => fs.readdirSync(workDir).filter((name) => name.startsWith('latest-'));
 
 /** 一覧を頼み、起動し終わるまで待って、その一覧を返す */
 async function listSettled(picker) {
@@ -349,46 +372,139 @@ test('stop は、今の試し聞きを止める（鳴っていれば stopped、�
   assert.equal(await closePicker(picker), 0);
 });
 
-test('一覧が届いたら、最初の試し聞きが来るまでに、AivisSpeech Engine の一覧の 1 人目の声（最初のスタイル）だけを前もって読み込ませる。VOICEVOX ENGINE は読み込ませない', async (t) => {
-  const second = { name: 'ふたりめ', speaker_uuid: 'fake-second', styles: [{ name: 'ノーマル', id: 777 }] };
-  const ctx = await setUp(t, { aivisSpeakers: [...AIVIS_SPEAKERS, second] });
+test('nearby は、焦点の近くのエンジンの声の試し聞きの 1 文目を、裏で作って取っておく（読み込んでいないモデルは先に読み込ませる）。取っておいた声は、試し聞きで作らずに、待たずに鳴らす。OS の声と一覧にない声は用意しない。配列でなければ error', async (t) => {
+  const ctx = await setUp(t);
   const picker = startPicker(t, ctx);
   await listSettled(picker);
-  await until(() => initialized(ctx.aivis).length === 1, '前もって読み込ませる');
+  picker.send({ type: 'nearby', voices: 'ずんだもん' });
+  assert.deepEqual(await picker.answer((answer) => answer.type === 'error', 'error'), { type: 'error', request: 'nearby', message: 'voices が配列でない' });
+  await until(() => ctx.events('render').length === 2, 'OS の声を WAV に書く');
+  picker.send({ type: 'nearby', voices: [KYOKO, { engine: 'voicevox', styleId: 999 }, ZUNDA, MAO] });
+  await until(() => firstMade(ctx.voicevox, 'ずんだもん') + firstMade(ctx.aivis, 'まお') === 2, '裏で 1 文目を作る');
+  assert.deepEqual([initialized(ctx.voicevox), initialized(ctx.aivis)], [['3'], ['888753760']], '読み込んでいないモデルを、先に読み込ませる');
+  for (const [voice, engine, name] of [[ZUNDA, ctx.voicevox, 'ずんだもん'], [MAO, ctx.aivis, 'まお']]) {
+    picker.send({ type: 'preview', voice });
+    assert.equal((await picker.answer(previewOf(voice), name)).result, 'finished', name);
+    assert.equal(firstMade(engine, name), 1, `${name}: 取っておいた 1 文目は作らない`);
+  }
+  assert.deepEqual(ctx.events('play').slice(0, 1), [{ event: 'play', wav: 'WAV:こんにちは、ずんだもんです。' }], '取っておいた 1 文目を鳴らす');
+  assert.equal(cachedWavs(ctx).length, 2);
+  assert.equal(ctx.voicevox.requests.some(({ speaker }) => speaker === '999'), false, '一覧にない声は用意しない');
+  assert.equal(ctx.events('render').length, 2, 'OS の声は、一覧を取ったときに書いた 2 つのほかに書かない');
   assert.equal(await closePicker(picker), 0);
-  assert.deepEqual([initialized(ctx.aivis), initialized(ctx.voicevox)], [['888753760'], []]);
-  const request = ctx.aivis.requests.find(({ path: target }) => target === '/initialize_speaker');
-  assert.equal(request.n, 1, '1 回だけ');
 });
 
-test('前もって読み込ませるのは、最初の試し聞きが来る前と、save か close に入る前だけ', async (t) => {
-  // 試し聞きが先に来た（エンジンが声の一覧を返す前）
-  const previewed = speakersGate();
-  const first = await setUp(t, { aivisPlan: { '/speakers': { 1: previewed.answer } } });
-  const picker = startPicker(t, first);
-  picker.send({ type: 'list' });
-  await until(() => previewed.received, 'AivisSpeech Engine に声の一覧を問い合わせる');
-  picker.send({ type: 'preview', voice: MAO });
-  await picker.answer((answer) => answer.type === 'error', '一覧にまだない声');
-  previewed.open();
-  await picker.answer((answer) => answer.type === 'list' && answer.engines[0].state === 'ready', 'AivisSpeech Engine が動く');
-  assert.equal(await closePicker(picker), 0);
-  assert.deepEqual(first.events('preload'), [], '試し聞きが来たあとは読み込ませない');
+test('close と save のあとは、裏の用意を始めない', async (t) => {
+  // [説明, 最後の命令, 読み込ませる声（VOICEVOX ENGINE。save で選んだ声だけ）]
+  const cases = [
+    ['close', { type: 'close' }, []],
+    ['save', { type: 'save', voice: ZUNDA }, ['3']],
+  ];
+  for (const [label, message, preloaded] of cases) {
+    const ctx = await setUp(t);
+    const picker = startPicker(t, ctx);
+    await listSettled(picker);
+    // 1 回の書き込みで送る（係は、裏の用意を始めるまでの PREFETCH_DELAY_MS のうちに、2 つ目を受け取る）
+    picker.sendLine(`${JSON.stringify({ type: 'nearby', voices: [ZUNDA, MAO] })}\n${JSON.stringify(message)}`);
+    await picker.answer((answer) => answer.type === 'done', `${label}: done`);
+    assert.equal(await picker.exited, 0, label);
+    assert.deepEqual([initialized(ctx.voicevox), initialized(ctx.aivis)], [preloaded, []], `${label}: 裏では読み込ませない`);
+    assert.equal(ctx.voicevox.count('/audio_query') + ctx.aivis.count('/audio_query'), 0, `${label}: 裏では作らない`);
+  }
+});
 
-  // close に入った（エンジンを止めている間に、声の一覧が届いた。エンジンを止め終わるのは、係がその一覧を受け取り終えたあと）
+test('close に入ったあとに届いたエンジンの声の一覧は、受け取っても送らない', async (t) => {
+  // エンジンを止めている間に、声の一覧が届く（エンジンを止め終わるのは、係がその一覧を受け取り終えたあと）
   const closing = speakersGate();
-  const second = await setUp(t, { aivisPlan: { '/speakers': { 1: closing.answer } } });
-  const closed = startPicker(t, second, { env: { FAKE_KEEP_ONLY_AFTER_LIST: '1' } });
-  closed.send({ type: 'list' });
+  const ctx = await setUp(t, { aivisPlan: { '/speakers': { 1: closing.answer } } });
+  const picker = startPicker(t, ctx, { env: { FAKE_KEEP_ONLY_AFTER_LIST: '1' } });
+  picker.send({ type: 'list' });
   await until(() => closing.received, 'AivisSpeech Engine に声の一覧を問い合わせる');
-  closed.send({ type: 'close' });
-  await until(() => second.events('keepOnly').length === 1, 'エンジンを止め始める');
+  picker.send({ type: 'close' });
+  await until(() => ctx.events('keepOnly').length === 1, 'エンジンを止め始める');
   closing.open();
-  await closed.answer((answer) => answer.type === 'done', 'done');
-  assert.equal(await closed.exited, 0);
-  assert.equal(second.events('listed').filter((entry) => entry.engine === 'aivisspeech').length, 1, '係が、止めている間に届いた一覧を受け取った');
-  assert.deepEqual(second.events('preload'), [], 'close に入ったあとは読み込ませない');
-  assert.equal(closed.ofType('list').some((answer) => answer.engines[0].state === 'ready'), false, '一覧も送らない');
+  await picker.answer((answer) => answer.type === 'done', 'done');
+  assert.equal(await picker.exited, 0);
+  assert.equal(ctx.events('listed').filter((entry) => entry.engine === 'aivisspeech').length, 1, '係が、止めている間に届いた一覧を受け取った');
+  assert.equal(picker.ofType('list').some((answer) => answer.engines[0].state === 'ready'), false, '一覧を送らない');
+});
+
+test('裏で用意している途中の声の試し聞きが来たら、同じ文を並べて作らずに、裏で作り終わるのを待ってから、取っておいた 1 文目を待たずに鳴らす', async (t) => {
+  const gate = synthesisGate();
+  const ctx = await setUp(t, { voicevoxPlan: { '/synthesis': { 1: gate.answer } } });
+  const picker = startPicker(t, ctx);
+  await listSettled(picker);
+  picker.send({ type: 'nearby', voices: [ZUNDA] });
+  await until(() => gate.received, '裏で 1 文目を作り始める');
+  picker.send({ type: 'preview', voice: ZUNDA });
+  // 係は 1 行ずつ順に読むので、次の行の答えが届いたら、試し聞きの命令は受け取り終えている
+  picker.sendLine('{');
+  await picker.answer((answer) => answer.type === 'error' && answer.request === null, '読めない行');
+  assert.deepEqual([firstMade(ctx.voicevox, 'ずんだもん'), picker.ofType('preview')], [1, []], '裏で作り終わるのを待つ（同じ文を作らない）');
+  gate.open();
+  assert.equal((await picker.answer(previewOf(ZUNDA), 'ずんだもん')).result, 'finished');
+  assert.equal(firstMade(ctx.voicevox, 'ずんだもん'), 1, '取っておいた 1 文目を使う');
+  assert.deepEqual(ctx.events('play')[0], { event: 'play', wav: 'WAV:こんにちは、ずんだもんです。' });
+  assert.deepEqual(waits(ctx), [], 'すぐに鳴らせるので待たない');
+  assert.equal(await closePicker(picker), 0);
+});
+
+test('裏で用意している途中の声を待っている試し聞きは、止められたら（stop）、裏で作り終わるのを待たずに skipped', async (t) => {
+  const gate = synthesisGate();
+  const ctx = await setUp(t, { voicevoxPlan: { '/synthesis': { 1: gate.answer } } });
+  const picker = startPicker(t, ctx);
+  await listSettled(picker);
+  picker.send({ type: 'nearby', voices: [ZUNDA] });
+  await until(() => gate.received, '裏で 1 文目を作り始める');
+  // 係は、試し聞きを受け取ったその場で、裏で作り終わるのを待ち始める
+  picker.send({ type: 'preview', voice: ZUNDA });
+  picker.send({ type: 'stop' });
+  // 門を開ける前に答えが届くので、裏で作り終わるのを待っていない
+  assert.equal((await picker.answer(previewOf(ZUNDA), 'ずんだもん')).result, 'skipped');
+  assert.deepEqual([firstMade(ctx.voicevox, 'ずんだもん'), ctx.events('play')], [1, []], '作らず、鳴らさない');
+  gate.open();
+  assert.equal(await closePicker(picker), 0);
+});
+
+test('試し聞きを読み始めるまでの待ち: すぐに鳴らせる声は待たず、その場で作る声は 150ms 待つ。続けて押したとき（前の試し聞きから 300ms のうち）は、すぐに鳴らせる声も待つ', async (t) => {
+  const ctx = await setUp(t);
+  const picker = startPicker(t, ctx);
+  await listSettled(picker);
+  await until(() => ctx.events('render').length === 2, 'OS の声を WAV に書く');
+  picker.send({ type: 'preview', voice: KYOKO });
+  assert.equal((await picker.answer(previewOf(KYOKO), 'Kyoko')).result, 'finished');
+  assert.deepEqual(waits(ctx), [], 'すぐに鳴らせる声（書いておいた WAV）は待たない');
+  // 続けて押したことにならないよう、前の試し聞きから 300ms より長くあける
+  await h.sleep(400);
+  picker.send({ type: 'preview', voice: ZUNDA });
+  assert.equal((await picker.answer(previewOf(ZUNDA), 'ずんだもん')).result, 'finished');
+  assert.deepEqual(waits(ctx), [150], 'その場で作る声は待つ');
+  await h.sleep(400);
+  // 続けて押した（1 回の書き込みで送るので、2 つ目は 1 つ目から 300ms のうちに届く）
+  picker.sendLine(`${JSON.stringify({ type: 'preview', voice: KYOKO })}\n${JSON.stringify({ type: 'preview', voice: OTOYA })}`);
+  assert.equal((await picker.answer(previewOf(OTOYA), 'Otoya')).result, 'finished');
+  assert.equal((await picker.answer(previewOf(KYOKO), 'Kyoko')).result, 'skipped', '1 つ目は、すぐに鳴らせるので待たずに読み始め、2 つ目で止まる');
+  assert.deepEqual(waits(ctx), [150, 150], '続けて押したときは、すぐに鳴らせる声も待つ');
+  assert.equal(await closePicker(picker), 0);
+});
+
+test('試し聞きが、止められずに読み上げの順番を取れなかった（同じタブの新しい読み上げに追い越された）ときも、作り終えたことにして、裏の用意を続ける', async (t) => {
+  const ctx = await setUp(t);
+  const workDir = path.join(ctx.dataDir, 'tmp');
+  const reading = new SpeechQueue('S2', workDir);
+  assert.equal(await reading.acquire(), true, 'ほかのタブが読んでいる');
+  reading.startWatching(() => {});
+  t.after(() => reading.release());
+  const picker = startPicker(t, ctx);
+  await listSettled(picker);
+  picker.send({ type: 'preview', voice: ZUNDA });
+  await until(() => latestRequests(workDir).length === 2, '試し聞きが順番待ちに並ぶ');
+  // 同じタブ（S1）の新しい読み上げが並んだ
+  new SpeechQueue('S1', workDir).register();
+  assert.equal((await picker.answer(previewOf(ZUNDA), 'ずんだもん')).result, 'skipped');
+  picker.send({ type: 'nearby', voices: [MAO] });
+  await until(() => firstMade(ctx.aivis, 'まお') === 1, '裏の用意を続ける');
+  assert.equal(await closePicker(picker), 0);
 });
 
 test('一覧にない声（エンジンが動いていない、そのスタイルや OS の声がない）、知らない命令、読めない行には、error で答えて続ける。空の行は読まない', async (t) => {
@@ -437,8 +553,6 @@ test('save（エンジンの声）は、選んだ声を書き、読み上げが�
   const picker = startPicker(t, ctx, { env: { FAKE_STARTS: JSON.stringify({ voicevox: 'wait' }) } });
   picker.send({ type: 'list' });
   await picker.answer((answer) => answer.type === 'list' && answer.engines[0].state === 'ready' && answer.os.state === 'ready', 'AivisSpeech Engine が動く');
-  // 一覧が届いたときの前もって読み込ませる問い合わせ（係は待たずに進めるので、届く前に save で終わることがある）が、エンジンに届くまで待つ
-  await until(() => initialized(ctx.aivis).length === 1, '一覧の 1 人目を前もって読み込ませる');
   const lists = picker.ofType('list').length;
   picker.send({ type: 'save', voice: MAO_AMAAMA });
   await picker.answer((answer) => answer.type === 'done', 'done');
@@ -453,8 +567,8 @@ test('save（エンジンの声）は、選んだ声を書き、読み上げが�
   assert.equal(ctx.disabled(), false, 'オンにする');
   assert.deepEqual(
     ctx.aivis.requests.filter((request) => request.path === '/initialize_speaker').map(({ speaker }) => speaker),
-    ['888753760', '888753761'],
-    '一覧の 1 人目（一覧が届いたとき）と、選んだ声（保存したあと）を前もって読み込ませる',
+    ['888753761'],
+    '選んだ声を、保存したあとに前もって読み込ませる',
   );
   assert.deepEqual(
     ctx.log().filter(({ event }) => ['abort', 'keepOnly'].includes(event)),
@@ -464,17 +578,16 @@ test('save（エンジンの声）は、選んだ声を書き、読み上げが�
 });
 
 test('save（OS の声）は engine: os で書き、オンのままなら notice は null。読み上げにエンジンを使わないので、エンジンを全部止める。前に選んだ声がなければ、エンジンの声の osVoice は null', async (t) => {
-  // [説明, 選ぶ声, 書く声, 残すエンジン, 前もって読み込ませる声（一覧が届いたときの AivisSpeech Engine の 1 人目と、保存したあとの選んだ声）]
+  // [説明, 選ぶ声, 書く声, 残すエンジン, 前もって読み込ませる声（保存したあとの選んだ声）]
   const zundaRecord = { engine: 'voicevox', speakerUuid: 'fake-zunda', styleId: 3, speakerName: 'ずんだもん', styleName: 'ノーマル', osVoice: null };
   const cases = [
-    ['OS の声', KYOKO, { engine: 'os', osVoice: 'Kyoko' }, null, ['888753760']],
-    ['前に選んだ声がない', ZUNDA, zundaRecord, 'voicevox', ['888753760', '3']],
+    ['OS の声', KYOKO, { engine: 'os', osVoice: 'Kyoko' }, null, []],
+    ['前に選んだ声がない', ZUNDA, zundaRecord, 'voicevox', ['3']],
   ];
   for (const [label, voice, record, keep, preloaded] of cases) {
     const ctx = await setUp(t);
     const picker = startPicker(t, ctx);
     await listSettled(picker);
-    await until(() => ctx.aivis.count('/initialize_speaker') === 1, `${label}: 一覧の 1 人目を前もって読み込ませる`);
     picker.send({ type: 'save', voice });
     await picker.answer((answer) => answer.type === 'done', `${label}: done`);
     assert.deepEqual(picker.ofType('save'), [{ type: 'save', voice: record, notice: null, prompt: null }], `${label}: オンのままなので、要約の指示は渡さない`);
