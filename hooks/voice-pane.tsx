@@ -3,6 +3,7 @@
  *
  * - ペインを開いたら、係（scripts/voice-picker.js）を 1 つ起動し、開いたタブのセッションを渡して、1 行の JSON で命令を送り、答えを読む
  *   （命令と答えの形は、係のファイルの頭の説明）。焦点が移ったら preview（上下の矢印で動かしたときと、人が Tab やクリックで動かしたとき）、
+ *   焦点が移ったときと、一覧が届いたときに、焦点の近くの声を nearby（係が、裏で試し聞きを用意する。前に送ったものと同じなら送らない）、
  *   スタイルか OS の声で Enter なら save、決めずに閉じたら close を送る。
  *   save と close のあとは、係が done を返して自分で終わるのを待ってから、係を閉じる（シグナルで止めると、エンジンを残す片付けが行われない）
  * - 上下の矢印と Esc は ui.key で受け取り、焦点を自分で動かす（一覧がペインに入りきらないと、上下の矢印がスクロールになるため）。
@@ -54,6 +55,7 @@ import {
   indexOfKey,
   isLoading,
   isPaneSupported,
+  nearbyRequest,
   nextFocusKey,
   notPlacedLine,
   paneLayout,
@@ -75,7 +77,7 @@ import {
   viewRows,
   voiceRowName,
 } from './voice-pane-logic'
-import type { Answer, FocusRow, PreviewRequest, Row } from './voice-pane-logic'
+import type { Answer, FocusRow, NearbyRequest, PreviewRequest, Row } from './voice-pane-logic'
 
 /** 受けるコマンド（プラグインのスキル。mod が足すコマンドの名前には「:」を使えないため、スキルの名前を先に受ける） */
 const COMMAND = 'voice-reply:voice'
@@ -111,6 +113,8 @@ let focused: string | null = null
 let requested: string | null = null
 /** 人が焦点を動かしたか、検索欄に打ったか（まだなら、一覧が届くたびに、選んでいる声の行に焦点を置く） */
 let moved = false
+/** 最後に係に送った nearby（JSON の文字列。同じものを送り直さない。係は、nearby が来るたびに待つ時間を数え直すため） */
+let sentNearby = ''
 /** 見出しの横の印を回すタイマー（回していないときは null。ホットリロードでは、Claude Code が止める） */
 let spinner: Timer | null = null
 /** 最後に開いたときに渡した幅（中身の幅が変わったときだけ、開き直して渡し直す） */
@@ -133,6 +137,7 @@ export const register: Register = on => {
       requested = null
       moved = false
       drawn = null
+      sentNearby = ''
       docked = false
       columnsPending = false
       await update($, pane, () => INITIAL)
@@ -402,9 +407,12 @@ async function realignFocus($: EngineInterface, h: Helper, before: readonly Row[
   const state = await read($, pane)
   const rows = viewRows(state, await read($, voices), drawn?.terminal ?? true)
   const key = focusAfterList(rows, before, state.view, requested ?? focused, moved)
-  if (key === null) return
-  await update($, pane, (now): PaneState => ({ ...now, focusKey: key }))
-  void placeFocus($, key)
+  if (key !== null) {
+    await update($, pane, (now): PaneState => ({ ...now, focusKey: key }))
+    void placeFocus($, key)
+  }
+  // 焦点を置き直さなくても、行が増えたり減ったりして、焦点の近くの声が変わることがある
+  await sendNearby($, rows, key ?? requested ?? focused)
 }
 
 /**
@@ -489,7 +497,11 @@ async function showLine($: EngineInterface, id: number, line: string, keep = fal
   await syncColumns($)
 }
 
-async function sendTo($: EngineInterface, h: Helper, message: { type: 'list' | 'close' } | { type: 'save'; voice: PickerVoice } | PreviewRequest): Promise<void> {
+async function sendTo(
+  $: EngineInterface,
+  h: Helper,
+  message: { type: 'list' | 'close' } | { type: 'save'; voice: PickerVoice } | PreviewRequest | NearbyRequest,
+): Promise<void> {
   try {
     await $.process.send({ token: h.token, text: `${JSON.stringify(message)}\n` })
   } catch {
@@ -503,6 +515,18 @@ async function sendPreview($: EngineInterface, key: string): Promise<void> {
   const now = drawn
   if (h === null || h.finishing || now === null) return
   await sendTo($, h, previewRequest(now.rows[indexOfKey(now.rows, key)]))
+  await sendNearby($, now.rows, key)
+}
+
+/** 焦点の近くの声を係に知らせる（nearbyRequest()。係が、裏で試し聞きを用意する）。前に送ったものと同じなら送らない */
+async function sendNearby($: EngineInterface, rows: readonly Row[], key: string | null): Promise<void> {
+  const h = helper
+  if (h === null || h.finishing) return
+  const message = nearbyRequest(rows, key)
+  const text = JSON.stringify(message)
+  if (text === sentNearby) return
+  sentNearby = text
+  await sendTo($, h, message)
 }
 
 /**

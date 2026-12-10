@@ -2,7 +2,7 @@
  * 声を選ぶ画面（hooks/voice-pane.tsx）の判断。どれも純粋な関数で、$ も画面も触らない。
  *   描く行の組み立て（characterRows()、styleRows()、paneLayout()）、キャラクターの一覧の行に描く名前（voiceRowName()）、
  *   回す印（isLoading()、spinnerFrame()）、次の焦点（nextFocusKey()）、Esc で何をするか（escapeAction()）、
- *   押したときに何をするか（pressAction()）、試し聞きに送る命令（previewRequest()）、
+ *   押したときに何をするか（pressAction()）、試し聞きに送る命令（previewRequest()）、裏で用意させる焦点の近くの声（nearbyRequest()）、
  *   行を描くときの key（drawnKey()、positionKey()、rowKeyOf()）、一覧が届いたあとの焦点（focusAfterList()）、
  *   ペインの幅（displayWidth()、contentColumns()）、係の答えの読み方（splitLines()、parseAnswer()）、画面と会話に出す文、
  *   動いている Claude Code で画面を開けるか（isPaneSupported()）
@@ -291,6 +291,30 @@ export type PreviewRequest = { type: 'preview'; voice: PickerVoice } | { type: '
 export function previewRequest(row: Row | undefined): PreviewRequest {
   const voice = previewVoice(row)
   return voice === null ? { type: 'stop' } : { type: 'preview', voice }
+}
+
+/** 裏で用意させる、焦点の近くの声の数（上と下それぞれ）。係が、エンジンごとの人数をさらに決める（voices/preview-prefetch.js の PREFETCH_LIMITS） */
+export const NEARBY_REACH = 2
+
+/** 焦点の近くの声を、係に知らせる命令（係が、裏で試し聞きを用意する。係の nearby） */
+export type NearbyRequest = { type: 'nearby'; voices: PickerVoice[] }
+
+/**
+ * 焦点の近くの声を、用意する順（すぐ下、すぐ上、2 つ下、2 つ上。NEARBY_REACH まで）に並べた命令。声の行（キャラクター、スタイル、OS の声）だけを
+ * 数え、見出しと案内の行は飛ばす。OS の声は数えるが、送らない（係が、画面を開いたときに書いておくため）。
+ * key は焦点の行の key。声のない所（検索欄、‹ 戻る）か null なら、一覧の一番上の声より上にあるものとする（どちらも一覧の上にある）
+ */
+export function nearbyRequest(rows: readonly Row[], key: string | null): NearbyRequest {
+  const voiceRows = rows.filter(row => previewVoice(row) !== null)
+  const at = voiceRows.findIndex(row => isFocusRow(row) && row.key === key)
+  const order: Row[] = []
+  for (let distance = 1; distance <= NEARBY_REACH; distance++) {
+    const below = voiceRows[at + distance]
+    if (below !== undefined) order.push(below)
+    if (at - distance >= 0) order.push(voiceRows[at - distance])
+  }
+  const voices = order.map(previewVoice).filter((voice): voice is PickerVoice => voice !== null && voice.engine !== 'os')
+  return { type: 'nearby', voices }
 }
 
 /**

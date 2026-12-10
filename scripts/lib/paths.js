@@ -23,9 +23,14 @@ function getAudioDir(dataDir) {
   return path.join(dataDir, 'audio');
 }
 
+/** 声を選ぶ画面の試し聞きで、エンジンの声の 1 文目を取っておくフォルダ（voices/preview-cache.js） */
+function getPreviewCacheDir(dataDir) {
+  return path.join(dataDir, 'preview-cache');
+}
+
 /** 選んだ声（lib/voice-settings.js） */
 function getVoiceFile(dataDir) {
   return path.join(dataDir, 'current-voice.json');
 }
 
-module.exports = { getDataDir, getWorkDir, getAudioDir, getVoiceFile };
+module.exports = { getDataDir, getWorkDir, getAudioDir, getPreviewCacheDir, getVoiceFile };

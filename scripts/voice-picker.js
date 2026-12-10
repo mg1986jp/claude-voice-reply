@@ -12,11 +12,16 @@
  *   { type: 'list' }            声の一覧を返す。1 回目は、エンジンを起動する（下の「エンジン」）。
  *                               そのあとも、エンジンの状態が変わるたびと OS の声の一覧が取れたときに、一覧を送り直す
  *   { type: 'preview', voice }  その声で、試し聞きの文（previewText()）を読む。前の試し聞きは、すぐに止める（合成の途中なら、HTTP の
- *                               要求を取りやめる）。PREVIEW_DELAY_MS 待ってから読み始め、その間に次の preview が来たら読まない
- *                               （上下の矢印を速く動かしたとき）。OS の声は、1 回目の list で声ごとに先に WAV に書いておき、
- *                               先に起動しておいた再生のプロセスで鳴らす（voices/os-preview.js。say などは鳴り始めるまでに約 2 秒かかるため）
+ *                               要求を取りやめる）。すぐに鳴らせる声は、待たずに読み始める。その場で作る声と、続けて押したときは、
+ *                               PREVIEW_DELAY_MS 待ってから読み始め、その間に次の preview が来たら読まない（Previewer の説明）。
+ *                               OS の声は、1 回目の list で声ごとに先に WAV に書いておく（voices/os-preview.js。say などは鳴り始めるまでに
+ *                               約 2 秒かかるため）。エンジンの声は、作った 1 文目を取っておき、次からは作らずに鳴らす（voices/preview-cache.js）。
+ *                               どちらも、先に起動しておいた再生のプロセスで鳴らす（lib/spare-players.js）
  *   { type: 'stop' }            今の試し聞きを止める（読み始める前なら読まない）。画面は、焦点が声のない所（検索欄、‹ 戻る）に移ったときに送る。
  *                               答えは、止めた試し聞きの preview の答え（stopped か skipped）だけ
+ *   { type: 'nearby', voices }  焦点の近くの声（voice の配列。すぐ下、すぐ上、2 つ下、2 つ上の順）。焦点が止まっていて、エンジンが空いているときに、
+ *                               この順に、エンジンの声の試し聞きを裏で用意しておく（voices/preview-prefetch.js）。画面は、焦点が動いたときと、
+ *                               一覧が届いて焦点の近くの行が変わったときに送る。一覧にない声と OS の声は用意しない。答えはない
  *   { type: 'save', voice }     その声を選んだ声として書き（current-voice.json。lib/voice-settings.js の writeVoice()）、
  *                               読み上げがオフならオンにして、答えを返す。そのあと、読み上げに使うエンジンに、その声を前もって読み込ませ
  *                               （/initialize_speaker）、そのエンジンだけを残して、ほかのエンジンを止め、終わる
@@ -48,8 +53,8 @@
  * エンジン:
  *   1 回目の list で、表のエンジンを表の順に 1 つずつ起動する（engines/keeper-client.js の startEngines()。読み上げがオフでも起動する）。
  *   画面を開いている間は、見張り役につながったままにする（pick。オフでも、時間でも止まらない）。
- *   動いていて声の一覧が取れたエンジンには、最初の試し聞きが来るまでに、一覧の上から決めた数のキャラクターの声を、前もって読み込ませる
- *   （PRELOAD_SPEAKERS）。
+ *   動いていて声の一覧が取れたエンジンでは、焦点の近くのキャラクターの試し聞きを、裏で用意する（nearby。開いたときに焦点が検索欄にあれば、
+ *   一覧の上から。voices/preview-prefetch.js）。
  *   URL を環境変数で変えているエンジンは起動せず、その URL に声の一覧を問い合わせる（応答すれば ready）。
  *   save と close では、つながりを全部切り（起動の途中のものは取りやめる）、起動の取りやめが終わってから、残すエンジンのほかを止める
  *   （keepOnly()）。読み上げに使うエンジンは、voices/index.js の chosenEngine() で決める（VOICE_REPLY_ENGINE も効く）。
@@ -66,33 +71,24 @@ const { StartResult, startEngines, keepOnly } = require('./engines/keeper-client
 const engineVoice = require('./voices/engine-voice');
 const { getOsVoice, namedOsVoice, listOsVoices, chosenEngine } = require('./voices');
 const { OsPreviewAudio } = require('./voices/os-preview');
+const { PreviewCache } = require('./voices/preview-cache');
+const { PreviewPrefetcher } = require('./voices/preview-prefetch');
 const { SpeechQueue } = require('./lib/speech-queue');
-const { getDataDir, getWorkDir, getAudioDir } = require('./lib/paths');
+const { SparePlayers } = require('./lib/spare-players');
+const { getDataDir, getWorkDir, getAudioDir, getPreviewCacheDir } = require('./lib/paths');
 const { isEnabled, setEnabled } = require('./lib/state');
 const { readVoice, writeVoice } = require('./lib/voice-settings');
 const { readSpeakPrompt } = require('./lib/prompts');
 
-/** 試し聞きを読み始めるまで待つ時間（上下の矢印を速く動かしたときに、通り過ぎた声を読まないため） */
-const PREVIEW_DELAY_MS = 300;
+/**
+ * その場で作る声の試し聞きと、続けて押したときの試し聞きを、読み始めるまで待つ時間（Previewer の説明）。
+ * 上下の矢印を 0.1 秒おきに押したときに、通り過ぎた行の声を作り始めない長さにする
+ */
+const PREVIEW_DELAY_MS = 150;
+/** 前の試し聞きが来てから、これより短い間に来た試し聞きは、続けて押したものとみなす */
+const BURST_WINDOW_MS = 300;
 /** セッションが渡されなかったときに、読み上げの順番待ちで使うセッション（どのタブとも違うので、ほかのタブの読み上げを待つ） */
 const NO_SESSION = 'voice-picker';
-
-/**
- * 画面を開いてから最初の試し聞きが来るまでに、前もって読み込ませる（/initialize_speaker）キャラクターの数（エンジンの名前ごと。一覧の上から。
- * ないエンジンは読み込ませない）。エンジンは、声のモデルを初めて使うときに読み込むので、読み込んでいない声の試し聞きは、1 文目が遅れる。
- * 画面は、開いたときに検索欄に焦点を置き、選んでいる声の行が一覧に出るまでそのままにする。そこで ↓ を押すと、一番上のキャラクター
- * （表の順で、AivisSpeech Engine の 1 人目）に移る。2026-12-09 に Mac で測った値:
- *   AivisSpeech Engine  キャラクターごとに 1 つのモデル（ファイルで約 250 MB。1 つ読み込めば、そのキャラクターのスタイルはすべて使える）。
- *                       読み込んでいないと、開いてすぐ ↓ で 1 人目を試し聞きしたとき、鳴り始めるまでが 3.47 秒かかった（読み込んであれば 1.50 秒）。
- *                       1 人目を前もって読み込ませると 1.79 秒になった。
- *                       ただし、読み込んでいる間（1 人 約 2〜3 秒）は、ほかの問い合わせも待たされる（1 つずつ処理する）。1 人目が読み込んで
- *                       あって 2 人目を読み込ませたときは、1 人目の試し聞きが 1.43 秒から 2.37 秒に遅れた。読み込ませるのは 1 人目だけにし、
- *                       最初の試し聞きが来たら、そのあとは読み込ませない（試し聞きを待たせない）
- *   VOICEVOX ENGINE     モデル（vvm）1 つに数人が入っていて、44 人を読み込むと 23 回、1 回 1.05〜1.44 秒、合わせて 25.4 秒かかり、
- *                       メモリが約 1.8 GB 増えた。読み込んでいないときに遅れるのは 1 文目の約 1 秒（1.54 秒と 0.56 秒）なので、読み込ませない
- *                       （選んでいる声のモデルは、見張り役が起動したあとに読み込ませている）
- */
-const PRELOAD_SPEAKERS = Object.freeze({ aivisspeech: 1 });
 
 /** 試し聞きの文（#29 の 2026-12-09 の追記で決めた文） */
 function previewText(name) {
@@ -137,14 +133,30 @@ const PreviewResult = Object.freeze({
 /**
  * 試し聞き。いつも 1 つだけ読む（新しい試し聞きが来たら、前のものはすぐに止める）。
  * 試し聞きは、来たときに読み上げの順番待ちに登録する（lib/speech-queue.js の register()）。前の試し聞きと、同じタブの読み上げは、
- * そこで最新でなくなり、順番待ちをやめるか、自分の声を止める。そのあと PREVIEW_DELAY_MS 待ち、前の試し聞きがロックを返すのを待ってから、
- * ロックを取って読む（ほかのタブの読み上げの途中なら、読み終わるまで待つ）
+ * そこで最新でなくなり、順番待ちをやめるか、自分の声を止める。そのあと、次の「待つ時間」だけ待ち、前の試し聞きがロックを返すのを
+ * 待ってから、ロックを取って読む（ほかのタブの読み上げの途中なら、読み終わるまで待つ）。
+ *
+ * 待つ時間:
+ *   すぐに鳴らせる声（声の canPlayAtOnce()。OS の声で WAV を書き終えたもの、エンジンの声で 1 文目を取ってあるもの）  待たない
+ *   その場で作る声  PREVIEW_DELAY_MS。エンジンは、HTTP の要求を取りやめても、頼まれた声を作り続け、頼まれた順に 1 つずつ作る。
+ *                   通り過ぎた行の声を作り始めると、目当ての声がその後ろに並ぶ（2026-12-10 に AivisSpeech Engine で、ほかの声を 1 つ
+ *                   作っている途中に頼むと、1 文目ができるまでが 0.85 秒から 1.71 秒に延びた）
+ *   続けて押したとき（前の試し聞きから BURST_WINDOW_MS のうち）  すぐに鳴らせる声でも PREVIEW_DELAY_MS。待たないと、通り過ぎた行の声が
+ *                   それぞれ鳴りかけ、そのたびに先に起動しておいた再生のプロセス（lib/spare-players.js）を 1 つ使うので、目当ての行で、
+ *                   代わりのプロセスが鳴らせるようになるのを待つ（約 0.5 秒）。続けて押したうちの最初の行は、続けて押すとはまだ分からないので、
+ *                   すぐに鳴らせる声なら鳴り始める（次に押したときに止める）
+ * その前に、裏でその声を用意している途中なら（voices/preview-prefetch.js の inFlight()）、その段が終わるのを待つ。同じ文を並べて作ると、
+ * どちらも遅くなる（2026-12-10 に AivisSpeech Engine で、裏で 1 文目を作っている途中に試し聞きを始めると、鳴り始めるまでが
+ * 1.1 秒から 2.2 秒に延びた）。待ち終えれば、取ってある 1 文目をすぐに鳴らせる
+ * 待っている間に止められたら（次の試し聞き、save、close）、すぐに待つのをやめる（次の試し聞きを、前の試し聞きの待ちで遅らせない）
  */
 class Previewer {
   #session;
   #workDir;
-  /** 今の試し聞き（{ voice, stopped, stop(), done }）。まだ一度も読んでいなければ null */
+  /** 今の試し聞き（{ voice, stopped, signal, stop(), done }）。まだ一度も読んでいなければ null */
   #current = null;
+  /** 前の試し聞きが来た時刻（Date.now()）。まだ来ていなければ null */
+  #lastPlayAt = null;
 
   constructor(session, workDir) {
     this.#session = session;
@@ -153,23 +165,30 @@ class Previewer {
 
   /**
    * 試し聞きを始める。前の試し聞きは、すぐに止める。読み終わったら（読まなかったときも）PreviewResult で resolve する。reject しない
-   * @param {() => object} makeVoice  声を作る（読み始めるときに呼ぶ。speak() と kill() と、鳴らし始めたかの started を持つもの。
+   * @param {() => object} makeVoice  声を作る（すぐに呼ぶ。canPlayAtOnce() と speak() と kill() と、鳴らし始めたかの started を持つもの。
    *                                  engine-voice.js の声か、voices/os-preview.js の RenderedVoice）
    * @param {string} text            読む文
+   * @param {Promise<void>|null} [prefetching]  裏でその声を用意している途中なら、その段が終わったら resolve する Promise（reject しない）
    */
-  play(makeVoice, text) {
+  play(makeVoice, text, prefetching = null) {
+    const now = Date.now();
+    const burst = this.#lastPlayAt !== null && now - this.#lastPlayAt < BURST_WINDOW_MS;
+    this.#lastPlayAt = now;
     this.#current?.stop();
     const previous = this.#current?.done ?? Promise.resolve();
+    const abort = new AbortController();
     const run = {
-      voice: null,
+      voice: makeVoice(),
       stopped: false,
+      signal: abort.signal,
       stop() {
         this.stopped = true;
-        this.voice?.kill();
+        abort.abort();
+        this.voice.kill();
       },
       done: null,
     };
-    run.done = this.#run(run, previous, makeVoice, text);
+    run.done = this.#run(run, previous, text, burst, prefetching);
     this.#current = run;
     return run.done;
   }
@@ -180,26 +199,40 @@ class Previewer {
     await this.#current?.done;
   }
 
-  async #run(run, previous, makeVoice, text) {
+  async #run(run, previous, text, burst, prefetching) {
     try {
-      return await this.#speakInTurn(run, previous, makeVoice, text);
+      return await this.#speakInTurn(run, previous, text, burst, prefetching);
     } catch {
-      // 順番待ちのファイルを書けなかったときなど
+      // 順番待ちのファイルを書けなかったときなど。読まない声は止める（エンジンの声は、裏での用意に、声を作り終えたと知らせる）
+      run.voice.kill();
       return PreviewResult.FAILED;
     }
   }
 
   /** 読み上げの順番待ちに並んでから読む。終わったら（例外のときも）ロックを返す */
-  async #speakInTurn(run, previous, makeVoice, text) {
+  async #speakInTurn(run, previous, text, burst, prefetching) {
     const queue = new SpeechQueue(this.#session, this.#workDir);
     try {
       queue.register();
-      await sleep(PREVIEW_DELAY_MS);
+      // 裏でこの声を用意している途中なら、終わるのを待つ（止められたら、すぐにやめる）
+      if (prefetching !== null) {
+        await Promise.race([prefetching, new Promise((resolve) => run.signal.addEventListener('abort', resolve, { once: true }))]);
+        if (run.stopped) return PreviewResult.SKIPPED;
+      }
+      // 待つ時間（Previewer の説明）。止められたら、sleep() は reject して、すぐに終わる
+      if (burst || !(await run.voice.canPlayAtOnce(text))) {
+        await sleep(PREVIEW_DELAY_MS, undefined, { signal: run.signal }).catch(() => {});
+      }
+      if (run.stopped) return PreviewResult.SKIPPED;
       await previous;
       // 待っている間に次の試し聞きが来たか、止められたら（save、close）、ロックを取らずに false が返る
       // （ほかのタブの読み上げを待っている途中でも、待つのをやめる）。ロックを取ったあとに止められていても、読まない
-      if (!(await queue.acquire(() => run.stopped)) || run.stopped) return PreviewResult.SKIPPED;
-      run.voice = makeVoice();
+      if (!(await queue.acquire(() => run.stopped)) || run.stopped) {
+        // 止められずに順番を取れなかった（ほかの読み上げを待ちきれなかった）ときも、読まない声は止める
+        // （エンジンの声は、裏での用意に、声を作り終えたと知らせる。知らせないと、画面を閉じるまで裏での用意が始まらない）
+        run.voice.kill();
+        return PreviewResult.SKIPPED;
+      }
       // 同じタブの新しい読み上げか、次の試し聞きが来たら、自分の声を止める（ロックを失ったときも）
       queue.startWatching(() => run.stop());
       const outcome = await run.voice.speak(text);
@@ -218,10 +251,14 @@ class VoicePicker {
   #dataDir;
   #write;
   #previewer;
-  /** 試し聞きが 1 度でも来たか（来たら、もう前もって読み込ませない。PRELOAD_SPEAKERS） */
-  #previewed = false;
   /** OS の声の試し聞きを、先に WAV に書いておくもの */
   #osPreview;
+  /** 先に起動しておく再生のプロセス（試し聞きで使う） */
+  #players = new SparePlayers();
+  /** エンジンの声の試し聞きの 1 文目を、取っておくもの */
+  #previewCache;
+  /** 焦点の近くのキャラクターの試し聞きを、裏で用意するもの */
+  #prefetcher = new PreviewPrefetcher();
   /** エンジンの名前ごとの { engine, state, speakers } */
   #engines = new Map(ENGINES.map((engine) => [engine.name, { engine, state: EngineState.STARTING, speakers: [] }]));
   #os = { state: 'loading', voices: [] };
@@ -242,7 +279,12 @@ class VoicePicker {
     this.#dataDir = dataDir;
     this.#write = write;
     this.#previewer = new Previewer(session, getWorkDir(dataDir));
-    this.#osPreview = new OsPreviewAudio({ parentDir: getAudioDir(dataDir), makeVoice: (name) => namedOsVoice(env, name) });
+    this.#previewCache = new PreviewCache(getPreviewCacheDir(dataDir));
+    this.#osPreview = new OsPreviewAudio({
+      parentDir: getAudioDir(dataDir),
+      makeVoice: (name) => namedOsVoice(env, name),
+      takePlayer: () => this.#players.take(),
+    });
   }
 
   /** save か close に入ったか */
@@ -263,7 +305,11 @@ class VoicePicker {
         this.#preview(message.voice);
         return;
       case 'stop':
+        this.#prefetcher.focusMoved();
         void this.#previewer.stop();
+        return;
+      case 'nearby':
+        this.#nearby(message.voices);
         return;
       case 'save':
         await this.#save(message.voice);
@@ -279,15 +325,18 @@ class VoicePicker {
   /** 決めずに閉じる（close の命令と、標準入力が閉じたとき）。保存してある声で読み上げに使うエンジンだけを残す */
   async close() {
     this.#finishing = true;
+    this.#prefetcher.close();
     await this.#previewer.stop();
     const keep = chosenEngine(this.#env, readVoice(this.#dataDir));
     await this.#finish(keep?.engine.name ?? null, '声を選ぶ画面を閉じた（選んである声のエンジンのほかは止める）');
   }
 
-  /** シグナルを受けたとき。試し聞きの声を止め、書いておいた WAV を消す（待たない） */
+  /** シグナルを受けたとき。試し聞きの声を止め、書いておいた WAV を消し、先に起動しておいた再生のプロセスを終わらせる（待たない） */
   stopPreview() {
+    this.#prefetcher.close();
     void this.#previewer.stop();
     void this.#osPreview.close();
+    this.#players.close();
   }
 
   #list() {
@@ -298,8 +347,9 @@ class VoicePicker {
     this.#publish();
   }
 
-  /** エンジンを起動し、OS の声の一覧を取る（1 回目の list。ファイルの頭の「エンジン」） */
+  /** 試し聞きの再生のプロセスを先に起動しておき、エンジンを起動し、OS の声の一覧を取る（1 回目の list。ファイルの頭の「エンジン」） */
   #start() {
+    this.#players.fill();
     listOsVoices().then((voices) => {
       this.#os = voices === null ? { state: 'failed', voices: [] } : { state: 'ready', voices };
       this.#publish();
@@ -328,21 +378,6 @@ class VoicePicker {
       return;
     }
     this.#setEngine(engine, EngineState.READY, speakers);
-    await this.#preload(engine, speakers);
-  }
-
-  /**
-   * 一覧の上から PRELOAD_SPEAKERS の数のキャラクターの声を、1 つずつ前もって読み込ませる。試し聞きが来たあと、save か close に入ったあとは、
-   * 次を始めない（読み込ませている途中のものは、取りやめられない。HTTP の要求を取りやめても、エンジンは読み込み続ける）。
-   * もう読み込んである声は、エンジンがすぐに返す（skip_reinit。engine-voice.js の preload()）。読み込めなくても、試し聞きの 1 文目で
-   * 読み込むので、失敗は知らせない。読み込ませるのは、キャラクターの最初のスタイル（一覧のキャラクターには、スタイルが必ず 1 つ以上ある。
-   * engine-voice.js の speakerList()）
-   */
-  async #preload(engine, speakers) {
-    for (const speaker of speakers.slice(0, PRELOAD_SPEAKERS[engine.name] ?? 0)) {
-      if (this.#previewed || this.#finishing) return;
-      await engineVoice.createWithStyle(engine, this.#env, speaker.styles[0].id).preload();
-    }
   }
 
   #setEngine(engine, state, speakers) {
@@ -386,7 +421,8 @@ class VoicePicker {
   }
 
   #preview(voice) {
-    this.#previewed = true;
+    // 前の試し聞きを止めてエンジンが空いても、前の焦点の近くの声を裏で用意し始めないよう、先に数え直させる
+    this.#prefetcher.focusMoved();
     const found = this.#find(voice);
     if (found === null) {
       this.#error('preview', '一覧にない声 (エンジンが動いていない、その声がない)');
@@ -395,11 +431,40 @@ class VoicePicker {
     const text = previewText(found.osVoice === undefined ? found.speaker.name : found.osVoice.spokenName);
     const makeVoice =
       found.osVoice === undefined
-        ? () => engineVoice.createWithStyle(found.engine, this.#env, found.style.id)
+        ? () =>
+            engineVoice.createWithStyle(found.engine, this.#env, found.style.id, {
+              takePlayer: () => this.#players.take(),
+              firstSentenceCache: this.#previewCache,
+              activity: this.#prefetcher.activity(found.engine.name),
+            })
         : () => this.#osPreview.voice(found.osVoice.name, text);
-    this.#previewer.play(makeVoice, text).then((result) => {
+    const prefetching = found.osVoice === undefined ? this.#prefetcher.inFlight(`${found.engine.name}:${found.style.id}`) : null;
+    this.#previewer.play(makeVoice, text, prefetching).then((result) => {
       this.#write({ type: 'preview', voice, result });
     });
+  }
+
+  /**
+   * 焦点の近くの声（nearby）を、裏で用意させる（voices/preview-prefetch.js）。一覧にない声と OS の声は除く。
+   * 用意する声は、試し聞きと同じスタイルと文（そのまま、試し聞きの 1 文目として取っておく）
+   */
+  #nearby(voices) {
+    if (!Array.isArray(voices)) {
+      this.#error('nearby', 'voices が配列でない');
+      return;
+    }
+    const items = [];
+    for (const voice of voices) {
+      const found = this.#find(voice);
+      if (found === null || found.osVoice !== undefined) continue;
+      items.push({
+        engine: found.engine.name,
+        key: `${found.engine.name}:${found.style.id}`,
+        text: previewText(found.speaker.name),
+        voice: () => engineVoice.createWithStyle(found.engine, this.#env, found.style.id, { firstSentenceCache: this.#previewCache }),
+      });
+    }
+    this.#prefetcher.setNearby(items);
   }
 
   /** 選んだ声を書く。書けなかったときは、error で答えて、画面を開いたままにする */
@@ -432,6 +497,8 @@ class VoicePicker {
       this.#error('save', `書けなかった (${err.message})`);
       return;
     }
+    // 書けたら、裏の用意はそれ以上始めない（書けなかったときは、画面を開いたままなので続ける）
+    this.#prefetcher.close();
     this.#write({
       type: 'save',
       voice: record,
@@ -446,10 +513,11 @@ class VoicePicker {
 
   /**
    * 見張り役とのつながりを全部切り、起動の取りやめが終わるのを待ってから、keepName のエンジンのほかを止める。
-   * OS の声の試し聞きの WAV と、待たせている再生のプロセスも片付ける
+   * OS の声の試し聞きの WAV と、先に起動しておいた再生のプロセスも片付ける
    */
   async #finish(keepName, reason) {
     this.#abort.abort();
+    this.#players.close();
     const closing = this.#osPreview.close();
     await Promise.all(this.#starts);
     await keepOnly(this.#dataDir, keepName, reason);

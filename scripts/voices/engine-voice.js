@@ -22,6 +22,19 @@
  *   どちらでもないとき                エンジンの初期の声、読み上げ用の最初のスタイル
  *   声を選ぶ画面の試し聞き            決めたスタイル ID だけ（createWithStyle()。なければ読まない）
  *
+ * 声を選ぶ画面の試し聞き（createWithStyle() の options）:
+ *   takePlayer          再生のプロセスを受け取る（先に起動しておいた控え。lib/spare-players.js）。渡さなければ、読むたびに起動する
+ *   firstSentenceCache  1 文目の WAV を取っておくもの（voices/preview-cache.js）。渡すと、1 文目は、取ってあれば作らずに鳴らし、
+ *                       なければ作って取っておく。見分けに使うエンジンの版（/version）とユーザー辞書（/user_dict）を、
+ *                       声の一覧（/speakers）と一緒に問い合わせる（取れなければ、取っておかずに作る）。canPlayAtOnce() で、取ってあるかを確かめられる
+ *   activity            そのエンジンで、試し聞きの声を作っているかを数えるもの（voices/preview-prefetch.js の EngineActivity）。
+ *                       作られたときに begin() し、最後の文を作り終えたとき（止められたとき、読み終えたとき、失敗したときも）に 1 回だけ end() する。
+ *                       裏での用意が、試し聞きの頼みが来てから声を作り終えるまでの間は始めないため。文と文の間でエンジンが空いている間も
+ *                       end() しない（その間に裏で声のモデルを読み込ませると、エンジンは読み込み終えるまでほかの問い合わせに答えず、
+ *                       次の文が遅れて、試し聞きが途切れる。2026-12-10 に AivisSpeech Engine で、読み込ませている 3.3 秒の間、/speakers も待たされた）
+ *
+ * 声を選ぶ画面の裏での用意（voices/preview-prefetch.js）では、isLoaded()、preload()、storeFirstSentence() を使う。
+ *
  * 声を選ぶ画面（voice-picker.js）には、/speakers を、キャラクターとスタイルの一覧にして出す（speakerList()、listSpeakers()）。
  *
  * 読み方:
@@ -110,6 +123,12 @@ const PRELOAD_TIMEOUT_MS = 60 * 1000;
 /** 声の一覧（/speakers）を待つ上限（声を選ぶ画面。listSpeakers()） */
 const LIST_TIMEOUT_MS = 10 * 1000;
 
+/**
+ * 試し聞きの 1 文目を取ってあるかを確かめる問い合わせ（canPlayAtOnce()）を待つ上限。動いているエンジンは数ミリ秒で応答する。
+ * 上限を過ぎたら、取っていないものとして扱う（声を選ぶ画面は、少し待ってから作る）
+ */
+const CACHE_CHECK_TIMEOUT_MS = 300;
+
 /** 一時ファイルの WAV の名前 */
 const AUDIO_FILE_PATTERN = /^[0-9a-f-]{36}\.wav$/;
 /**
@@ -197,6 +216,12 @@ function speechStyles(speakers) {
   );
 }
 
+/** 声の一覧（/speakers）で、そのスタイル ID を持つ話者の版（version。AivisSpeech Engine では声のモデルの版）。なければ null */
+function speakerVersionOf(speakers, styleId) {
+  const speaker = arrayOrEmpty(speakers).find((item) => usableStyles(item).some((style) => style.id === styleId));
+  return speaker?.version ?? null;
+}
+
 /**
  * エンジンの声の一覧（/speakers）を、声を選ぶ画面に出す形（キャラクターごとに、そのスタイルを並べたもの）にする。並びはエンジンが返した順。
  * スタイルは、読み上げに使えるもの（usableStyles()）で、名前が文字列のものだけを出す。名前か UUID（speaker_uuid。画面がキャラクターを
@@ -280,6 +305,16 @@ function resolveSavedStyle(engine, saved, speakers) {
   return findStyle(styleChoices(engine.voice, null, saved), speechStyles(speakers)) ?? null;
 }
 
+/** 中身の sha256（16 進） */
+function sha256(text) {
+  return crypto.createHash('sha256').update(text).digest('hex');
+}
+
+/** 鳴らし終えた（鳴らさなかった）文の WAV を消す。取ってある 1 文目（stored）は消さない */
+function discard(prepared) {
+  if (!prepared.stored) removeFile(prepared.file);
+}
+
 /** ファイルを消す。既に無い場合などは無視する */
 function removeFile(file) {
   if (file === undefined) return;
@@ -298,19 +333,31 @@ class EngineVoice {
   #speed;
   #pause;
   #audioDir;
+  #takePlayer;
+  #cache;
+  #activity;
+  /** activity に begin() したまま、まだ end() していないか */
+  #reserved = false;
   #abort = null;
   #player = null;
   #killed = false;
   /** speak() で音を鳴らし始めたか（一度鳴らし始めたら、あとの文で失敗しても true のまま） */
   #started = false;
 
-  constructor({ engine, baseUrl, choices, speed, pause, audioDir }) {
+  constructor({ engine, baseUrl, choices, speed, pause, audioDir, takePlayer = createWavPlayer, firstSentenceCache = null, activity = null }) {
     this.#engine = engine;
     this.#baseUrl = baseUrl;
     this.#choices = choices;
     this.#speed = speed;
     this.#pause = pause;
     this.#audioDir = audioDir;
+    this.#takePlayer = takePlayer;
+    this.#cache = firstSentenceCache;
+    this.#activity = activity;
+    if (activity !== null) {
+      activity.begin();
+      this.#reserved = true;
+    }
   }
 
   /** エンジンが PROBE_TIMEOUT_MS のうちに応答するか（voices/index.js が、どの声で読むかを決めるのに使う） */
@@ -333,7 +380,7 @@ class EngineVoice {
     const sentences = splitSentences(text);
     if (sentences.length === 0) return SpeakOutcome.FINISHED;
     const abort = new AbortController();
-    const player = createWavPlayer();
+    const player = this.#takePlayer();
     this.#abort = abort;
     this.#player = player;
     if (this.#killed) this.kill(); // 読み始める前に止められていた
@@ -344,22 +391,24 @@ class EngineVoice {
     const failed = () => (this.#started ? SpeakOutcome.FAILED : SpeakOutcome.FAILED_BEFORE_START);
     try {
       onSegment(sentences[0], this);
-      const styleId = await this.#resolveStyle(abort.signal);
-      next = this.#prepare(sentences[0], styleId, abort.signal);
+      const target = await this.#resolveTarget(abort.signal);
+      next = this.#releaseAfter(sentences.length === 1, this.#prepareFirst(sentences[0], target, abort.signal));
       for (let i = 0; i < sentences.length; i++) {
         if (i > 0) onSegment(sentences[i], this);
         const prepared = await next;
         next = null;
         if (this.#killed) {
-          removeFile(prepared.file);
+          discard(prepared);
           return SpeakOutcome.STOPPED;
         }
         if (prepared.error) return failed();
         // この文を鳴らしている間に、次の文を作る
-        if (i + 1 < sentences.length) next = this.#prepare(sentences[i + 1], styleId, abort.signal);
+        if (i + 1 < sentences.length) {
+          next = this.#releaseAfter(i + 1 === sentences.length - 1, this.#prepare(sentences[i + 1], target.styleId, abort.signal));
+        }
         const { played, started } = await player.play(prepared.file);
         this.#started ||= started;
-        removeFile(prepared.file);
+        discard(prepared);
         if (this.#killed) return SpeakOutcome.STOPPED;
         if (!played) return failed();
       }
@@ -367,10 +416,11 @@ class EngineVoice {
       // 声の一覧を取れなかったときなど
       return this.#killed ? SpeakOutcome.STOPPED : failed();
     } finally {
+      this.#release();
       abort.abort();
       player.close();
-      // 作りかけの文は、取りやめたあとに終わるのを待ってから、できていた WAV を消す（#prepare() は reject しない）
-      if (next !== null) removeFile((await next).file);
+      // 作りかけの文は、取りやめたあとに終わるのを待ってから、できていた WAV を消す（#prepare() と #prepareFirst() は reject しない）
+      if (next !== null) discard(await next);
     }
     return SpeakOutcome.FINISHED;
   }
@@ -383,8 +433,24 @@ class EngineVoice {
     return this.#started;
   }
 
+  /**
+   * 1 文目を、作らずにすぐ鳴らせるか（試し聞きの 1 文目を取ってあるか。firstSentenceCache を渡していなければ false）。
+   * 声を選ぶ画面が、待たずに読み始めるかを決めるのに使う。CACHE_CHECK_TIMEOUT_MS のうちに確かめられなければ false。reject しない
+   */
+  async canPlayAtOnce(text) {
+    const sentence = splitSentences(text)[0];
+    if (this.#cache === null || sentence === undefined) return false;
+    try {
+      const key = (await this.#resolveTarget(AbortSignal.timeout(CACHE_CHECK_TIMEOUT_MS))).cacheKey(sentence);
+      return key !== null && this.#cache.has(key);
+    } catch {
+      return false;
+    }
+  }
+
   /** 読み上げを即座に止める（鳴らしている子プロセスを止め、作りかけの文の HTTP の要求を取りやめる） */
   kill() {
+    this.#release();
     this.#killed = true;
     this.#abort?.abort();
     this.#player?.stop();
@@ -405,6 +471,45 @@ class EngineVoice {
       const url = `${this.#baseUrl}/initialize_speaker?speaker=${styleId}&skip_reinit=true`;
       await (await this.#request(url, { method: 'POST', signal })).arrayBuffer();
       return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 使うスタイルの声のモデルを、エンジンが読み込んであるか（/is_initialized_speaker）。確かめられなければ null。reject しない
+   */
+  async isLoaded() {
+    const signal = AbortSignal.timeout(LIST_TIMEOUT_MS);
+    try {
+      const styleId = await this.#resolveStyle(signal);
+      const response = await this.#request(`${this.#baseUrl}/is_initialized_speaker?speaker=${styleId}`, { signal });
+      const loaded = await response.json();
+      return typeof loaded === 'boolean' ? loaded : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * text の 1 文目を作って、取っておく（声を選ぶ画面の裏での用意。鳴らさない）。もう取ってあれば作らない。
+   * 取ってある（取っておけた）なら true。firstSentenceCache を渡していないとき、取っておく見分けを決められないとき
+   * （エンジンの版かユーザー辞書を取れない）、作れなかったときは false。reject しない
+   */
+  async storeFirstSentence(text) {
+    const sentence = splitSentences(text)[0];
+    if (this.#cache === null || sentence === undefined) return false;
+    try {
+      const signal = AbortSignal.timeout(PRELOAD_TIMEOUT_MS);
+      const target = await this.#resolveTarget(signal);
+      const key = target.cacheKey(sentence);
+      if (key === null) return false;
+      if (this.#cache.has(key)) return true;
+      const prepared = await this.#prepare(sentence, target.styleId, signal);
+      if (prepared.wav === undefined) return false;
+      discard(prepared);
+      this.#cache.save(key, prepared.wav);
+      return this.#cache.has(key);
     } catch {
       return false;
     }
@@ -439,14 +544,69 @@ class EngineVoice {
 
   /** 使うスタイル ID を決める（探す順は、ファイルの頭の説明を参照） */
   async #resolveStyle(signal) {
-    const speakers = await (await this.#request(`${this.#baseUrl}/speakers`, { signal })).json();
-    const style = findStyle(this.#choices, speechStyles(speakers));
-    if (style === undefined) throw new Error(`${this.#engine.displayName} に、読み上げに使える声が 1 つもない`);
-    return style.id;
+    return (await this.#resolveTarget(signal)).styleId;
   }
 
   /**
-   * 1 文の WAV を作り、一時ファイルに書く。reject せず、{ file } か { error } で resolve する
+   * 読む声を決める。styleId は使うスタイル ID。cacheKey(文) は、その文を取っておくときの見分け（voices/preview-cache.js の key）で、
+   * firstSentenceCache を渡していないときと、エンジンの版かユーザー辞書を取れなかったときは null を返す
+   */
+  async #resolveTarget(signal) {
+    const [speakers, facts] = await Promise.all([
+      this.#request(`${this.#baseUrl}/speakers`, { signal }).then((response) => response.json()),
+      this.#cache === null ? null : this.#cacheFacts(signal),
+    ]);
+    const style = findStyle(this.#choices, speechStyles(speakers));
+    if (style === undefined) throw new Error(`${this.#engine.displayName} に、読み上げに使える声が 1 つもない`);
+    return {
+      styleId: style.id,
+      cacheKey: (text) =>
+        facts === null
+          ? null
+          : {
+              engine: this.#engine.name,
+              engineVersion: facts.version,
+              speakerUuid: style.speakerUuid,
+              modelVersion: speakerVersionOf(speakers, style.id),
+              styleId: style.id,
+              speed: this.#speed,
+              pause: this.#pause,
+              dictionary: facts.dictionary,
+              text,
+            },
+    };
+  }
+
+  /** 取っておく声の見分けに使う、エンジンの版（/version）とユーザー辞書（/user_dict）の sha256。取れなければ null。reject しない */
+  async #cacheFacts(signal) {
+    try {
+      const [version, dictionary] = await Promise.all([
+        this.#request(`${this.#baseUrl}/version`, { signal }).then((response) => response.json()),
+        this.#request(`${this.#baseUrl}/user_dict`, { signal }).then((response) => response.text()),
+      ]);
+      return typeof version === 'string' ? { version, dictionary: sha256(dictionary) } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 1 文目を用意する。取ってあれば、その WAV を（stored として。鳴らしたあとも消さない）。なければ作り（#prepare()）、取っておく。
+   * 取っておくのは、鳴らす処理を待たせないよう、あとで（setImmediate）する。reject しない
+   */
+  async #prepareFirst(sentence, target, signal) {
+    const key = this.#cache === null ? null : target.cacheKey(sentence);
+    if (key !== null) {
+      const file = this.#cache.find(key);
+      if (file !== null) return { file, stored: true };
+    }
+    const prepared = await this.#prepare(sentence, target.styleId, signal);
+    if (key !== null && prepared.wav !== undefined) setImmediate(() => this.#cache.save(key, prepared.wav));
+    return prepared;
+  }
+
+  /**
+   * 1 文の WAV を作り、一時ファイルに書く。reject せず、{ file, wav（中身） } か { error } で resolve する
    * （次の文は、前の文を鳴らしている間に作る。失敗が鳴らし終える前に起きても、未処理の reject にしないため）
    */
   async #prepare(sentence, styleId, signal) {
@@ -465,10 +625,29 @@ class EngineVoice {
       fs.mkdirSync(this.#audioDir, { recursive: true });
       const file = path.join(this.#audioDir, `${crypto.randomUUID()}.wav`);
       fs.writeFileSync(file, wav);
-      return { file };
+      return { file, wav };
     } catch (error) {
       return { error };
     }
+  }
+
+  /**
+   * 最後の文（last が true）なら、作り終えたときに activity に知らせる（作り終えるのは、前の文を鳴らしている途中のことが多い。
+   * 鳴らし始めるまで待たずに知らせ、裏での用意を早く始めさせる）。preparing は #prepare() か #prepareFirst() の Promise（reject しない）
+   */
+  #releaseAfter(last, preparing) {
+    if (!last) return preparing;
+    return preparing.then((prepared) => {
+      this.#release();
+      return prepared;
+    });
+  }
+
+  /** activity に、試し聞きの声を作り終えたと知らせる（1 回だけ。activity を渡していなければ何もしない） */
+  #release() {
+    if (!this.#reserved) return;
+    this.#reserved = false;
+    this.#activity.end();
   }
 
   /** 強制終了などで消せずに残った、古い WAV を片付ける */
@@ -514,14 +693,15 @@ function create(engine, env, saved = null) {
 /**
  * スタイルを決めて作る（声を選ぶ画面の試し聞き）。そのスタイル ID だけで読む（環境変数のスタイルも、選んだ声も見ない）。
  * エンジンにそのスタイルがなければ、ほかのスタイルで読まずに失敗する（試し聞きで、選んだものと違う声を聞かせないため）。
- * URL、速さ、文と文の間は、環境変数の設定を使う
+ * URL、速さ、文と文の間は、環境変数の設定を使う。options は、ファイルの頭の「声を選ぶ画面の試し聞き」
+ * @param {{ takePlayer?: () => object|null, firstSentenceCache?: object|null, activity?: object|null }} [options]
  */
-function createWithStyle(engine, env, styleId) {
-  return build(engine, env, [(styles) => styles.find((style) => style.id === styleId)]);
+function createWithStyle(engine, env, styleId, options = {}) {
+  return build(engine, env, [(styles) => styles.find((style) => style.id === styleId)], options);
 }
 
 /** 使うスタイルの探し方（choices）を決めて作る（create() と createWithStyle() の中身） */
-function build(engine, env, choices) {
+function build(engine, env, choices, { takePlayer, firstSentenceCache, activity } = {}) {
   const dataDir = getDataDir(env);
   return new EngineVoice({
     engine,
@@ -530,6 +710,9 @@ function build(engine, env, choices) {
     speed: parseSpeed(env.VOICE_REPLY_ENGINE_SPEED),
     pause: parsePause(env.VOICE_REPLY_PAUSE),
     audioDir: dataDir ? getAudioDir(dataDir) : path.join(os.tmpdir(), 'voice-reply-audio'),
+    takePlayer,
+    firstSentenceCache,
+    activity,
   });
 }
 
