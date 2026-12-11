@@ -99,7 +99,7 @@ export const NO_LICENSE_TEXT_LINE = 'Full text on AivisHub:'
 export const INSTALL_KEY = 'install'
 export const INSTALL_LABEL = 'Agree and install'
 /** ライセンスの画面で、全文を一番下まで読む前のキーの説明の頭（ターミナルで、全文が窓に収まらないときだけ。読むまで Enter で入れない） */
-export const READ_TO_END_HINT = '↓ Read to the end'
+export const READ_TO_END_HINT = '↓ Scroll to the end to agree'
 /** キーの説明の行数（truncate-end で 1 行に収めて描く） */
 const FOOTER_ROWS = 1
 /** 状態の行の頭の印（入れ終えたとき、取り消したときと失敗したとき）。色の出ない画面でも、印で分かるようにする */
