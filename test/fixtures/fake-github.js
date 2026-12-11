@@ -2,7 +2,7 @@
  * テストの中で動く偽の GitHub（リリースの配布物を返すだけ。node:http）
  *
  *   const github = await startFakeGitHub(t, { files, plan })
- *     github.url          つなぐ URL（http://127.0.0.1:<空いているポート>）。テストが終わると閉じる
+ *     github.url          つなぐ URL（http://127.0.0.1:<空いているポート。エンジンの表のポートは使わない。engine-ports.js>）。テストが終わると閉じる
  *     github.requests     届いた要求の path（届いた順）
  *
  *   files  path（/（オーナー）/（名前）/releases/download/（版）/（ファイル名））ごとの中身（Buffer）
@@ -17,8 +17,8 @@
 'use strict';
 
 const http = require('node:http');
-const { once } = require('node:events');
 const { lookup } = require('../helpers');
+const { listenOutsideEnginePorts } = require('./engine-ports');
 
 const CHUNK_BYTES = 64 * 1024;
 
@@ -55,9 +55,8 @@ async function startFakeGitHub(t, { files = {}, plan = {} } = {}) {
     const answer = lookup(plan, pathname, lookup({ true: notFound, false: send }, String(content === null)));
     answer({ res, content });
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  github.url = `http://127.0.0.1:${server.address().port}`;
+  // エンジンの表のポートの外で待ち受ける（engine-ports.js）
+  github.url = `http://127.0.0.1:${await listenOutsideEnginePorts(server)}`;
   t.after(() => {
     server.closeAllConnections();
     server.close();

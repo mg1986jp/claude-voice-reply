@@ -2,7 +2,7 @@
  * テストの中で動く偽の GitHub の REST API（engine-update と、自動の PR の merge（auto-merge.js）の確かめに使う。node:http）
  *
  *   const api = await startFakeGitHubApi(t, { releases, refs, pulls, issues, labels, comments, checkRuns, contents, failures })
- *     api.url        つなぐ URL（http://127.0.0.1:<空いているポート>）。テストが終わると閉じる
+ *     api.url        つなぐ URL（http://127.0.0.1:<空いているポート。エンジンの表のポートは使わない。engine-ports.js>）。テストが終わると閉じる
  *     api.requests   届いた要求（{ method, path, query, token, body }。届いた順）
  *     api.state      今の中身（refs、refUpdates、pulls、issues、labels、comments、trees、commits、merges、dispatches）。
  *                    テストが、作られたものを確かめる。refUpdates は、ブランチを付け替えた要求（{ name, sha, force }）の並び。
@@ -25,8 +25,8 @@
 'use strict';
 
 const http = require('node:http');
-const { once } = require('node:events');
 const { lookup } = require('../helpers');
+const { listenOutsideEnginePorts } = require('./engine-ports');
 
 /** 一覧を返す数（per_page を見ずに、この数ずつ返す。続きのページをたどる処理を確かめるため） */
 const PAGE_SIZE = 2;
@@ -197,9 +197,8 @@ async function startFakeGitHubApi(t, { releases = {}, refs = [], pulls = [], iss
     const respond = lookup({ 0: answer }, failure, ({ res: r }) => json(r, failure, { message: 'injected failure' }));
     respond({ res, req, match: pattern.exec(url.pathname), query, body });
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  api.url = `http://127.0.0.1:${server.address().port}`;
+  // エンジンの表のポートの外で待ち受ける（engine-ports.js）
+  api.url = `http://127.0.0.1:${await listenOutsideEnginePorts(server)}`;
   t.after(() => {
     server.closeAllConnections();
     server.close();

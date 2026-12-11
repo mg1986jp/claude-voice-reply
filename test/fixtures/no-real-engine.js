@@ -9,8 +9,9 @@
  * テストが本物に声を作らせず、AivisHub に何も送らないため。AivisHub は、偽の AivisHub（fake-aivishub.js）に行き先を差し替える）。
  * fetch も http も https も、net.Socket の connect() でつなぐので（https の TLSSocket も net.Socket を受け継ぐ）、ここを差し替えれば、
  * どの道でもつながらない（名前を引く前に止めるので、DNS にも問い合わせない）。
- * 偽のエンジン（fake-engine.js）は表の外の空いているポートで（表のポートを引いたら選び直す）、見張り役はソケットのパスで待ち受けるので、
- * ここでは止めない。fetch の行き先を偽物に書き換える道具（route-fetch.js）は、書き換えたあとの行き先につなぐので、ここでは止まらない。
+ * 止めるポートは、engine-ports.js の ENGINE_PORTS（偽のサーバーが待ち受けないポートと同じ一覧）。偽のサーバー（偽のエンジン、偽の GitHub、
+ * 偽の GitHub の API、偽の AivisHub）は表の外の空いているポートで（表のポートを引いたら選び直す。engine-ports.js）、見張り役は
+ * ソケットのパスで待ち受けるので、ここでは止めない。fetch の行き先を偽物に書き換える道具（route-fetch.js）は、書き換えたあとの行き先につなぐので、ここでは止まらない。
  * CI の real-engine のジョブ（.github/scripts/real-engine/check.js）は、test/run.js を通らないので、本物のエンジンにつなぐ
  */
 'use strict';
@@ -18,9 +19,8 @@
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
-const { ENGINES } = require('../../scripts/engines/catalog');
+const { ENGINE_PORTS } = require('./engine-ports');
 
-const PORTS = new Set(ENGINES.map((engine) => engine.port));
 const LOCAL_HOSTS = new Set([undefined, 'localhost', '127.0.0.1', '::1', '[::1]']);
 /** AivisHub の本物の場所（catalog.js の hub の apiUrl と pageUrl、AivisHub が返す試し聞きの音声の URL）のドメイン */
 const HUB_DOMAIN = 'aivis-project.com';
@@ -43,6 +43,6 @@ net.Socket.prototype.connect = function connectUnlessRealEngine(...args) {
   // first が options（オブジェクト）なら、その port と host。ポートの数なら、2 つ目の引数が host
   const isOptions = typeof first === 'object' && first !== null;
   const target = { true: () => first, false: () => ({ port: first, host: args[1] }) }[String(isOptions)]();
-  const toRealEngine = PORTS.has(Number(target.port)) && LOCAL_HOSTS.has(target.host);
+  const toRealEngine = ENGINE_PORTS.has(Number(target.port)) && LOCAL_HOSTS.has(target.host);
   return { true: () => refuse(this, target), false: () => connect.apply(this, args) }[String(toRealEngine || isRealHub(target.host))]();
 };
