@@ -16,7 +16,7 @@
  *
  *   new OsPreviewAudio({ parentDir, makeVoice, takePlayer })
  *       parentDir の下の preview-（pid）に WAV を書く。makeVoice(name) は、render() を持つ OS の声を作る
- *       （voices/index.js の namedOsVoice()）。takePlayer() は、再生のプロセスを 1 つ渡す（lib/spare-players.js の take()）。
+ *       （voices/index.js の getOsVoice()）。takePlayer() は、再生のプロセスを 1 つ渡す（lib/spare-players.js の take()）。
  *       前に落ちた係が残したフォルダ（pid のプロセスがもういないもの）は、ここで消す
  *   prepare(items)     [{ name, text }] を、RENDER_CONCURRENCY ずつ、並んだ順に書く
  *   voice(name, text)  その声の試し聞きを鳴らす声（RenderedVoice）。鳴らすとき（speak()）に、まだ書き始めていなければ、書き始める

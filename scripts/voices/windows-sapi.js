@@ -184,19 +184,12 @@ class WindowsSapi {
 }
 
 /**
- * 選んだ声の名前で作る。速さは環境変数の設定を使う
- * @param {string|null} savedName  選んだ OS の声の名前（current-voice.json の osVoice）。ないときは Microsoft Haruka Desktop
+ * 声の名前で作る。速さは環境変数の設定を使う。その声が入っていなければ、日本語の声に切り替わる
+ * @param {string|null} name  声の名前。読み上げは、選んだ OS の声の名前（current-voice.json の osVoice）。声を選ぶ画面の試し聞き
+ *                            （render()）は、一覧（listJapaneseVoices()）の name。ないときは Microsoft Haruka Desktop
  */
-function create(env, savedName = null) {
-  return createNamed(env, savedName || DEFAULT_VOICE);
-}
-
-/**
- * 声の名前を決めて作る（声を選ぶ画面の試し聞きを書く render()）。速さは環境変数の設定を使う。
- * 読み上げと同じく、その声が入っていなければ、日本語の声に切り替わる
- */
-function createNamed(env, name) {
-  return new WindowsSapi(name, RATE_BY_SPEED.get(parseOsSpeed(env.VOICE_REPLY_OS_SPEED)));
+function create(env, name = null) {
+  return new WindowsSapi(name || DEFAULT_VOICE, RATE_BY_SPEED.get(parseOsSpeed(env.VOICE_REPLY_OS_SPEED)));
 }
 
 /**
@@ -226,4 +219,4 @@ async function listJapaneseVoices() {
   return parseVoiceNames(output).map((name) => ({ name, displayName: displayName(name), spokenName: displayName(name) }));
 }
 
-module.exports = { create, createNamed, listJapaneseVoices };
+module.exports = { create, listJapaneseVoices };

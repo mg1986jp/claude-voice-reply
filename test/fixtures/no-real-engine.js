@@ -1,26 +1,31 @@
 /**
- * テスト用: 本物の読み上げエンジン（表の port。AivisSpeech Engine は 10101、VOICEVOX ENGINE は 50021）につながせない（node --require で読み込む）
+ * テスト用: 本物の読み上げエンジン（表の port）につながせない。test/run.js が、環境変数 NODE_OPTIONS の --require で、
+ * テストのどのプロセスにも、そこから起動する子プロセスにも読み込ませる
  *
  * 手元の PC（127.0.0.1、localhost、::1）の、表のエンジンのポートへのつなぎは、つながずに失敗させ（ECONNREFUSED）、
- * つなごうとした先を、環境変数 REAL_ENGINE_LOG のファイルに 1 行ずつ書き足す。テストは、このファイルができていないことを確かめる
- * （本物のエンジンが動いている PC でも、テストが本物に声を作らせないため）。
+ * つなごうとした先とプロセス（スクリプトの名前と pid）を、環境変数 REAL_ENGINE_LOG のファイルに 1 行ずつ書き足す。
+ * test/run.js は、テストが終わったら、このファイルに何も書かれていないことを確かめる（本物のエンジンが動いている PC でも、
+ * テストが本物に声を作らせないため）。
  * fetch も http も、net.Socket の connect() でつなぐので、ここを差し替えれば、どの道でもつながらない。
  * 偽のエンジン（fake-engine.js）は表の外の空いているポートで（表のポートを引いたら選び直す）、見張り役はソケットのパスで待ち受けるので、
- * ここでは止めない
+ * ここでは止めない。fetch の行き先を偽物に書き換える道具（route-fetch.js）は、書き換えたあとの行き先につなぐので、ここでは止まらない。
+ * CI の real-engine のジョブ（.github/scripts/real-engine/check.js）は、test/run.js を通らないので、本物のエンジンにつなぐ
  */
 'use strict';
 
 const fs = require('node:fs');
 const net = require('node:net');
+const path = require('node:path');
 const { ENGINES } = require('../../scripts/engines/catalog');
 
 const PORTS = new Set(ENGINES.map((engine) => engine.port));
 const LOCAL_HOSTS = new Set([undefined, 'localhost', '127.0.0.1', '::1', '[::1]']);
 const connect = net.Socket.prototype.connect;
 
-/** 本物のエンジンへのつなぎを、つながずに失敗させ（ECONNREFUSED）、つなごうとした先を REAL_ENGINE_LOG に書き足す */
+/** 本物のエンジンへのつなぎを、つながずに失敗させ（ECONNREFUSED）、つなごうとした先とプロセスを REAL_ENGINE_LOG に書き足す */
 function refuse(socket, target) {
-  fs.appendFileSync(process.env.REAL_ENGINE_LOG, `${target.host ?? 'localhost'}:${target.port}\n`);
+  const script = path.basename(process.argv[1] ?? 'node');
+  fs.appendFileSync(process.env.REAL_ENGINE_LOG, `${target.host ?? 'localhost'}:${target.port}  ${script}（pid ${process.pid}）\n`);
   const error = Object.assign(new Error(`本物のエンジン（${target.port}）にはつながない`), { code: 'ECONNREFUSED' });
   process.nextTick(() => socket.destroy(error));
   return socket;

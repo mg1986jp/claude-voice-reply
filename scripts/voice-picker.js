@@ -69,7 +69,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { ENGINES } = require('./engines/catalog');
 const { StartResult, startEngines, keepOnly } = require('./engines/keeper-client');
 const engineVoice = require('./voices/engine-voice');
-const { getOsVoice, namedOsVoice, listOsVoices, chosenEngine } = require('./voices');
+const { getOsVoice, listOsVoices, chosenEngine } = require('./voices');
 const { OsPreviewAudio } = require('./voices/os-preview');
 const { PreviewCache } = require('./voices/preview-cache');
 const { PreviewPrefetcher } = require('./voices/preview-prefetch');
@@ -282,7 +282,7 @@ class VoicePicker {
     this.#previewCache = new PreviewCache(getPreviewCacheDir(dataDir));
     this.#osPreview = new OsPreviewAudio({
       parentDir: getAudioDir(dataDir),
-      makeVoice: (name) => namedOsVoice(env, name),
+      makeVoice: (name) => getOsVoice(env, name),
       takePlayer: () => this.#players.take(),
     });
   }
