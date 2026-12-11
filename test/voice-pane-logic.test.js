@@ -31,6 +31,7 @@ const list = (overrides = {}) => ({
   current: null,
   engines: [aivis(), voicevox()],
   os: { state: 'ready', voices: [KYOKO, OTOYA] },
+  hub: null,
   ...overrides,
 });
 
@@ -38,7 +39,7 @@ const list = (overrides = {}) => ({
 const MAO_AMAAMA = { engine: 'aivisspeech', speakerUuid: 'u-mao', styleId: 12, speakerName: 'まお', styleName: 'あまあま' };
 const KYOKO_CURRENT = { engine: 'os', osVoice: 'Kyoko' };
 
-const INITIAL = { view: { kind: 'characters' }, query: '', focusKey: null, phase: 'open', line: null };
+const INITIAL = { view: { kind: 'characters' }, query: '', styleQuery: '', focusKey: null, phase: 'open', line: null };
 const stylesView = (speaker = MAO, engine = 'aivisspeech') => ({ kind: 'styles', engine, speakerKey: L.speakerKey(engine, speaker), speakerName: speaker.name });
 
 const K = {
@@ -52,7 +53,12 @@ const K = {
 };
 
 /** 行の、比べやすい形（見出しと案内は「見出し 名前」「案内 文」、焦点に入る行は key） */
-const BRIEF = { heading: (row) => `見出し ${row.text}`, hint: (row) => `案内 ${row.text}` };
+const BRIEF = {
+  heading: (row) => `見出し ${row.text}`,
+  hint: (row) => `案内 ${row.text}`,
+  // 文の行は「文 （文字）」、黄色で目立たせる文は「強調 （文字）」、空の行は「文」
+  text: (row) => [h.lookup({ true: '強調' }, String(row.emphasis), '文'), row.spans.map((span) => span.text).join('')].join(' ').trimEnd(),
+};
 const brief = (row) => h.lookup(BRIEF, row.kind, (item) => item.key)(row);
 const briefs = (rows) => rows.map(brief);
 
@@ -329,14 +335,14 @@ test('focusAfterList: 覚えている行が一覧から消えたら、選んで�
   assert.equal(L.focusAfterList(styles, styles, view, K.amaama, false), null, 'スタイルの一覧で、焦点の行の位置が変わらない');
 });
 
-test('paneLayout と viewRows: キャラクターの一覧は検索欄と全部の行、スタイルの一覧はキャラクターの名前を見出しにする。キーの説明は焦点の行と画面で変わる', () => {
+test('paneLayout と viewRows: キャラクターの一覧は名前の検索欄と全部の行、スタイルの一覧はキャラクターの名前を見出しにし、スタイルの検索欄を出す。キーの説明は焦点の行と画面で変わる', () => {
   const value = list({ current: KYOKO_CURRENT });
   const characters = L.paneLayout(INITIAL, value, true);
   assert.deepEqual(
     { ...characters, rows: briefs(characters.rows) },
     {
       title: null,
-      hasSearch: true,
+      search: { placeholder: '名前で絞り込む', value: '' },
       lines: [],
       rows: briefs(L.characterRows(value, '')),
       keys: [L.SEARCH_KEY, K.mao, K.anna, K.zunda, K.kyoko, K.otoya],
@@ -353,9 +359,13 @@ test('paneLayout と viewRows: キャラクターの一覧は検索欄と全部�
   for (const [focusKey, footer] of footers) assert.equal(L.paneLayout({ ...INITIAL, focusKey }, value, true).footer, footer, focusKey);
   const view = stylesView();
   const terminal = L.paneLayout({ ...INITIAL, view }, value, true);
-  assert.deepEqual([terminal.title, terminal.hasSearch, terminal.keys, terminal.footer], ['まお', false, [K.normal, K.amaama], '↑↓ で選ぶ · Enter で決める · Esc で戻る']);
+  assert.deepEqual(
+    [terminal.title, terminal.search, terminal.keys, terminal.footer],
+    ['まお', { placeholder: 'スタイルで絞り込む', value: '' }, [L.SEARCH_KEY, K.normal, K.amaama], '↑↓ で選ぶ · Enter で決める · Esc で戻る'],
+  );
+  assert.equal(L.paneLayout({ ...INITIAL, view, focusKey: L.SEARCH_KEY }, value, true).footer, '↑↓ で選ぶ · Enter で進む · Esc で戻る', 'スタイルの検索欄で Enter');
   const desktop = L.paneLayout({ ...INITIAL, view }, value, false);
-  assert.deepEqual([desktop.keys, desktop.footer], [[L.BACK_KEY, K.normal, K.amaama], '↑↓ で選ぶ · Enter で決める · ‹ 戻る で戻る']);
+  assert.deepEqual([desktop.keys, desktop.footer], [[L.SEARCH_KEY, L.BACK_KEY, K.normal, K.amaama], '↑↓ で選ぶ · Enter で決める · ‹ 戻る で戻る']);
   assert.deepEqual(L.viewRows({ ...INITIAL, view }, value, false), L.styleRows(value, view, true));
   assert.equal(L.paneLayout({ ...INITIAL, phase: 'saving' }, value, true).footer, '保存しています');
 });
@@ -369,9 +379,12 @@ test('paneLayout: 一覧の上の知らせ（読み込み中、係のエラー�
     ['係のエラーとオフ', { ...INITIAL, line: '声: y' }, list({ enabled: false }), ['声: y', '読み上げ: オフ (声を決めるとオンになる)']],
     ['絞り込んで何もない', { ...INITIAL, query: 'ない名前' }, list(), ['見つからない']],
     ['空白だけの検索', { ...INITIAL, query: '  ' }, list({ engines: [], os: { state: 'ready', voices: [] } }), []],
-    ['スタイルの一覧が空', { ...INITIAL, query: 'ない名前', view: stylesView() }, list({ engines: [] }), []],
+    ['スタイルの一覧が空（スタイルの検索欄は空）', { ...INITIAL, query: 'ない名前', view: stylesView() }, list({ engines: [] }), []],
+    ['スタイルで絞り込んで何もない（‹ 戻る は数えない）', { ...INITIAL, styleQuery: 'ない', view: stylesView() }, list(), ['見つからない']],
+    ['スタイルで絞り込んで当たる', { ...INITIAL, styleQuery: 'あま', view: stylesView() }, list(), []],
   ];
   for (const [label, state, value, lines] of cases) assert.deepEqual(L.paneLayout(state, value, true).lines, lines, label);
+  assert.deepEqual(L.paneLayout({ ...INITIAL, styleQuery: 'ない', view: stylesView() }, list(), false).lines, ['見つからない'], '‹ 戻る だけが残る画面');
 });
 
 test('displayWidth: 全角の文字と絵文字は 2 桁、結合文字・異体字セレクタ・ゼロ幅の文字・制御文字は 0 桁、幅のあいまいな記号（✓ › ‹ · ↑↓）と点字の印は 1 桁', () => {
@@ -465,6 +478,8 @@ test('parseAnswer と toList: 知っている答えだけを読み、読めな�
   for (const answer of answers) assert.deepEqual(L.parseAnswer(JSON.stringify(answer)), answer, answer.type);
   for (const line of ['{', '5', 'null', '"text"', '{}', '[]', '{"type":"restart"}']) assert.equal(L.parseAnswer(line), null, line);
   assert.deepEqual(L.toList({ type: 'list', ...list(), extra: 1 }), list());
+  const { hub, ...older } = list();
+  assert.deepEqual(L.toList({ type: 'list', ...older }), { ...older, hub }, 'hub のない答え（前の版の係）は、hub を null にする');
 });
 
 test('savedNotices: 決めた声を会話に出す行（「声: 名前」）と、読み上げをオンにしたときの知らせ', () => {
@@ -521,5 +536,447 @@ test('画面に描く文字と印', () => {
   assert.deepEqual(
     [L.PANE_TITLE, L.SEARCH_KEY, L.BACK_KEY, L.SEARCH_PLACEHOLDER, L.SEARCH_SUBMIT_LABEL, L.BACK_LABEL, L.CHECK, L.NO_CHECK, L.MORE, L.HINT_INDENT],
     ['声を選ぶ', 'search', 'back', '名前で絞り込む', '絞り込む', '‹ 戻る', '✓', '  ', '›', '   '],
+  );
+});
+
+/** AivisHub の声（係の hub/models.js の hubVoices() の形） */
+const hubVoice = (uuid, name, overrides = {}) => ({
+  uuid,
+  name,
+  pageUrl: `https://hub.aivis-project.com/aivm-models/${uuid}`,
+  size: 251_400_000,
+  version: '1.0.0',
+  licenseType: 'ACML 1.0',
+  licenseText: null,
+  nonCommercial: false,
+  points: [],
+  unknownCustom: false,
+  styles: [{ id: 0, name: 'ノーマル', hasSample: true }],
+  ...overrides,
+});
+const KOHAKU = hubVoice('h-kohaku', 'コハク', {
+  styles: [
+    { id: 0, name: 'ノーマル', hasSample: true },
+    { id: 1, name: 'ひそひそ', hasSample: false },
+    { id: 2, name: 'テンション高め', hasSample: true },
+  ],
+});
+/** 営利目的では使えない、試し聞きの音声のない声 */
+const NC = hubVoice('h-nc', '営利なし', { licenseType: 'ACML-NC 1.0', nonCommercial: true, styles: [{ id: 0, name: 'ノーマル', hasSample: false }] });
+/** 要点を表に書いた Custom の声 */
+const CUSTOM = hubVoice('h-custom', 'カスタム', { licenseType: 'Custom', licenseText: '# 見出し\n本文', points: ['クレジットを書く', '配り直すことは禁止'] });
+/** 表にない Custom の声 */
+const UNKNOWN = hubVoice('h-unknown', '表にない', { licenseType: 'Custom', licenseText: '全文', unknownCustom: true });
+const hub = (overrides = {}) => ({ engine: 'aivisspeech', state: 'ready', line: null, voices: [KOHAKU, NC, CUSTOM, UNKNOWN], ...overrides });
+const withHub = (overrides = {}) => list({ hub: hub(overrides) });
+const hubView = (voice = KOHAKU) => ({ kind: 'hub', rowKey: L.hubKey(voice.uuid), uuid: voice.uuid, name: voice.name });
+const licenseView = (voice = CUSTOM, styleId = 0) => ({
+  kind: 'hubLicense',
+  rowKey: L.hubKey(voice.uuid),
+  uuid: voice.uuid,
+  name: voice.name,
+  styleKey: L.hubStyleKey(voice.uuid, styleId),
+  styleName: voice.styles[styleId].name,
+});
+const hubRow = (voice) => L.characterRows(list({ hub: hub({ voices: [voice] }) }), '').find((row) => row.kind === 'hub');
+const HK = {
+  kohaku: 'hub:h-kohaku',
+  nc: 'hub:h-nc',
+  custom: 'hub:h-custom',
+  unknown: 'hub:h-unknown',
+  kohaku0: 'hubstyle:h-kohaku:0',
+  kohaku1: 'hubstyle:h-kohaku:1',
+  kohaku2: 'hubstyle:h-kohaku:2',
+};
+
+test('paneMode、helperModeArgs、hubKey、hubStyleKey: fullvoice のコマンドなら fullvoice の形で、係に fullvoice を渡す。AivisHub の声の key はモデルの UUID、スタイルの key はその番号', () => {
+  assert.deepEqual([L.paneMode(L.FULLVOICE_COMMAND), L.paneMode('voice-reply:voice')], ['fullvoice', 'voice']);
+  assert.deepEqual([L.helperModeArgs('fullvoice'), L.helperModeArgs('voice')], [['fullvoice'], []]);
+  assert.deepEqual([L.hubKey('h-kohaku'), L.hubStyleKey('h-kohaku', 2)], [HK.kohaku, HK.kohaku2]);
+});
+
+test('characterRows: fullvoice の形では、AivisHub の声を、声を入れるエンジンの欄の入っている声の下に、見出し「AivisHub の声 (DL された回数の多い順)」を付けて並べる。voice の形（hub が null）では出ない', () => {
+  const rows = L.characterRows(withHub(), '');
+  assert.deepEqual(briefs(rows), ['見出し AivisSpeech', K.mao, K.anna, '見出し AivisHub の声', HK.kohaku, HK.nc, HK.custom, HK.unknown, '見出し VOICEVOX', K.zunda, '見出し OS の声', K.kyoko, K.otoya]);
+  const heading = rows[3];
+  assert.deepEqual(heading, { kind: 'heading', text: 'AivisHub の声', note: 'DL された回数の多い順', isLoading: false });
+  assert.equal(`${heading.text} (${heading.note})`, 'AivisHub の声 (DL された回数の多い順)', '画面に描く見出し');
+  assert.deepEqual(rows[4], { kind: 'hub', key: HK.kohaku, voice: KOHAKU, previewStyle: 0 }, '試し聞きは、音声のある最初のスタイル');
+  assert.equal(rows[5].previewStyle, null, '音声のあるスタイルがなければ null');
+  assert.equal(hubRow(hubVoice('h-x', '二番目', { styles: [{ id: 0, name: 'a', hasSample: false }, { id: 1, name: 'b', hasSample: true }] })).previewStyle, 1);
+  assert.deepEqual(briefs(L.characterRows(list(), '')), ['見出し AivisSpeech', K.mao, K.anna, '見出し VOICEVOX', K.zunda, '見出し OS の声', K.kyoko, K.otoya], 'hub が null');
+  const { hub: _none, ...older } = list();
+  assert.deepEqual(L.characterRows(older, ''), L.characterRows(list(), ''), 'hub のない一覧（前の版の係）も、hub が null と同じ');
+  assert.deepEqual(briefs(L.characterRows(withHub({ engine: 'voicevox', voices: [KOHAKU] }), '')).slice(3, 7), ['見出し VOICEVOX', K.zunda, '見出し AivisHub の声', HK.kohaku], 'hub の engine の欄に並べる');
+});
+
+test('characterRows と isLoading: AivisHub の見出しには、一覧の状態の言葉を添え、取っている途中は印を回す。取れない、エンジンが動いていないときは、声の行がない', () => {
+  // [state, 添える言葉, 印を回すか]
+  const cases = [
+    ['ready', 'DL された回数の多い順', false],
+    ['loading', null, true],
+    ['failed', '一覧を取れなかった', false],
+    ['unavailable', 'エンジンが動いていないので出せない', false],
+    ['知らない状態', null, false],
+  ];
+  for (const [state, note, isLoading] of cases) {
+    const value = withHub({ state, voices: [] });
+    const heading = L.characterRows(value, '').find((row) => row.text === L.HUB_HEADING);
+    assert.deepEqual([heading.note, heading.isLoading, L.isLoading(value)], [note, isLoading, isLoading], state);
+  }
+  const { hub: _none, ...older } = list();
+  assert.equal(L.isLoading(older), false, 'hub のない一覧');
+});
+
+test('絞り込みの比べ方: ひらがなとカタカナ、全角と半角、大文字と小文字をそろえ、名前の途中にあっても当てる。漢字は読みで当てない。キャラクターの名前、AivisHub の声、スタイルで同じ', () => {
+  const UKON = { uuid: 'u-ukon', name: '右近', styles: [{ id: 31, name: 'ノーマル' }] };
+  const COFFEE = { uuid: 'u-coffee', name: 'コーヒー', styles: [{ id: 41, name: 'ヴォイス' }] };
+  const value = list({ engines: [aivis({ speakers: [MAO, ANNA, UKON, COFFEE] }), voicevox()], hub: hub() });
+  // [検索の文字, キャラクターの一覧の行]
+  const cases = [
+    ['マオ', ['見出し AivisSpeech', K.mao]],
+    ['ﾏｵ', ['見出し AivisSpeech', K.mao]],
+    ['こはく', ['見出し AivisSpeech', '見出し AivisHub の声', HK.kohaku]],
+    ['ハク', ['見出し AivisSpeech', '見出し AivisHub の声', HK.kohaku]],
+    ['ｺﾊｸ', ['見出し AivisSpeech', '見出し AivisHub の声', HK.kohaku]],
+    ['こーひー', ['見出し AivisSpeech', 'speaker:aivisspeech:u-coffee']],
+    ['nN', ['見出し AivisSpeech', K.anna]],
+    ['右', ['見出し AivisSpeech', 'speaker:aivisspeech:u-ukon']],
+    ['うこん', []],
+    ['みぎ', []],
+  ];
+  for (const [query, rows] of cases) assert.deepEqual(briefs(L.characterRows(value, query)), rows, query);
+  assert.deepEqual(briefs(L.styleRows(value, stylesView(), false, 'アマ')), [K.amaama], 'スタイル: カタカナで打っても、ひらがなのスタイルに当たる');
+  assert.deepEqual(briefs(L.styleRows(value, stylesView(COFFEE), false, 'ゔぉ')), ['style:aivisspeech:41'], 'ヴ もひらがなにそろえる');
+  assert.deepEqual(briefs(L.hubViewRows(value, hubView(), false, 'ﾃﾝｼｮﾝ')).slice(0, 2), [HK.kohaku2, '文'], 'AivisHub の声のスタイル');
+});
+
+test('hubViewRows: AivisHub の声のスタイルの一覧は、スタイル、空の行、大きさと版、ライセンス、営利目的では使えないか条件ありの 1 行、要点、表にない Custom の 1 行の順。withBack なら一番上に ‹ 戻る', () => {
+  const value = withHub();
+  const rows = L.hubViewRows(value, hubView(), false);
+  assert.deepEqual(briefs(rows), [HK.kohaku0, HK.kohaku1, HK.kohaku2, '文', '文 大きさ: 約 251 MB (版 1.0.0)', '文 ライセンス: ACML 1.0']);
+  assert.deepEqual(rows[1], { kind: 'hubStyle', key: HK.kohaku1, view: hubView(), style: KOHAKU.styles[1] });
+  assert.deepEqual(rows[3], { kind: 'text', spans: [], emphasis: false }, '空の行');
+  // [声, スタイルの下の行]
+  const cases = [
+    [NC, ['文 ライセンス: ACML-NC 1.0', '強調 営利目的では使えない']],
+    [CUSTOM, ['文 ライセンス: Custom', '文 条件あり (下の要点を守る)', '文 ・クレジットを書く', '文 ・配り直すことは禁止']],
+    [UNKNOWN, ['文 ライセンス: Custom', '強調 使う条件が声ごとに違う (スタイルで Enter を押して、全文を読む)']],
+    [hubVoice('h-kuroike', '営利なしで要点あり', { licenseType: 'Custom', nonCommercial: true, points: ['要点'] }), ['文 ライセンス: Custom', '強調 営利目的では使えない', '文 ・要点']],
+  ];
+  for (const [voice, lines] of cases) {
+    const below = briefs(L.hubViewRows(list({ hub: hub({ voices: [voice] }) }), hubView(voice), false)).slice(voice.styles.length);
+    assert.deepEqual(below, ['文', '文 大きさ: 約 251 MB (版 1.0.0)', ...lines], voice.name);
+  }
+  assert.deepEqual(briefs(L.hubViewRows(value, hubView(), true)).slice(0, 2), [L.BACK_KEY, HK.kohaku0], 'withBack');
+  assert.deepEqual(briefs(L.hubViewRows(value, hubView(), false, 'ない')).slice(0, 1), ['文'], '当てはまるスタイルがなくても、声の情報は出す');
+  // [説明, 一覧, 戻る行の有無, 行]
+  const gone = [
+    ['声が一覧から消えた', value, true, [L.BACK_KEY]],
+    ['声が一覧から消えた（ターミナル）', value, false, []],
+    ['一覧がまだない', null, true, [L.BACK_KEY]],
+    ['hub がない', list(), false, []],
+  ];
+  for (const [label, from, withBack, expected] of gone) assert.deepEqual(briefs(L.hubViewRows(from, hubView(hubVoice('h-gone', '消えた')), withBack)), expected, label);
+  assert.equal(L.findHubVoice(value, licenseView()), CUSTOM);
+  assert.deepEqual([L.formatMb(251_400_000), L.formatMb(500_000), L.formatMb(0)], ['約 251 MB', '約 1 MB', '約 0 MB'], '10 の 6 乗バイトを 1 MB とし、四捨五入');
+});
+
+test('hubRowMarks と hasConditions: AivisHub の声の行の右の印（試し聞きなし、営利目的では使えない、条件あり）。条件ありは、営利目的では使えない声でない、要点のある Custom の声だけ', () => {
+  // [声, 印]
+  const cases = [
+    [KOHAKU, []],
+    [NC, [{ text: '試し聞きなし', tone: 'muted' }, { text: '営利目的では使えない', tone: 'warning' }]],
+    [CUSTOM, [{ text: '条件あり', tone: 'muted' }]],
+    [UNKNOWN, []],
+    [hubVoice('h-kuroike', '営利なしで要点あり', { licenseType: 'Custom', nonCommercial: true, points: ['要点'] }), [{ text: '営利目的では使えない', tone: 'warning' }]],
+    [hubVoice('h-acml', '要点のある ACML', { points: ['要点'] }), []],
+  ];
+  for (const [voice, marks] of cases) assert.deepEqual(L.hubRowMarks(hubRow(voice)), marks, voice.name);
+  assert.deepEqual([L.hasConditions(CUSTOM), L.hasConditions(CUSTOM, false)], [true, false], '切り替え（SHOW_CONDITIONS）で出さない');
+});
+
+test('hubLicenseRows と licenseKeyAction: ライセンスの画面は、全文を読める行に直して並べる（全文のないライセンスは、種類と、AivisHub のページで読めることと、その URL）。↑↓ と PageUp、PageDown で一覧をスクロールする', () => {
+  const value = withHub();
+  assert.deepEqual(L.hubLicenseRows(value, licenseView(), false), [
+    { kind: 'text', spans: [{ text: '見出し', bold: true }], emphasis: false },
+    { kind: 'text', spans: [{ text: '本文', bold: false }], emphasis: false },
+  ]);
+  assert.deepEqual(briefs(L.hubLicenseRows(value, licenseView(KOHAKU), true)), [
+    L.BACK_KEY,
+    '文 ライセンス: ACML 1.0',
+    '文 全文は、AivisHub のこのモデルのページで読める',
+    '文 https://hub.aivis-project.com/aivm-models/h-kohaku',
+  ]);
+  assert.deepEqual(briefs(L.hubLicenseRows(value, licenseView(CUSTOM), true)).slice(0, 1), [L.BACK_KEY]);
+  const goneView = { ...licenseView(), uuid: 'h-gone' };
+  assert.deepEqual([L.hubLicenseRows(value, goneView, true), L.hubLicenseRows(value, goneView, false)], [[{ kind: 'back', key: L.BACK_KEY }], []], '声が一覧から消えた');
+  // [画面, キー, 動き]
+  const cases = [
+    [licenseView(), 'up', 'pane:scrollUp'],
+    [licenseView(), 'down', 'pane:scrollDown'],
+    [licenseView(), 'pageup', 'pane:pageUp'],
+    [licenseView(), 'pagedown', 'pane:pageDown'],
+    [licenseView(), 'return', null],
+    [hubView(), 'up', null],
+    [{ kind: 'characters' }, 'pagedown', null],
+  ];
+  for (const [view, key, action] of cases) assert.equal(L.licenseKeyAction(view, key), action, `${view.kind} ${key}`);
+});
+
+/** 直した行の、比べやすい形（太字の所を <b>…</b> で囲む） */
+const marked = (lines) => lines.map((line) => line.spans.map((span) => h.lookup({ true: `<b>${span.text}</b>` }, String(span.bold), span.text)).join(''));
+
+test('licenseLines と lineText: ライセンスの全文の Markdown の記号を、読める形に直す（見出しは太字にして前に空の行、箇条書きは「・」、引用は字下げ、区切り線は消す、リンクは「文字 (URL)」）。空の行は続けず、頭と終わりの空の行は消す', () => {
+  const text = [
+    '﻿# タイトル #',
+    '前の行',
+    '## 見出し2',
+    '',
+    '# **太字**の見出し',
+    '#',
+    '本文の**太字**と__太字__、前**後',
+    '* 項目1',
+    '- 項目2',
+    '+ 項目3',
+    '  - 入れ子',
+    '> 引用',
+    '> > 二重',
+    '---',
+    '***',
+    '_ _ _',
+    '[文字](https://a.example)、[https://b.example](https://b.example)、[](https://c.example)、![画像](https://d.example/x.png "題")',
+    '<https://e.example> `code` *斜体* ~~消し~~ **a *b* c**',
+    '\\*\\*エスケープ\\*\\*',
+    '​見えない文字',
+    '>',
+    '-',
+    '**',
+    '',
+    '',
+    '末尾\r',
+    '',
+  ].join('\n');
+  assert.deepEqual(marked(L.licenseLines(text)), [
+    '<b>タイトル</b>',
+    '前の行',
+    '',
+    '<b>見出し2</b>',
+    '',
+    '<b>太字</b><b>の見出し</b>',
+    '本文の<b>太字</b>と<b>太字</b>、前後',
+    '・項目1',
+    '・項目2',
+    '・項目3',
+    '  ・入れ子',
+    '  引用',
+    '    二重',
+    '文字 (https://a.example)、https://b.example、https://c.example、画像 (https://d.example/x.png)',
+    'https://e.example code 斜体 消し <b>a b c</b>',
+    '<b>エスケープ</b>',
+    '見えない文字',
+    '',
+    '末尾',
+  ]);
+  assert.deepEqual(marked(L.licenseLines('\n\n本文\n\n')), ['本文'], '頭と終わりの空の行は消す');
+  assert.deepEqual(marked(L.licenseLines('a\n\n# 見出し')), ['a', '', '<b>見出し</b>'], '前が空の行なら、空の行を足さない');
+  assert.deepEqual(L.licenseLines(''), []);
+  assert.equal(L.lineText({ spans: [{ text: '太字', bold: true }, { text: 'ふつう', bold: false }] }), '太字ふつう');
+});
+
+/** 折り返した行の文字（太字かどうかを除く） */
+const wrapped = (text, columns) => L.wrapSpans([{ text, bold: false }], columns).map((line) => line.map((span) => span.text).join(''));
+
+test('wrapSpans: 文を columns 桁ごとに折り返す。句読点と閉じかっこは行の頭に置かず、開きかっこは行の終わりに置かない（前の字と一緒に次の行へ送る）。英数字の続きは分けない', () => {
+  // [説明, 文, 桁数, 行]
+  const cases = [
+    ['かなは、どの字の間でも折り返す', 'あいうえお', 4, ['あい', 'うえ', 'お']],
+    ['句読点は行の頭に置かない', 'あいう。', 6, ['あい', 'う。']],
+    ['句読点が続いても、前の字と一緒に送る', 'あいう。。', 4, ['あい', 'う', '。。']],
+    ['開きかっこは行の終わりに置かない', 'あい「う」', 6, ['あい', '「う」']],
+    ['開きかっこと次の字の間の空白も一緒に送る', 'xx ( yy', 5, ['xx', '( yy']],
+    ['送ると次の行に入らないときは送らない', 'xあ。', 3, ['xあ', '。']],
+    ['送ると今の行に字がなくなるときは送らない', 'あい。', 2, ['あ', 'い', '。']],
+    ['英数字の続きは分けずに次の行へ（空白の所で折り返し、その空白は捨てる）', 'abc defgh ij', 6, ['abc', 'defgh', 'ij']],
+    ['入らない空白の次の字で折り返し、その空白は捨てる', 'あいう えお', 6, ['あいう', 'えお']],
+    ['1 行目の頭の空白は字下げなので残す', '  あいう', 6, ['  あい', 'う']],
+    ['1 行に入らない英数字の続きは、1 文字ずつに分ける', 'https://example.com/abc', 10, ['https://ex', 'ample.com/', 'abc']],
+    ['頭の空白だけで 1 行を超えたら、空白は捨てる', '      あ', 4, ['あ']],
+  ];
+  for (const [label, text, columns, lines] of cases) assert.deepEqual(wrapped(text, columns), lines, label);
+  assert.deepEqual(
+    L.wrapSpans([{ text: '太字', bold: true }, { text: 'と', bold: true }, { text: 'ふつう', bold: false }], 20),
+    [[{ text: '太字と', bold: true }, { text: 'ふつう', bold: false }]],
+    '太字かどうかの同じ続きは、ひと続きにまとめる',
+  );
+  assert.deepEqual([L.wrapSpans([], 10), L.wrapSpans([{ text: '   ', bold: false }], 10)], [[[]], [[]]], '空の文と空白だけの文は、空の 1 行');
+});
+
+test('pressAction: AivisHub の声はスタイルの一覧を開き（焦点は音声のある最初のスタイル、なければ最初のスタイル）、そのスタイルはライセンスの画面を開く（焦点は置かない）', () => {
+  const value = withHub();
+  const rows = L.characterRows(value, '');
+  const row = (key) => rows.find((item) => item.key === key);
+  assert.deepEqual(L.pressAction(row(HK.kohaku), value), { kind: 'open', view: hubView(), focusKey: HK.kohaku0 });
+  assert.deepEqual(L.pressAction(row(HK.nc), value), { kind: 'open', view: hubView(NC), focusKey: 'hubstyle:h-nc:0' }, '音声のあるスタイルがない');
+  const second = hubVoice('h-second', '二番目', { styles: [{ id: 0, name: 'a', hasSample: false }, { id: 1, name: 'b', hasSample: true }] });
+  const secondList = list({ hub: hub({ voices: [second] }) });
+  assert.equal(L.pressAction(hubRow(second), secondList).focusKey, 'hubstyle:h-second:1');
+  assert.equal(L.pressAction(row(HK.kohaku), list()).focusKey, null, '声が一覧から消えていれば、焦点を置かない');
+  const style = L.hubViewRows(value, hubView(), false)[2];
+  assert.deepEqual(L.pressAction(style, value), { kind: 'open', view: licenseView(KOHAKU, 2), focusKey: null });
+});
+
+test('previewRequest と nearbyRequest: AivisHub の声と、そのスタイルは、試し聞きの音声があれば鳴らし、なければ止める。近くの声としては数えるが、裏の用意には送らない', () => {
+  const value = withHub();
+  const rows = L.characterRows(value, '');
+  const row = (key) => rows.find((item) => item.key === key);
+  const styles = L.hubViewRows(value, hubView(), false);
+  // [説明, 行, 命令]
+  const cases = [
+    ['声', row(HK.kohaku), { type: 'preview', voice: { engine: 'hub', model: 'h-kohaku', style: 0 } }],
+    ['音声のない声', row(HK.nc), { type: 'stop' }],
+    ['スタイル', styles[2], { type: 'preview', voice: { engine: 'hub', model: 'h-kohaku', style: 2 } }],
+    ['音声のないスタイル', styles[1], { type: 'stop' }],
+    ['空の行', styles[3], { type: 'stop' }],
+    ['文の行', styles[4], { type: 'stop' }],
+  ];
+  for (const [label, target, request] of cases) assert.deepEqual(L.previewRequest(target), request, label);
+  assert.deepEqual(L.nearbyRequest(rows, K.anna), { type: 'nearby', voices: [{ engine: 'aivisspeech', styleId: 11 }] }, 'すぐ下と 2 つ下の AivisHub の声は送らない（音声のない声は数えない）');
+});
+
+test('searchOf、withSearch、enterView: 検索欄はキャラクターの一覧では名前、スタイルの一覧と AivisHub の声のスタイルの一覧ではスタイルで絞り込む。ライセンスの画面にはない。キャラクターの一覧から開くときは、スタイルの絞り込みを空にする', () => {
+  const state = { ...INITIAL, query: 'ま', styleQuery: 'あま' };
+  // [画面, 検索欄]
+  const cases = [
+    [{ kind: 'characters' }, { placeholder: '名前で絞り込む', value: 'ま' }],
+    [stylesView(), { placeholder: 'スタイルで絞り込む', value: 'あま' }],
+    [hubView(), { placeholder: 'スタイルで絞り込む', value: 'あま' }],
+    [licenseView(), null],
+  ];
+  for (const [view, search] of cases) assert.deepEqual(L.searchOf({ ...state, view }), search, view.kind);
+  assert.deepEqual([L.withSearch(state, 'x').query, L.withSearch(state, 'x').styleQuery], ['x', 'あま'], 'キャラクターの一覧');
+  assert.deepEqual([L.withSearch({ ...state, view: hubView() }, 'x').query, L.withSearch({ ...state, view: hubView() }, 'x').styleQuery], ['ま', 'x'], 'スタイルの一覧');
+  assert.deepEqual(L.enterView(state, hubView(), HK.kohaku0), { ...state, view: hubView(), focusKey: HK.kohaku0, styleQuery: '' }, 'キャラクターの一覧から開く');
+  assert.equal(L.enterView({ ...state, view: hubView() }, licenseView(), null).styleQuery, 'あま', 'スタイルの一覧からライセンスの画面へは残す');
+  assert.equal(L.enterView({ ...state, view: licenseView() }, hubView(), HK.kohaku0).styleQuery, 'あま', 'ライセンスの画面から戻るときも残す');
+});
+
+test('searchEdit と TYPED_KEY: 行に焦点があるときに打った文字は検索欄の終わりに足し、Backspace と delete は終わりの 1 文字を消す。名前のあるキー、Ctrl か Cmd を押しながらのキー、焦点がもう検索欄にあるとき、検索欄のない画面では入れない', () => {
+  const search = { placeholder: '名前で絞り込む', value: 'ab' };
+  const empty = { ...search, value: '' };
+  // [説明, 検索欄, 焦点, 動かしている先, キー, すること]
+  const cases = [
+    ['英字', search, K.mao, null, { key: 'a' }, { kind: 'append', text: 'a' }],
+    ['大文字と数字と記号', search, K.mao, null, { key: 'A' }, { kind: 'append', text: 'A' }],
+    ['記号', search, K.mao, null, { key: '!' }, { kind: 'append', text: '!' }],
+    ['かな（1 文字）', search, K.mao, null, { key: 'あ' }, { kind: 'append', text: 'あ' }],
+    ['日本語の入力で決めた文字（まとめて届く）', search, K.mao, null, { key: 'まお' }, { kind: 'append', text: 'まお' }],
+    ['検索欄へ動かしている途中', search, K.mao, L.SEARCH_KEY, { key: 'c' }, { kind: 'append', text: 'c' }],
+    ['焦点が検索欄から動いている途中', search, L.SEARCH_KEY, K.mao, { key: 'c' }, { kind: 'append', text: 'c' }],
+    ['Backspace', search, K.mao, null, { key: 'backspace' }, { kind: 'backspace' }],
+    ['delete', search, K.mao, null, { key: 'delete' }, { kind: 'backspace' }],
+    ['空の検索欄で Backspace', empty, K.mao, null, { key: 'backspace' }, null],
+    ['空の検索欄でも、検索欄へ動かしている途中の Backspace', empty, K.mao, L.SEARCH_KEY, { key: 'backspace' }, { kind: 'backspace' }],
+    ['焦点がもう検索欄にある', search, L.SEARCH_KEY, null, { key: 'a' }, null],
+    ['検索欄のない画面', null, null, null, { key: 'a' }, null],
+    ['Ctrl', search, K.mao, null, { key: 'a', ctrl: true }, null],
+    ['Cmd', search, K.mao, null, { key: 'a', meta: true }, null],
+    ['矢印', search, K.mao, null, { key: 'up' }, null],
+    ['Enter', search, K.mao, null, { key: 'return' }, null],
+    ['Space（名前のあるキー）', search, K.mao, null, { key: 'space' }, null],
+    ['空白', search, K.mao, null, { key: ' ' }, null],
+    ['制御文字', search, K.mao, null, { key: '\u0007' }, null],
+    ['制御文字を含むかな', search, K.mao, null, { key: 'あ\u0007' }, null],
+  ];
+  for (const [label, field, focused, requested, press, edit] of cases) assert.deepEqual(L.searchEdit(field, focused, requested, press), edit, label);
+  assert.deepEqual(['a', 'Z', '~', 'あ', '漢字', 'é', 'up', 'f1', '', '\t', '\x7f'].map((key) => L.TYPED_KEY.test(key)), [true, true, true, true, true, true, false, false, false, false, false]);
+});
+
+test('stateAfterEdit: 打った文字を今の一覧の検索欄に入れ、焦点を検索欄に移す。Backspace は終わりの 1 文字（かなや絵文字も 1 文字）を消す。検索欄のない画面では、そのまま', () => {
+  assert.deepEqual(L.stateAfterEdit({ ...INITIAL, query: 'ま', focusKey: K.mao }, { kind: 'append', text: 'お' }), { ...INITIAL, query: 'まお', focusKey: L.SEARCH_KEY });
+  assert.deepEqual(L.stateAfterEdit({ ...INITIAL, view: hubView(), styleQuery: 'てん', focusKey: HK.kohaku0 }, { kind: 'backspace' }), { ...INITIAL, view: hubView(), styleQuery: 'て', focusKey: L.SEARCH_KEY });
+  assert.equal(L.stateAfterEdit({ ...INITIAL, view: stylesView(), styleQuery: 'a😀' }, { kind: 'backspace' }).styleQuery, 'a', '絵文字（サロゲートペア）も 1 文字');
+  const license = { ...INITIAL, view: licenseView() };
+  assert.equal(L.stateAfterEdit(license, { kind: 'append', text: 'a' }), license);
+});
+
+test('backOf と escapeAction: スタイルの一覧と AivisHub の声のスタイルの一覧は、キャラクターの一覧の開いていた行に戻る。ライセンスの画面は、スタイルの一覧の開いていたスタイルに戻る。キャラクターの一覧には戻り先がない', () => {
+  // [画面, 戻り先, Esc]
+  const cases = [
+    [stylesView(), { view: { kind: 'characters' }, focusKey: K.mao }, 'back'],
+    [hubView(), { view: { kind: 'characters' }, focusKey: HK.kohaku }, 'back'],
+    [licenseView(KOHAKU, 2), { view: hubView(), focusKey: HK.kohaku2 }, 'back'],
+    [{ kind: 'characters' }, null, 'close'],
+  ];
+  for (const [view, back, escape] of cases) assert.deepEqual([L.backOf(view), L.escapeAction(view)], [back, escape], view.kind);
+});
+
+test('paneLayout: AivisHub の声のスタイルの一覧は、声の名前を見出しにし、スタイルの検索欄を出す。ライセンスの画面は「声の名前／スタイルの名前」を見出しにし、検索欄はなく、まだ入れられないことを上に出す', () => {
+  const value = withHub();
+  const hubState = { ...INITIAL, view: hubView() };
+  const terminal = L.paneLayout(hubState, value, true);
+  assert.deepEqual(
+    [terminal.title, terminal.search, terminal.keys, terminal.lines, terminal.footer],
+    ['コハク', { placeholder: 'スタイルで絞り込む', value: '' }, [L.SEARCH_KEY, HK.kohaku0, HK.kohaku1, HK.kohaku2], [], '↑↓ で試し聞き · Enter でライセンスを読む · Esc で戻る'],
+  );
+  assert.equal(L.paneLayout({ ...hubState, focusKey: L.SEARCH_KEY }, value, true).footer, '↑↓ で試し聞き · Enter で進む · Esc で戻る', '検索欄で Enter');
+  assert.deepEqual(L.paneLayout({ ...hubState, styleQuery: 'ない' }, value, true).lines, ['見つからない']);
+  const desktop = L.paneLayout(hubState, value, false);
+  assert.deepEqual([desktop.keys.slice(0, 2), desktop.footer], [[L.SEARCH_KEY, L.BACK_KEY], '↑↓ で試し聞き · Enter でライセンスを読む · ‹ 戻る で戻る']);
+  const license = L.paneLayout({ ...INITIAL, view: licenseView() }, value, true);
+  assert.deepEqual([license.title, license.search, license.keys, license.lines, license.footer], ['カスタム／ノーマル', null, [], ['入れる処理は、まだない'], 'Enter で同意して入れる · Esc で戻る']);
+  assert.deepEqual(L.paneLayout({ ...INITIAL, view: licenseView() }, value, false).keys, [L.BACK_KEY]);
+  assert.equal(L.paneLayout({ ...INITIAL, view: licenseView(), phase: 'saving' }, value, true).footer, '保存しています');
+});
+
+test('paneLayout: AivisHub の一覧の 1 行（古い一覧を使った、取れなかった）は、キャラクターの一覧の上にだけ出す', () => {
+  const line = 'AivisHub の一覧: 取れなかった (HTTP 500。ネットワークを確かめて、開き直す)';
+  const value = withHub({ state: 'failed', line, voices: [] });
+  assert.deepEqual(L.paneLayout(INITIAL, value, true).lines, [line]);
+  assert.deepEqual(L.paneLayout({ ...INITIAL, line: L.HELPER_STOPPED_LINE }, list({ enabled: false, hub: hub({ line }) }), true).lines, [L.HELPER_STOPPED_LINE, '読み上げ: オフ (声を決めるとオンになる)', line], '並び');
+  assert.deepEqual(L.paneLayout({ ...INITIAL, view: hubView() }, list({ hub: hub({ line }) }), true).lines, [], 'スタイルの一覧には出さない');
+});
+
+test('rowColumns と contentColumns: AivisHub の声の行は右の印の幅を足し、スタイルの行は試し聞きなしの印の幅を取っておく。文の行は文字の幅。AivisHub の声の一覧を開いている間は、その行も測る（ライセンスの画面は全文の行も）', () => {
+  // [説明, 行, 桁数]
+  const cases = [
+    ['文', { kind: 'text', spans: [{ text: 'ライセンス', bold: true }, { text: ': ACML 1.0', bold: false }], emphasis: false }, 10 + 10],
+    ['AivisHub の声（印 1 + ✓ 2 + 名前 + 2 + ›）', hubRow(KOHAKU), 1 + 2 + 6 + 2 + 1],
+    ['印のある声（試し聞きなし 営利目的では使えない ›）', hubRow(NC), 1 + 2 + 8 + 2 + (12 + 1 + 20 + 1 + 1)],
+    ['スタイル（印 1 + 名前 + 2 + 試し聞きなし）', L.hubViewRows(withHub(), hubView(), false)[2], 1 + 14 + 2 + 12],
+  ];
+  for (const [label, row, columns] of cases) assert.equal(L.rowColumns(row), columns, label);
+  const longPoint = 'い'.repeat(40);
+  const longLicense = 'ろ'.repeat(45);
+  const wide = hubVoice('h-wide', '広い', { licenseType: 'Custom', licenseText: longLicense, points: [longPoint] });
+  const value = list({ hub: hub({ voices: [wide] }) });
+  const base = L.contentColumns(INITIAL, value);
+  assert.equal(base, 41, 'キャラクターの一覧では、AivisHub の声の行（右の印まで）を測る');
+  // スタイルの一覧で一番広いのは、キーの説明「↑↓ で試し聞き · Enter でライセンスを読む · Esc で戻る」の 53 桁
+  assert.equal(L.contentColumns({ ...INITIAL, view: hubView(wide) }, value), 53, 'スタイルの一覧: 要点の行（80 桁）は折り返すので測らない');
+  assert.equal(L.contentColumns({ ...INITIAL, view: hubView(wide), styleQuery: 'ない' }, value), 53, '絞り込んでも幅を変えない');
+  assert.equal(L.contentColumns({ ...INITIAL, view: licenseView(wide) }, value), 90, 'ライセンスの画面: 全文の行も測る');
+  assert.equal(L.contentColumns({ ...INITIAL, view: hubView(hubVoice('h-gone', '消えた')) }, value), 53, '声が一覧から消えても測れる');
+  assert.equal(L.contentColumns(INITIAL, list({ hub: hub({ voices: [hubVoice('h-long', 'な'.repeat(30))] }) })), 1 + 2 + 60 + 2 + 1, '長い名前の AivisHub の声');
+});
+
+test('AivisHub の声の画面に描く文字と印', () => {
+  assert.deepEqual(
+    [L.FULLVOICE_COMMAND, L.STYLE_SEARCH_PLACEHOLDER, L.HUB_HEADING, L.HUB_ORDER_NOTE, L.NO_SAMPLE, L.NON_COMMERCIAL, L.SHOW_CONDITIONS, L.CONDITIONS, L.CONDITIONS_LINE, L.UNKNOWN_CUSTOM_LINE, L.NO_LICENSE_TEXT_LINE, L.NOT_INSTALLABLE_LINE, L.MARK_GAP],
+    [
+      'voice-reply:fullvoice',
+      'スタイルで絞り込む',
+      'AivisHub の声',
+      'DL された回数の多い順',
+      '試し聞きなし',
+      '営利目的では使えない',
+      true,
+      '条件あり',
+      '条件あり (下の要点を守る)',
+      '使う条件が声ごとに違う (スタイルで Enter を押して、全文を読む)',
+      '全文は、AivisHub のこのモデルのページで読める',
+      '入れる処理は、まだない',
+      ' ',
+    ],
   );
 });

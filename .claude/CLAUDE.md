@@ -133,12 +133,14 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - `npm run test:coverage` は、`scripts/` の下のファイルと `hooks/` の下の `.ts`（声を選ぶ画面の判断）ごとに、行・分岐・関数の割合を表で出す（mod の `.tsx` は Node で読み込めないので測らない）。テストが一度も読み込まないファイルも、行 0% で表に出る（分岐と関数は 100% と出るので、行の割合で気づく）。どれか1つでも100%を切ると、テストがすべて通っていても失敗し（終了コード 1）、`ℹ Error: 99.71% line coverage does not meet threshold of 100%.` のように、足りない項目ごとに1行出る。結果はファイルには書き出さない（書き出すときは、上の lcov の例のように `--` のあとで指定する）。
 - テストでは本物の声も音も出さない。声を出す子プロセス（`say`、PowerShell、`osascript`）は偽物にし、Mac として動いていることにするテストもあるので、Windows でも Mac 向けの処理まで確かめられる。
 - 読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE）は、テストの中で動く偽のエンジンを使う。本物のエンジンが動いている PC でも、本物にはつながない。`speak.js` を起動するテストは、データフォルダに OS の声を選んでおく（エンジンの声で読むテストは、声を選ばずに偽のエンジンの URL を渡す）。
-- 本物のエンジンにつながせない道具（`test/fixtures/no-real-engine.js`）は、`test/run.js` が環境変数 `NODE_OPTIONS` の `--require` で、テストのどのプロセスにも、そこから起動する子プロセスにも読み込ませる（`npm test` と `npm run test:coverage`。テストのファイルで読み込ませない）。
-  - 手元の PC の、本物のエンジンのポート（表の `port`）へのつなぎは、つながずに失敗させ（ECONNREFUSED）、つなごうとした先とプロセス（スクリプトの名前と pid）を、`test/run.js` が一時フォルダに作る記録（環境変数 `REAL_ENGINE_LOG`）に書く。
+- 本物のエンジンと AivisHub につながせない道具（`test/fixtures/no-real-engine.js`）は、`test/run.js` が環境変数 `NODE_OPTIONS` の `--require` で、テストのどのプロセスにも、そこから起動する子プロセスにも読み込ませる（`npm test` と `npm run test:coverage`。テストのファイルで読み込ませない）。
+  - 手元の PC の、本物のエンジンのポート（表の `port`）へのつなぎと、AivisHub の本物の場所（`aivis-project.com` とその下のホスト。一覧の API の `api.aivis-project.com`、試し聞きの音声の `assets.aivis-project.com` など）へのつなぎは、つながずに失敗させ（ECONNREFUSED）、つなごうとした先とプロセス（スクリプトの名前と pid）を、`test/run.js` が一時フォルダに作る記録（環境変数 `REAL_ENGINE_LOG`）に書く。
   - `test/run.js` は、テストが終わったら記録を読み、何か書かれていれば、テストがすべて通っていても、記録を出して失敗する（終了コード 1）。
   - 子プロセスを起動するテストは、環境変数を `process.env` から作る（`h.envWithoutVoiceReply()`）。一から作ると、`NODE_OPTIONS` と記録の場所が子プロセスに届かず、道具が入らない。
   - `node --test` を直に流すと、道具は入らない。1つのテストだけ流すときも、`npm test -- --test-name-pattern=…` で流す。
   - CI の real-engine のジョブ（`.github/scripts/real-engine/check.js` を直に動かす）は、`test/run.js` を通らないので、本物のエンジンにつなぐ。
+  - 道具が止めること（と、止めない行き先は止めないこと）は、`test/no-real-engine.test.js` で確かめる。子の node に、どこにもつながせない偽物（`test/fixtures/connect-stub.js`）を先に読み込ませるので、道具が止め損なっても、外にはつながない。
+- `/voice-reply:fullvoice` のテストは、本物の AivisHub に何も送らない。AivisHub の一覧と試し聞きの音声は、偽の AivisHub（`test/fixtures/fake-aivishub.js`）から取る。`scripts/hub/` のテストは、偽の AivisHub の URL を直に渡す。係（`voice-picker.js`）を起動するテストは、fetch の行き先を差し替え（`test/fixtures/route-fetch.js`）、一覧の API（`https://api.aivis-project.com`）と試し聞きの音声（`https://assets.aivis-project.com`）への要求を、偽の AivisHub に届ける。
 - `/voice-reply:setup` のテストは、本物の GitHub やエンジンにつながず、何も落とさない。fetch の行き先を差し替え（`test/fixtures/route-fetch.js`）、GitHub への要求は偽の GitHub（`test/fixtures/fake-github.js`）に、エンジンのポートへの要求は偽のエンジンに届け、それ以外の行き先は、何も待ち受けていないポートに送る。tar とエンジンは偽の子プロセスにする。フック（`setup.js`）と入れる処理（`setup-worker.js`）は、偽の PC（`test/fixtures/fake-setup.js`。OS、CPU、ディスクの空き、メモリ、tar --version を決める）の上で起動する。
 - 入れる処理の待ち時間の上限（落とす途中で何も届かない60秒、展開の30分、起動の5分、止めるときの15秒）は、`t.mock.timers` で進める。
 - PC に `VOICE_REPLY_*` や `AI_NAME` の環境変数を設定していても、テストはそれを受け継がない（テストに要る値だけを使う）。
