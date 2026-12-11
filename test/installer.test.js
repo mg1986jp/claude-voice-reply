@@ -24,7 +24,7 @@ const { routedFetch } = require('./fixtures/route-fetch');
 const { ENGINES, GITHUB_URL } = require('../scripts/engines/catalog');
 const { enginePaths, isInstalled, readState } = require('../scripts/engines/engine-files');
 const { WIN_TAR } = require('../scripts/lib/windows');
-const { findProblems, install, assetFor, formatGb, startTimeoutMs } = require('../scripts/engines/installer');
+const { findProblems, install, assetFor, formatGb } = require('../scripts/engines/installer');
 
 const [AIVISSPEECH] = ENGINES;
 // わざと作る古い版（表の版から作る。表の版を上げても、表の版より古い関係が保たれる）
@@ -397,43 +397,12 @@ test('起動に失敗したときの文は、engine.log と、エンジンが自
   }
 });
 
-test('install は、起動したエンジンが 5 分たっても応答しなければ止めて、展開したエンジンのフォルダを消す', async (t) => {
+test('install は、起動したエンジンが 10 分たっても応答しなければ止めて、展開したエンジンのフォルダを消す（5 分では止めない）', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const ctx = await setUp(t, { spawns: { run: () => {} } });
   const running = h.track(ctx.run());
   await waitWithMockedTimers(() => ctx.engineChild() !== undefined, 'エンジンを起動する');
-  for (let i = 0; i < 1000 && !running.settled; i += 1) {
-    t.mock.timers.tick(1000);
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  await running.promise;
-  const error = `AivisSpeech Engine が5 分たっても応答しなかった。${logsToCheck(ctx)}を確かめてから、もう一度入れる。`;
-  assert.deepEqual(stateWithoutTimes(ctx.paths), failedState(ctx, 'start', error));
-  assert.deepEqual(ctx.engineChild().kills, ['SIGTERM']);
-  assert.deepEqual(leftovers(ctx), ['engine.log', 'state.json']);
-});
-
-test('startTimeoutMs は、VOICE_REPLY_INSTALL_START_SECONDS が 1 以上の整数ならその秒数、ほかは 5 分（CI の real-engine だけが渡す）', () => {
-  const FIVE_MINUTES = 5 * 60 * 1000;
-  // [説明, 環境変数, 待つ上限（ミリ秒）]
-  const cases = [
-    ['ない', {}, FIVE_MINUTES],
-    ['600 秒', { VOICE_REPLY_INSTALL_START_SECONDS: '600' }, 600 * 1000],
-    ['1 秒', { VOICE_REPLY_INSTALL_START_SECONDS: '1' }, 1000],
-    ['空', { VOICE_REPLY_INSTALL_START_SECONDS: '' }, FIVE_MINUTES],
-    ['0', { VOICE_REPLY_INSTALL_START_SECONDS: '0' }, FIVE_MINUTES],
-    ['負の数', { VOICE_REPLY_INSTALL_START_SECONDS: '-600' }, FIVE_MINUTES],
-    ['整数でない', { VOICE_REPLY_INSTALL_START_SECONDS: '1.5' }, FIVE_MINUTES],
-    ['数でない', { VOICE_REPLY_INSTALL_START_SECONDS: '10m' }, FIVE_MINUTES],
-  ];
-  for (const [label, env, expected] of cases) assert.equal(startTimeoutMs(env), expected, label);
-});
-
-test('install は、options の env の VOICE_REPLY_INSTALL_START_SECONDS があれば、その秒数（600 秒）まで起動を待ってから止める', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  const ctx = await setUp(t, { spawns: { run: () => {} } });
-  const running = h.track(install(ctx.engine, ctx.paths, { platform: ctx.platform, arch: 'x64' }, { env: { VOICE_REPLY_INSTALL_START_SECONDS: '600' } }));
-  await waitWithMockedTimers(() => ctx.engineChild() !== undefined, 'エンジンを起動する');
+  /** 1 秒ずつ、seconds 秒まで進める（入れる処理が終われば、そこでやめる） */
   const tick = async (seconds) => {
     for (let i = 0; i < seconds && !running.settled; i += 1) {
       t.mock.timers.tick(1000);
@@ -447,8 +416,9 @@ test('install は、options の env の VOICE_REPLY_INSTALL_START_SECONDS があ
   const error = `AivisSpeech Engine が10 分たっても応答しなかった。${logsToCheck(ctx)}を確かめてから、もう一度入れる。`;
   assert.deepEqual(stateWithoutTimes(ctx.paths), failedState(ctx, 'start', error));
   const { startedAt, finishedAt } = readState(ctx.paths);
-  assert.ok(Date.parse(finishedAt) - Date.parse(startedAt) >= 600 * 1000, `600 秒は待った（${startedAt} 〜 ${finishedAt}）`);
+  assert.ok(Date.parse(finishedAt) - Date.parse(startedAt) >= 10 * 60 * 1000, `10 分は待った（${startedAt} 〜 ${finishedAt}）`);
   assert.deepEqual(ctx.engineChild().kills, ['SIGTERM']);
+  assert.deepEqual(leftovers(ctx), ['engine.log', 'state.json']);
 });
 
 test('install は、止めたエンジンが 15 秒のうちに終わらなければ、強制的に終わらせる', async (t) => {
