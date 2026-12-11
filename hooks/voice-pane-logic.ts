@@ -13,14 +13,16 @@
  * AivisHub の声は、声の一覧 → スタイルの一覧（hubViewRows()）→ ライセンスの画面（hubLicenseRows()）の順に、同じ窓の中身を切り替える。
  * Esc で 1 つ前に戻る（backOf()）。ライセンスの画面の全文は、Markdown の記号を読める形に直し（licenseLines()）、ターミナルでは、句読点が
  * 行の頭に来ないように折り返す（wrapSpans()）。使うときに守る条件のある声には「条件あり」を出す（hasConditions()）。
- * ライセンスの画面で Enter を押すと、係に install を送り（installRequest()。送れるかは canStartInstall()）、同じ画面の上に進み具合を出す
- * （installLine()）。落としている途中は Esc でやめられる（canCancelInstall()）。入れ終えたら、エンジンの声のスタイルの一覧に移り、
- * やめた、失敗したときは、ライセンスの画面のまま 1 行で知らせる（installOutcome()）
+ * ライセンスの画面で Enter を押すと、係に install を送り（installRequest()。送れるかは canStartInstall()）、同じ画面の上に、段ごとの
+ * 状態の行を出す（installLines()。状態の行は英語の短い形と印。.claude/CLAUDE.md の「画面に出す文」）。DL している途中は Esc で
+ * 取り消せる（canCancelInstall()）。入れ終えたら、エンジンの声のスタイルの一覧に移り、取り消した、失敗したときは、ライセンスの画面のまま
+ * 結果の行を出す（installOutcome()）
  * mod は、描く・キー・焦点・係とのやり取りだけを持ち、ここを呼ぶ。ui.key は claude plugin test の道具から起こせないので、
  * キーの判断はここで node:test で確かめる
  */
 import type {
   PaneInstall,
+  PaneInstallProgress,
   PaneState,
   PaneView,
   PickerCurrent,
@@ -87,8 +89,34 @@ export const NO_LICENSE_TEXT_LINE = '全文は、AivisHub のこのモデルの�
 /** ライセンスの画面の一番下に置く、同意して入れるボタン（Esc と Enter の来ない画面だけ。ターミナルは Enter で入れる） */
 export const INSTALL_KEY = 'install'
 export const INSTALL_LABEL = '同意して入れる'
-/** 入れる処理の 1 行の知らせの見出し（「見出し: 中身」の形。savedNotices() の説明） */
+/** 入れる処理の、結果の下に出す日本語の 1 行の見出し（「見出し: 中身」の形。savedNotices() の説明） */
 const INSTALL_HEADING = '声を入れる'
+/** 状態の行の頭の印（終わった段と入れ終えたとき、取り消したときと失敗したとき）。色の出ない画面でも、印で分かるようにする */
+export const DONE_MARK = '✔'
+export const FAIL_MARK = '✖'
+/**
+ * 声を入れるのに失敗したときの、状態の言葉（係の install の答えの reason ごと。scripts/hub/installer.js の InstallFailure と、係が
+ * 入れ始めなかったときの refused）。ターミナルでよく見る英語の短い形にし、かっこの中に、係の日本語の message を出す。表にないものは
+ * Install failed
+ */
+const INSTALL_FAILURE_LABELS: Readonly<Record<string, string>> = {
+  remoteEngine: 'Remote engine not supported',
+  fetch: 'Fetch failed',
+  invalidModel: 'Invalid model info',
+  noAivmx: 'No AIVMX file',
+  diskCheck: 'Disk check failed',
+  diskSpace: 'Not enough disk space',
+  download: 'Download failed',
+  downloadTimeout: 'Download timed out',
+  size: 'Size mismatch',
+  diskFull: 'Disk full',
+  write: 'Write failed',
+  checksum: 'Checksum mismatch',
+  install: 'Install failed',
+  installTimeout: 'Install timed out',
+  notListed: 'Not found after install',
+}
+const INSTALL_FAILED_LABEL = 'Install failed'
 /** AivisHub の声の行の右の印と印の間 */
 export const MARK_GAP = ' '
 /** Claude Code がボタンの左の端に描く、焦点の印（┃）の幅 */
@@ -132,10 +160,10 @@ export type Answer =
 
 /** 係の install の答えの、state ごとの中身（scripts/voice-picker.js の頭の説明） */
 export type InstallAnswer =
-  | PaneInstall
-  | { state: 'done'; installed: PickerInstalled | null; line: string | null }
-  | { state: 'cancelled' }
-  | { state: 'failed'; message: string }
+  | PaneInstallProgress
+  | { state: 'done'; installed: PickerInstalled | null; name: string; recordError: string | null; leftover: string | null }
+  | { state: 'cancelled'; leftover: string | null }
+  | { state: 'failed'; reason: string; message: string; recordError: string | null; leftover: string | null }
 
 /** 押したときにすること。install は、ライセンスの画面の声を入れる（installRequest()） */
 export type PressAction =
@@ -743,7 +771,7 @@ export function canStartInstall(state: PaneState, list: PickerList | null): bool
   return state.view.kind === 'hubLicense' && state.phase === 'open' && findHubVoice(list, state.view) !== null
 }
 
-/** 入れている途中に、Esc（か「‹ 戻る」）でやめられるか。エンジンに渡している間（installing）は、やめられない */
+/** 入れている途中に、Esc（か「‹ 戻る」）で取り消せるか。エンジンに渡している間（installing）は、取り消せない */
 export function canCancelInstall(state: PaneState): boolean {
   return state.phase === 'installing' && state.install?.state !== 'installing'
 }
@@ -753,7 +781,7 @@ export function installRequest(view: Extract<PaneView, { kind: 'hubLicense' }>):
   return { type: 'install', voice: { engine: 'hub', model: view.uuid, style: view.style } }
 }
 
-/** 入れ始めたときの状態（係の答えが来る前から、落としている途中として出す。total は一覧の大きさ） */
+/** 入れ始めたときの状態（係の答えが来る前から、DL している途中として出す。total は一覧の大きさ） */
 export function stateAfterInstallStart(state: PaneState, list: PickerList | null): PaneState {
   const total = state.view.kind === 'hubLicense' ? (findHubVoice(list, state.view)?.size ?? 0) : 0
   return { ...state, phase: 'installing', install: { state: 'downloading', downloaded: 0, total }, line: null }
@@ -764,49 +792,102 @@ function megabytes(bytes: number): number {
   return Math.round(bytes / 1_000_000)
 }
 
-/** 入れている途中の、画面の上の 1 行（例「落としています 120 MB / 250 MB」） */
-export function installLine(install: PaneInstall): string {
+/** 終わった段の行（✔。薄い字） */
+function doneStep(text: string): StatusLine {
+  return { mark: DONE_MARK, text, tone: 'dim' }
+}
+
+/** 今の段の行（回る印。薄い字） */
+function currentStep(text: string): StatusLine {
+  return { mark: 'spinner', text, tone: 'dim' }
+}
+
+/**
+ * 声を入れる処理の、一覧の上に出す状態の行（英語の短い形と印。かっこの中と notes は日本語）。入れている途中は、段ごとに 1 行ずつ出し、
+ * 終わった段に ✔、今の段に回る印を付ける。終わったら、結果の 1 行（入れ終えたら緑、取り消したら薄い字、失敗したら赤）と、その下に notes
+ *   ⠋ Downloading 120 MB / 251 MB
+ *   ✔ Downloaded 251 MB
+ *   ✔ Verified checksum
+ *   ⠋ Installing to engine (cannot cancel)
+ *   ✔ Installed まお (Enter to select)
+ *   ✖ Cancelled
+ *   ✖ Download failed (ネットワークを確かめて、もう一度 Enter)
+ */
+export function installLines(install: PaneInstall): StatusLine[] {
   switch (install.state) {
     case 'downloading':
-      return `落としています ${megabytes(install.downloaded)} MB / ${megabytes(install.total)} MB`
+      return [currentStep(`Downloading ${megabytes(install.downloaded)} MB / ${megabytes(install.total)} MB`)]
     case 'verifying':
-      return '照らしています (大きさと checksum)'
+      return [doneStep(`Downloaded ${megabytes(install.total)} MB`), currentStep('Verifying checksum')]
     case 'installing':
-      return `落とし終えた ${megabytes(install.total)} MB (checksum も合った)`
+      return [doneStep(`Downloaded ${megabytes(install.total)} MB`), doneStep('Verified checksum'), currentStep('Installing to engine (cannot cancel)')]
+    case 'installed':
+      return [{ mark: DONE_MARK, text: `Installed ${install.name} (Enter to select)`, tone: 'success' }, ...install.notes.map(plainLine)]
+    case 'cancelled':
+      return [{ mark: FAIL_MARK, text: 'Cancelled', tone: 'dim' }, ...install.notes.map(plainLine)]
+    case 'failed': {
+      const label = INSTALL_FAILURE_LABELS[install.reason] ?? INSTALL_FAILED_LABEL
+      return [{ mark: FAIL_MARK, text: `${label} (${install.message})`, tone: 'error' }, ...install.notes.map(plainLine)]
+    }
   }
+}
+
+/** 入れている途中か（進み具合の段か。終わった結果でない） */
+export function isInstallProgress(install: PaneInstall | null): install is PaneInstallProgress {
+  return install !== null && (install.state === 'downloading' || install.state === 'verifying' || install.state === 'installing')
+}
+
+/** 印を回すか（起動の途中のエンジンか、取っている途中の一覧があるか、声を入れている途中か） */
+export function isSpinning(state: PaneState, list: PickerList | null): boolean {
+  return isLoading(list) || isInstallProgress(state.install)
+}
+
+/** 結果の下に出す日本語の 1 行（入れた記録を書けなかった、途中のファイルを消せなかった） */
+function installNotes(recordError: string | null, leftover: string | null): string[] {
+  return [
+    ...(recordError === null ? [] : [`${INSTALL_HEADING}: 入れた記録を書けなかった (${recordError})`]),
+    ...(leftover === null ? [] : [`${INSTALL_HEADING}: 途中のファイルを消せなかった (${leftover} を手で消す)`]),
+  ]
+}
+
+/** 係が入れ始めなかった（error の答え。入れている途中、一覧にない声など）ときの結果 */
+export function refusedInstall(answer: Extract<Answer, { type: 'error' }>): PaneInstall {
+  return { state: 'failed', reason: 'refused', message: answer.message, notes: [] }
 }
 
 /**
  * 係の install の答えで、画面がすること
  *   progress  進み具合を書き換える
- *   done      入れ終えた。view の一覧（エンジンの声のスタイルの一覧。焦点は、ライセンスの画面を開いたスタイル）に移り、line を出す。
+ *   done      入れ終えた。view の一覧（エンジンの声のスタイルの一覧。焦点は、ライセンスの画面を開いたスタイル）に移り、結果（install）を出す。
  *             焦点を置くエンジンの声が分からないとき（installed が null）は、キャラクターの一覧の検索欄に移る
- *   back      やめた、失敗した。ライセンスの画面のまま、line を出す
+ *   back      取り消した、失敗した。ライセンスの画面のまま、結果（install）を出す
  */
 export type InstallOutcome =
-  | { kind: 'progress'; install: PaneInstall }
-  | { kind: 'done'; view: PaneView; focusKey: string; line: string }
-  | { kind: 'back'; line: string }
+  | { kind: 'progress'; install: PaneInstallProgress }
+  | { kind: 'done'; view: PaneView; focusKey: string; install: PaneInstall }
+  | { kind: 'back'; install: PaneInstall }
 
 /** 係の install の答えで、画面がすること（InstallOutcome） */
 export function installOutcome(answer: InstallAnswer): InstallOutcome {
   switch (answer.state) {
     case 'done': {
       const installed = answer.installed
+      const notes = installNotes(answer.recordError, answer.leftover)
       if (installed === null) {
-        return { kind: 'done', view: { kind: 'characters' }, focusKey: SEARCH_KEY, line: answer.line ?? `${INSTALL_HEADING}: 入れたが、声の一覧に見つからない (開き直す)` }
+        const missing = `${INSTALL_HEADING}: 声の一覧に見つからない (開き直す)`
+        return { kind: 'done', view: { kind: 'characters' }, focusKey: SEARCH_KEY, install: { state: 'installed', name: answer.name, notes: [missing, ...notes] } }
       }
       return {
         kind: 'done',
         view: { kind: 'styles', engine: installed.engine, speakerKey: speakerKey(installed.engine, { uuid: installed.speakerUuid }), speakerName: installed.speakerName },
         focusKey: styleKey(installed.engine, installed.styleId),
-        line: answer.line ?? `${INSTALL_HEADING}: ${installed.speakerName} を入れた (Enter で決める)`,
+        install: { state: 'installed', name: answer.name, notes },
       }
     }
     case 'cancelled':
-      return { kind: 'back', line: `${INSTALL_HEADING}: やめた (途中のファイルは消した)` }
+      return { kind: 'back', install: { state: 'cancelled', notes: installNotes(null, answer.leftover) } }
     case 'failed':
-      return { kind: 'back', line: `${INSTALL_HEADING}: ${answer.message}` }
+      return { kind: 'back', install: { state: 'failed', reason: answer.reason, message: answer.message, notes: installNotes(answer.recordError, answer.leftover) } }
     default:
       return { kind: 'progress', install: { state: answer.state, downloaded: answer.downloaded, total: answer.total } }
   }
@@ -872,10 +953,17 @@ export function withSearch(state: PaneState, value: string): PaneState {
 /**
  * 一覧を切り替えたあとの状態（Enter で進む、Esc か ‹ 戻る で戻る、声を入れ終えた）。キャラクターの一覧からスタイルの一覧を開くときと、
  * 声を入れ終えてエンジンの声のスタイルの一覧に移るときは、スタイルの検索欄を空にする（前に開いた声の絞り込みを持ち越さない）。
- * AivisHub の声のスタイルの一覧とライセンスの画面の行き来では残す（戻ったら、絞り込んだ一覧のまま）
+ * AivisHub の声のスタイルの一覧とライセンスの画面の行き来では残す（戻ったら、絞り込んだ一覧のまま）。声を入れた結果の行は消す
+ * （入れ終えたときは、切り替えたあとに出す）
  */
 export function enterView(state: PaneState, view: PaneView, focusKey: string | null): PaneState {
-  return { ...state, view, focusKey, styleQuery: state.view.kind === 'characters' || view.kind === 'styles' ? '' : state.styleQuery }
+  return {
+    ...state,
+    view,
+    focusKey,
+    styleQuery: state.view.kind === 'characters' || view.kind === 'styles' ? '' : state.styleQuery,
+    install: isInstallProgress(state.install) ? state.install : null,
+  }
 }
 
 /**
@@ -1110,14 +1198,31 @@ function focusTarget(rows: readonly Row[], view: PaneView, focused: string | nul
   return current ?? (view.kind === 'characters' ? SEARCH_KEY : firstFocusKey(rows))
 }
 
+/**
+ * 一覧の上に出す 1 行。mark は行の頭の印（spinner は回る印で、描くときに spinnerFrame() のコマにする。null は印なし）。
+ * tone は色（dim は薄い字。ふだんの知らせと、入れている途中の段と、取り消したとき。success は緑、error は赤）
+ */
+export type StatusLine = { mark: typeof DONE_MARK | typeof FAIL_MARK | 'spinner' | null; text: string; tone: 'dim' | 'success' | 'error' }
+
+/** 印なしの、薄い字の 1 行（ふだんの知らせ） */
+function plainLine(text: string): StatusLine {
+  return { mark: null, text, tone: 'dim' }
+}
+
+/** 状態の行の文（印と文。回る印は tick のコマ） */
+export function statusLineText(line: StatusLine, tick: number): string {
+  if (line.mark === null) return line.text
+  return `${line.mark === 'spinner' ? spinnerFrame(tick) : line.mark} ${line.text}`
+}
+
 /** 描く形（ui.render がそのまま描く） */
 export type PaneLayout = {
   /** 一番上の見出し（viewTitle()。検索欄より上に描く）。キャラクターの一覧では null */
   title: string | null
   /** 一覧の上の検索欄（searchOf()。キャラクターの一覧では一番上、スタイルの一覧では見出しの下に描く）。ない一覧（ライセンスの画面）では null */
   search: SearchField | null
-  /** 一覧の上に出す 1 行ずつの知らせ */
-  lines: string[]
+  /** 一覧の上に出す 1 行ずつの知らせ（印と色。statusLineText() で描く） */
+  lines: StatusLine[]
   /** 一覧の全部の行（全部を描く。ターミナルでは、Claude Code がスクロールする Box に入れる） */
   rows: Row[]
   /** 焦点に入る行の key の並び（上下の矢印で、この順に動く。検索欄も入る） */
@@ -1183,22 +1288,22 @@ export function viewRows(state: PaneState, list: PickerList | null, terminal: bo
 /**
  * 一覧の上に出す知らせ（読み込み中、オフ、係のエラー、絞り込んで何もない、AivisHub の一覧のこと、声を入れている途中の進み具合）
  */
-function statusLines(state: PaneState, list: PickerList | null, rows: readonly Row[]): string[] {
-  const lines: string[] = []
-  if (state.line !== null) lines.push(state.line)
+function statusLines(state: PaneState, list: PickerList | null, rows: readonly Row[]): StatusLine[] {
+  const lines: StatusLine[] = []
+  if (state.line !== null) lines.push(plainLine(state.line))
   if (list === null) {
-    if (state.line === null) lines.push('読み込んでいます')
+    if (state.line === null) lines.push(plainLine('読み込んでいます'))
     return lines
   }
-  if (!list.enabled) lines.push('読み上げ: オフ (声を決めるとオンになる)')
+  if (!list.enabled) lines.push(plainLine('読み上げ: オフ (声を決めるとオンになる)'))
   if (state.view.kind === 'characters') {
     const hubLine = list.hub?.line ?? null
-    if (hubLine !== null) lines.push(hubLine)
+    if (hubLine !== null) lines.push(plainLine(hubLine))
   }
   // 絞り込んで、当てはまる行（声かスタイル。‹ 戻る は数えない）が 1 つもない
   const search = searchOf(state)
-  if (search !== null && search.value.trim() !== '' && !rows.some(row => isFocusRow(row) && row.kind !== 'back')) lines.push('見つからない')
-  if (state.install !== null) lines.push(installLine(state.install))
+  if (search !== null && search.value.trim() !== '' && !rows.some(row => isFocusRow(row) && row.kind !== 'back')) lines.push(plainLine('見つからない'))
+  if (state.install !== null) lines.push(...installLines(state.install))
   return lines
 }
 
@@ -1207,7 +1312,7 @@ function statusLines(state: PaneState, list: PickerList | null, rows: readonly R
  * 使うキーは、↑↓ で選ぶ、Enter で進む・決める、Esc で戻る・閉じる、だけ（← と → は何もしない）。
  * Enter は、OS の声とスタイルでは決める、キャラクター、AivisHub の声、検索欄では進む（スタイルの一覧へ、絞り込んだ一覧へ）。
  * AivisHub の声のスタイルの一覧では、Enter でライセンスの画面を開き、ライセンスの画面では、Enter で同意して入れる（Esc と Enter の来ない
- * 画面では、一番下の「同意して入れる」）。入れている途中は、落としている間は Esc（か ‹ 戻る）でやめられ、エンジンに渡している間は
+ * 画面では、一番下の「同意して入れる」）。入れている途中は、DL している間は Esc（か ‹ 戻る）でやめられ、エンジンに渡している間は
  * やめられない。スタイルの一覧で焦点が検索欄にあるとき（onSearch）は、キャラクターの一覧の検索欄と同じく、Enter で（絞り込んだ一覧へ）進む
  */
 function footer(
@@ -1298,7 +1403,7 @@ export function contentColumns(state: PaneState, list: PickerList | null): numbe
   const texts = [
     SEARCH_PLACEHOLDER,
     STYLE_SEARCH_PLACEHOLDER,
-    ...statusLines({ ...state, view: { kind: 'characters' }, query: '' }, list, characters),
+    ...statusLines({ ...state, view: { kind: 'characters' }, query: '' }, list, characters).map(line => statusLineText(line, 0)),
     footer({ kind: 'characters' }, 'speaker', false, true, 'open'),
     footer({ kind: 'characters' }, 'os', false, true, 'open'),
     footer({ kind: 'styles', engine: '', speakerKey: '', speakerName: '' }, 'style', false, true, 'open'),
@@ -1326,18 +1431,19 @@ function viewColumns(state: PaneState, list: PickerList | null): number[] {
   const rows = viewRows(whole, list, true)
   const measured = view.kind === 'hub' ? rows.filter(row => row.kind !== 'text') : rows
   // 見出し（この 2 つの画面では、いつも声の名前がある。型の上で null を除く）、知らせ、キーの説明
-  const texts = [viewTitle(view), ...statusLines(whole, list, rows), footer(view, 'hubStyle', false, true, 'open')].filter((text): text is string => text !== null)
-  // ライセンスの画面は、入れている途中の知らせとキーの説明も測る（入れ始めたときに幅を変えない）
+  const status = statusLines(whole, list, rows).map(line => statusLineText(line, 0))
+  const texts = [viewTitle(view), ...status, footer(view, 'hubStyle', false, true, 'open')].filter((text): text is string => text !== null)
+  // ライセンスの画面は、入れている途中の状態の行とキーの説明も測る（入れ始めたときに幅を変えない）
   const installing = view.kind === 'hubLicense' ? installTexts(view, findHubVoice(list, view)?.size ?? 0) : []
   return [...[...texts, ...installing].map(displayWidth), ...measured.map(rowColumns)]
 }
 
-/** ライセンスの画面で、入れている途中に出す知らせとキーの説明（幅を測るため。進み具合は、落とし終えたときの一番長いもの） */
+/** ライセンスの画面で、入れている途中に出す状態の行とキーの説明（幅を測るため。進み具合は、DL し終えたときの一番長いもの） */
 function installTexts(view: PaneView, total: number): string[] {
-  const steps: PaneInstall['state'][] = ['downloading', 'verifying', 'installing']
+  const steps: PaneInstallProgress['state'][] = ['downloading', 'verifying', 'installing']
   return steps.flatMap(state => {
     const install = { state, downloaded: total, total }
-    return [installLine(install), footer(view, undefined, false, true, 'installing', install)]
+    return [...installLines(install).map(line => statusLineText(line, 0)), footer(view, undefined, false, true, 'installing', install)]
   })
 }
 
@@ -1374,10 +1480,13 @@ export function savedNotices(answer: Extract<Answer, { type: 'save' }>): string[
   return [`声: ${name}`, ...(answer.notice ? [answer.notice] : [])]
 }
 
-/** 係が命令を受けられなかったときの 1 行の見出し（命令の type ごと）。表にない命令と、命令によらないもの（request が null）は、一覧のこと */
-const ERROR_HEADINGS: Readonly<Record<string, string>> = { save: '声', install: INSTALL_HEADING }
+/**
+ * 係が命令を受けられなかったときの 1 行の見出し（命令の type ごと）。表にない命令と、命令によらないもの（request が null）は、一覧のこと。
+ * install は、この 1 行でなく、失敗の状態の行で出す（refusedInstall()）
+ */
+const ERROR_HEADINGS: Readonly<Record<string, string>> = { save: '声' }
 
-/** 係が命令を受けられなかったときに、画面に出す 1 行。save なら声を決められなかったこと、install なら声を入れられなかったこと */
+/** 係が命令を受けられなかったときに、画面に出す 1 行。save なら声を決められなかったこと */
 export function errorLine(answer: Extract<Answer, { type: 'error' }>): string {
   return `${ERROR_HEADINGS[answer.request ?? ''] ?? '声の一覧'}: ${answer.message}`
 }

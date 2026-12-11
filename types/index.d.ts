@@ -95,10 +95,23 @@ export type PaneView =
   | { kind: 'hubLicense'; rowKey: string; uuid: string; name: string; styleKey: string; styleName: string; style: number }
 
 /**
- * AivisHub の声を入れている途中の進み具合（係の install の答え）。state は downloading（落としている）、verifying（照らしている）、
- * installing（エンジンに渡している。やめられない）。downloaded と total は、落とした量と全部の大きさ（バイト）
+ * AivisHub の声を入れている途中の進み具合（係の install の答え）。state は downloading（DL している）、verifying（照らしている）、
+ * installing（エンジンに渡している。やめられない）。downloaded と total は、DL した量と全部の大きさ（バイト）
  */
-export type PaneInstall = { state: 'downloading' | 'verifying' | 'installing'; downloaded: number; total: number }
+export type PaneInstallProgress = { state: 'downloading' | 'verifying' | 'installing'; downloaded: number; total: number }
+
+/**
+ * 声を入れる処理の、一覧の上に出す状態。入れている途中は進み具合（PaneInstallProgress）で、終わったら結果を持つ
+ *   installed  入れ終えた（name は声の名前）
+ *   cancelled  取り消した
+ *   failed     失敗した（reason は失敗の種類で、英語の状態の言葉を決める。message は、かっこの中に出す日本語の理由と、次にすること）
+ * notes は、結果の下に出す日本語の 1 行（入れた記録を書けなかった、途中のファイルを消せなかったなど）
+ */
+export type PaneInstall =
+  | PaneInstallProgress
+  | { state: 'installed'; name: string; notes: string[] }
+  | { state: 'cancelled'; notes: string[] }
+  | { state: 'failed'; reason: string; message: string; notes: string[] }
 
 /**
  * 画面の状態
@@ -106,7 +119,7 @@ export type PaneInstall = { state: 'downloading' | 'verifying' | 'installing'; d
  *   styleQuery  スタイルの一覧（styles と hub）の検索欄の文字。キャラクターの一覧からスタイルの一覧を開くたびに空にする
  *   focusKey    焦点の行の key（まだ決まっていなければ null）
  *   phase       saving は、save を送って答えを待っている。installing は、install を送って、入れ終わるのを待っている（ライセンスの画面）
- *   install     入れている途中の進み具合（phase が installing の間だけ。ほかは null）
+ *   install     声を入れる処理の状態（phase が installing の間は進み具合、終わったら結果。一覧を切り替えると null にする）
  *   line        画面の上に出す 1 行（係が答えたエラーなど）。なければ null
  */
 export type PaneState = {

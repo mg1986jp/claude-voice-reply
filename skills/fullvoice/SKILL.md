@@ -1,5 +1,5 @@
 ---
-description: voice-reply の声を選ぶ画面を、AivisHub の声も並べて開く。/voice-reply:voice の声（読み上げエンジンの声と OS の声）に加えて、まだ入っていない AivisHub の声を、試し聞きの音声とライセンス（声ごとに違う。営利目的では使えない声もある）を確かめてから、落として AivisSpeech Engine に入れて選べる。Claude Code v2.1.337 以上の対話の画面で使う。
+description: voice-reply の声を選ぶ画面を、AivisHub の声も並べて開く。/voice-reply:voice の声（読み上げエンジンの声と OS の声）に加えて、まだ入っていない AivisHub の声を、試し聞きの音声とライセンス（声ごとに違う。営利目的では使えない声もある）を確かめてから、DL して AivisSpeech Engine に入れて選べる。Claude Code v2.1.337 以上の対話の画面で使う。
 disable-model-invocation: true
 ---
 

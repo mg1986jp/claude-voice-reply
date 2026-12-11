@@ -28,12 +28,12 @@
  *   { type: 'save', voice }     その声を選んだ声として書き（current-voice.json。lib/voice-settings.js の writeVoice()）、
  *                               読み上げがオフならオンにして、答えを返す。そのあと、読み上げに使うエンジンに、その声を前もって読み込ませ
  *                               （/initialize_speaker）、そのエンジンだけを残して、ほかのエンジンを止め、終わる
- *   { type: 'install', voice }  AivisHub の声（voice の engine が hub）を落として、エンジンに入れる（fullvoice の形だけ。下の「AivisHub の声」）。
+ *   { type: 'install', voice }  AivisHub の声（voice の engine が hub）を DL して、エンジンに入れる（fullvoice の形だけ。下の「AivisHub の声」）。
  *                               待たずに受け、進み具合と結果は install の答えで返す。入れられるのは 1 度に 1 つ（入れている途中は error で答える）
- *   { type: 'cancel' }          入れている途中なら、やめる（落としている途中なら、すぐにやめて、途中のファイルを消す）。エンジンに渡し始めたあとは
- *                               やめられない（そのまま入れ終える）。入れていなければ何もしない。答えは、やめたときの install の答えだけ
+ *   { type: 'cancel' }          入れている途中なら、取り消す（DL している途中なら、すぐにやめて、途中のファイルを消す）。エンジンに渡し始めたあとは
+ *                               取り消せない（そのまま入れ終える）。入れていなければ何もしない。答えは、取り消したときの install の答えだけ
  *   { type: 'close' }           決めずに閉じた。保存してある声で読み上げに使うエンジンだけを残して、ほかのエンジンを止め、終わる。オン・オフは変えない
- *                               （オフなら、残したエンジンも、見張り役が自分で止める）。声を入れている途中なら、落としている途中はやめて
+ *                               （オフなら、残したエンジンも、見張り役が自分で止める）。声を入れている途中なら、DL している途中は取り消して
  *                               途中のファイルを消し、エンジンに渡している途中は入れ終わるのを待ってから、片付ける
  *   標準入力が閉じたときも、close と同じにする（答えは書かない）
  * voice の形（一覧のどの声かを指す）:
@@ -65,14 +65,16 @@
  *                                       そのセッションの Claude に渡す（セッションの始めにオフで、指示を受け取っていないため。toggle.js と同じ）
  *   { type: 'install', voice, state, ... }
  *                                       声を入れる進み具合と結果（state は InstallState）。voice は install の命令の voice
- *                                         downloading、verifying、installing  進み具合。downloaded と total に、落とした量と全部の大きさ（バイト）。
- *                                                                             installing はエンジンに渡している（やめられない）
+ *                                         downloading、verifying、installing  進み具合。downloaded と total に、DL した量と全部の大きさ（バイト）。
+ *                                                                             installing はエンジンに渡している（取り消せない）
  *                                         done       入れ終えた。一覧を送り直してから書く（その声は hub から消え、エンジンの声に移っている）。
  *                                                    installed は、ライセンスの画面を開いたスタイルの、エンジンの声（{ engine, speakerUuid,
- *                                                    speakerName, styleId }。エンジンの声の一覧に見つからなければ null）。line は、入れた記録を
- *                                                    書けなかったときの 1 行か null
- *                                         cancelled  やめた（途中のファイルは消した）
- *                                         failed     入れられなかった（途中のファイルは消した）。message は画面に出す 1 行の中身
+ *                                                    speakerName, styleId }。エンジンの声の一覧に見つからなければ null）。name は声の名前
+ *                                         cancelled  取り消した
+ *                                         failed     入れられなかった。reason は失敗の種類（hub/installer.js の InstallFailure。画面は、これで
+ *                                                    英語の状態の言葉を決める）、message は、そのかっこの中に出す日本語
+ *                                       done と failed の recordError は、入れた記録を書こうとして書けなかったときの理由か null。
+ *                                       done、cancelled、failed の leftover は、DL の途中のファイルを消せなかったときの、そのパスか null
  *   { type: 'done' }                    save か close の片付けが終わった。このあと係は終わる
  *   { type: 'error', request, message } 命令を受けられなかった（request は命令の type。読めない行なら null）。係は続ける
  *   データフォルダが渡されていないとき、声を選べない OS では、{ type: 'error', request: null, message } を書いて、すぐに終わる
@@ -90,8 +92,8 @@
  *   1 回目の list で、AivisHub の一覧を取る（hub/models.js。取っておいた一覧が 24 時間より新しければ、問い合わせない）。
  *   エンジンの /speakers に話者がいる声（入っている声）は除く。試し聞きは、その声の行に焦点が来て鳴らすときだけ、AivisHub の
  *   試し聞きの音声を落として取っておき（hub/sample-audio.js）、ほかの試し聞きと同じ再生のプロセスで鳴らす。
- *   install で、その声を落として自分の PC のエンジンに入れる（hub/installer.js。ディスクの空きを確かめ、落とし、大きさと checksum を照らし、
- *   エンジンに渡し、/speakers に出たことを確かめ、入れた記録を書く）。入れ終えたら、エンジンの声の一覧を取り直して、一覧を送り直す
+ *   install で、その声を DL して自分の PC のエンジンに入れる（hub/installer.js。ディスクの空きを確かめ、DL し、大きさと checksum を照らし、
+ *   エンジンに渡し、入れた記録を書き、/speakers に出たことを確かめる）。入れ終えたら、エンジンの声の一覧を取り直して、一覧を送り直す
  *
  * シグナル（SIGTERM、SIGINT、SIGHUP）を受けたときは、試し聞きの声を止め、声を入れている途中なら、途中のファイルを消して、すぐに終わる
  * （エンジンを止めるのは、見張り役の時間に任せる。つながりは OS が切るので、見張り役は、そこから止めるまでの時間を数える）。
@@ -387,7 +389,7 @@ class VoicePicker {
         this.#startInstall(message.voice);
         return;
       case 'cancel':
-        // エンジンに渡し始めたあとは、hub/installer.js が signal を見ないので、やめずに入れ終える
+        // エンジンに渡し始めたあとは、hub/installer.js が signal を見ないので、取り消さずに入れ終える
         this.#install?.abort.abort();
         return;
       case 'save':
@@ -413,7 +415,7 @@ class VoicePicker {
 
   /**
    * シグナルを受けたとき。試し聞きの声を止め、書いておいた WAV を消し、先に起動しておいた再生のプロセスを終わらせる（待たない）。
-   * 声を入れている途中なら、やめさせて、途中のファイルを消す（すぐに終わるので、ここで消す）
+   * 声を入れている途中なら、取り消させて、途中のファイルを消す（すぐに終わるので、ここで消す）
    */
   stopPreview() {
     const run = this.#install;
@@ -608,22 +610,23 @@ class VoicePicker {
   }
 
   /**
-   * AivisHub の声を入れ始める（hub/installer.js。待たない）。fullvoice の形でない、入れている途中、一覧にない声は、error で答える。
+   * AivisHub の声を入れ始める（hub/installer.js。待たない）。fullvoice の形でない、入れている途中、一覧にない声は、error で答える
+   * （画面は、message を「✖ Install failed (…)」のかっこの中に出すので、かっこを使わずに、理由と次にすることを書く）。
    * 進み具合と結果は install の答えで返す
    */
   #startInstall(voice) {
     if (this.#finishing) return;
     if (!this.#withHub) {
-      this.#error('install', 'この画面では声を入れられない (/voice-reply:fullvoice で開く)');
+      this.#error('install', 'この画面では声を入れられない。/voice-reply:fullvoice で開く');
       return;
     }
     if (this.#install !== null) {
-      this.#error('install', '声を入れている途中 (入れられるのは 1 度に 1 つ)');
+      this.#error('install', '声を入れている途中。入れられるのは 1 度に 1 つ');
       return;
     }
     const known = voice?.engine === HUB && (this.#hub.models ?? []).some((model) => model.uuid === voice.model);
     if (!known || this.#engines.get(HUB_ENGINE.name).state !== EngineState.READY) {
-      this.#error('install', '一覧にない声 (AivisHub の一覧にない、エンジンが動いていない)');
+      this.#error('install', 'AivisHub の一覧にない声か、エンジンが動いていない。開き直す');
       return;
     }
     const run = { voice, abort: new AbortController(), done: null };
@@ -641,7 +644,7 @@ class VoicePicker {
   }
 
   /**
-   * 入れ終えた（やめた、失敗したときも）。入れ終えたら、エンジンの声の一覧を取り直して一覧を送り直し、焦点を置くエンジンの声を添えて答える
+   * 入れ終えた（取り消した、失敗したときも）。入れ終えたら、エンジンの声の一覧を取り直して一覧を送り直し、焦点を置くエンジンの声を添えて答える
    */
   async #afterInstall(run, result) {
     try {
@@ -653,12 +656,22 @@ class VoicePicker {
           voice: run.voice,
           state: InstallState.DONE,
           installed: this.#installedVoice(result.target),
-          line: result.recordError === null ? null : `声を入れる: 入れたが、入れた記録を書けなかった (${result.recordError})`,
+          name: result.name,
+          recordError: result.recordError,
+          leftover: result.leftover,
         });
       } else if (result.outcome === 'cancelled') {
-        this.#write({ type: 'install', voice: run.voice, state: InstallState.CANCELLED });
+        this.#write({ type: 'install', voice: run.voice, state: InstallState.CANCELLED, leftover: result.leftover });
       } else {
-        this.#write({ type: 'install', voice: run.voice, state: InstallState.FAILED, message: result.message });
+        this.#write({
+          type: 'install',
+          voice: run.voice,
+          state: InstallState.FAILED,
+          reason: result.reason,
+          message: result.message,
+          recordError: result.recordError,
+          leftover: result.leftover,
+        });
       }
     } finally {
       // 答えを書けなくても、次の声を入れられるようにする
@@ -675,7 +688,7 @@ class VoicePicker {
     return { engine: HUB_ENGINE.name, speakerUuid: speaker.uuid, speakerName: speaker.name, styleId: style.id };
   }
 
-  /** 声を入れている途中なら、やめさせて（エンジンに渡している途中なら、入れ終えるまで）待つ（close の前） */
+  /** 声を入れている途中なら、取り消させて（エンジンに渡している途中なら、入れ終えるまで）待つ（close の前） */
   async #endInstall() {
     const run = this.#install;
     if (run === null) return;
