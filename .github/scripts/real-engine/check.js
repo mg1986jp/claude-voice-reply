@@ -30,7 +30,8 @@
  * （エンジンの標準エラー出力）、エンジンが自分で書くログ（表の logFiles）もログに出す（エンジンの標準出力は、読んだ文章の入ったアクセスログが
  * 出るので、launched-engine.js が捨てている）。
  * 起動を待つ上限は、入れる処理と同じ値（installer.js の START_TIMEOUT_MS。10 分）。入れる処理が起動したエンジン（1-3）と、3 で起動したエンジンの、
- * 起動から /version が応答するまでの秒数（応答しなかったときは、待った秒数）は、通っても落ちても、待ち終えたところと、ログの終わりと、概要に出す
+ * 起動から /version が応答するまでの秒数（応答を観測できなかったときは、段の終わりまでの秒数）は、通っても落ちても、待ち終えたところと、ログの終わりと、
+ * 概要に出す
  * （2026-12-11 に、Windows の AivisSpeech Engine で、初めての起動の BERT の読み込みに約 4 分かかり、前の上限の 5 分を超えて落ちた。issue #74）。
  *
  * このファイルは scripts/ の外に置くので、カバレッジ（npm run test:coverage は scripts/ の下だけを数える）には入らない。
@@ -218,7 +219,9 @@ async function answersVersion(engine) {
 
 /**
  * 起動を待った結果を startup[key]（{ ms, responded }）に書き、ログに出す（通っても落ちても）。
- * startedAt が undefined か null なら（起動まで進まなかった）何もしない。respondedAt が null なら、endedAt まで応答しなかったとする。
+ * startedAt が undefined か null なら（起動まで進まなかった）何もしない。respondedAt が null なら、endedAt まで応答を観測できなかったとする
+ * （本当に応答しなかったときと、1-3 で、こちらの問い合わせの合間に応答して止まったのを見逃したときの、どちらもある。入れる処理が応答を確かめた
+ * あと、/speakers の確かめで落ちると、state は failed になり、見逃していればこちらになる）。
  * unseen が true なら、応答はした（入れる処理が確かめ終えた）が、こちらの問い合わせの合間に止まり、応答した時刻は分からないとする
  * （responded は null。ms は、段の始まりから endedAt まで）
  */
@@ -229,7 +232,7 @@ function recordStartup(startup, key, label, startedAt, respondedAt, endedAt, uns
   startup[key] = { ms, responded };
   const what = {
     true: `/version が応答するまで ${seconds(ms)} 秒`,
-    false: `${seconds(ms)} 秒のあいだ、/version が応答しなかった`,
+    false: `${seconds(ms)} 秒の監視中に、/version の応答を観測できなかった`,
     null: `応答した時刻は分からない（入れる処理は応答を確かめたが、こちらが問い合わせる合間に止めた。段の始まりから終わりまで ${seconds(ms)} 秒）`,
   }[String(responded)];
   log(`${label}：${what}（待つ上限 ${START_TIMEOUT_MS / 1000} 秒）`);
@@ -239,7 +242,7 @@ function recordStartup(startup, key, label, startedAt, respondedAt, endedAt, uns
 function startupText(startup) {
   const part = (key, name) => {
     const value = startup[key];
-    const result = { true: '応答した', false: '応答しなかった', null: '応答した時刻は分からない。段の始まりから終わりまで' };
+    const result = { true: '応答した', false: '応答を観測できなかった', null: '応答した時刻は分からない。段の始まりから終わりまで' };
     return `${name} ${value === undefined ? '-' : `${seconds(value.ms)}（${result[String(value.responded)]}）`}`;
   };
   return `${part('install', '入れる処理が起動したエンジン（1-3）')}、${part('launch', '3 で起動したエンジン')}。待つ上限 ${START_TIMEOUT_MS / 1000} 秒`;
@@ -377,7 +380,7 @@ async function install(engine, dataDir, paths, startup) {
       await sleep(STATE_POLL_MS);
     }
   } finally {
-    // 応答しなかったときは、1-3 の段が終わった時刻（state.json の finishedAt。なければ今）まで待ったとする。
+    // 応答を観測できなかったときは、1-3 の段が終わった時刻（state.json の finishedAt。なければ今）までの秒数を出す。
     // 入れ終えた（done）のに応答を見ていなければ、こちらの問い合わせの合間に、入れる処理が確かめて止めた
     const endedAt = state?.finishedAt === undefined ? Date.now() : Date.parse(state.finishedAt);
     const unseen = respondedAt === null && state?.status === 'done';
