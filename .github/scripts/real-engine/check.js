@@ -29,10 +29,9 @@
  * 段ごとにかかった時間と、測った値（展開後の大きさ、入れている途中に要る空き、一番長いパス、人数とスタイル数）は、ログの終わりと、ジョブの概要（GITHUB_STEP_SUMMARY）に出す。通らなかったときは、state.json、engine.log
  * （エンジンの標準エラー出力）、エンジンが自分で書くログ（表の logFiles）もログに出す（エンジンの標準出力は、読んだ文章の入ったアクセスログが
  * 出るので、launched-engine.js が捨てている）。
- * 起動を待つ上限は、入れる処理（installer.js の startTimeoutMs()）と同じ値で、環境変数 VOICE_REPLY_INSTALL_START_SECONDS で決まる
- * （real-engine.yml が 600 秒を渡す。渡さなければ、使う人と同じ 5 分）。入れる処理が起動したエンジン（1-3）と、3 で起動したエンジンの、
+ * 起動を待つ上限は、入れる処理と同じ値（installer.js の START_TIMEOUT_MS。10 分）。入れる処理が起動したエンジン（1-3）と、3 で起動したエンジンの、
  * 起動から /version が応答するまでの秒数（応答しなかったときは、待った秒数）は、通っても落ちても、待ち終えたところと、ログの終わりと、概要に出す
- * （2026-12-11 に、Windows の AivisSpeech Engine で、初めての起動の BERT の読み込みに約 4 分かかり、5 分の上限を超えて落ちた。issue #74）。
+ * （2026-12-11 に、Windows の AivisSpeech Engine で、初めての起動の BERT の読み込みに約 4 分かかり、前の上限の 5 分を超えて落ちた。issue #74）。
  *
  * このファイルは scripts/ の外に置くので、カバレッジ（npm run test:coverage は scripts/ の下だけを数える）には入らない。
  */
@@ -63,16 +62,15 @@ wavPlayer.createWavPlayer = () => ({
 
 const { findEngine } = require('../../../scripts/engines/catalog');
 const { enginePaths, readState } = require('../../../scripts/engines/engine-files');
-const { assetFor, formatGb, startTimeoutMs } = require('../../../scripts/engines/installer');
+const { assetFor, formatGb, START_TIMEOUT_MS } = require('../../../scripts/engines/installer');
 const { LaunchedEngine } = require('../../../scripts/engines/launched-engine');
 const { PortState, engineUrl, probeEngine } = require('../../../scripts/engines/probe');
 const engineVoice = require('../../../scripts/voices/engine-voice');
 
-/** 起動してから /version が応答するまで待つ上限（入れる処理と同じ値。頭の説明） */
-const START_TIMEOUT_MS = startTimeoutMs(process.env);
 /**
- * 入れる処理（フックから、入れ終わるまで）を待つ上限。起動を待つ上限に、ほかの段（落とす、照らす、展開する、確かめる、止める）の分として、
- * 起動を 5 分待っていたときと同じ 7 分を足す。ジョブの上限（real-engine.yml の timeout-minutes）より短くし、段の名前を付けて失敗にする
+ * 入れる処理（フックから、入れ終わるまで）を待つ上限。起動を待つ上限（installer.js の START_TIMEOUT_MS）に、ほかの段（落とす、照らす、
+ * 展開する、確かめる、止める）の分として、起動の上限が 5 分だったときと同じ 7 分を足す。ジョブの上限（real-engine.yml の timeout-minutes）より
+ * 短くし、段の名前を付けて失敗にする
  */
 const INSTALL_TIMEOUT_MS = START_TIMEOUT_MS + 7 * 60 * 1000;
 /** フックが入れる処理を起動してから、state.json ができるまでを待つ上限 */

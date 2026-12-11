@@ -31,8 +31,8 @@ jobs:
     name: real-engine (${{ matrix.os }}, ${{ matrix.engine }})
     runs-on: ${{ matrix.runner }}
     # 2026-12-05 に測ったときは、一番長いジョブ（Rosetta の AivisSpeech Engine）で 3 分 45 秒だった。
-    # 起動を待つ上限（下の VOICE_REPLY_INSTALL_START_SECONDS）を 10 分にしたので、入れる処理を待つ上限（check.js の INSTALL_TIMEOUT_MS。
-    # 起動の 10 分 ＋ 7 分）と、3 の段の起動（10 分）を、どちらも上限まで待っても、ログを出し終えられる長さにする
+    # 入れる処理の起動を待つ上限が 10 分（scripts/engines/installer.js の START_TIMEOUT_MS。issue #74）なので、入れる処理を待つ上限
+    # （check.js の INSTALL_TIMEOUT_MS。起動の 10 分 ＋ 7 分）と、3 の段の起動（10 分）を、どちらも上限まで待っても、ログを出し終えられる長さにする
     timeout-minutes: 35
     strategy:
       # どれかが落ちても、ほかは最後まで流す（どの OS のどのエンジンで落ちたかを 1 回で分かるようにする）
@@ -75,10 +75,3 @@ jobs:
       # 落とす、照らす、展開する、起動する、確かめる、読ませる、止める。段ごとにかかった時間は、ログの終わりとジョブの概要に出す。
       # CPU の種類を渡し、Node がその種類でなければ失敗にする（Rosetta のジョブで、arm64 の配布物を確かめてしまわないため）
       - run: node .github/scripts/real-engine/check.js ${{ matrix.engine }} ${{ matrix.arch }}
-        env:
-          # エンジンの起動を待つ上限（秒）。入れる処理（scripts/engines/installer.js の startTimeoutMs()）と check.js が読む。使う人の
-          # 上限は 5 分のまま（使う人には渡さない）。2026-12-11 に、Windows の AivisSpeech Engine で、初めての起動の BERT の読み込みに
-          # 約 4 分かかって 5 分を超えて落ち、流し直しても 292 秒かかったため（issue #74）。
-          # どのジョブにも同じ値を渡す（ふつうは数十秒で起動するので、延ばしても、落ちたときに待つ時間が延びるだけ。OS とエンジンで
-          # 分けると、matrix に項目と分岐が増えるため）
-          VOICE_REPLY_INSTALL_START_SECONDS: '600'

@@ -58,8 +58,7 @@ async function main() {
   if (!locked) return;
   try {
     if (!isInstalled(paths, engine)) {
-      // 環境変数は、起動を待つ上限を読むため（CI の real-engine だけが VOICE_REPLY_INSTALL_START_SECONDS を渡す。installer.js の startTimeoutMs()）
-      const speakers = await install(engine, paths, { platform: process.platform, arch: process.arch }, { env: process.env });
+      const speakers = await install(engine, paths, { platform: process.platform, arch: process.arch });
       await recordInitialVoice(dataDir, engine, paths, speakers, process.env);
     }
   } finally {

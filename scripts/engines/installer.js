@@ -8,7 +8,7 @@
  *   2. 前提を確かめる（findProblems()）。足りなければ、何が足りないかと、どうすればよいかを出して止める。   … setup.js（フック）が行う
  *   3. 表の版の配布物を GitHub のリリースから落とし、表の sha256 と比べる。                                 … install()（setup-worker.js が、フックから切り離したプロセスで動かす）
  *   4. tar -xf で（版）.partial に展開し、終わったら（版）に名前を変える（install()）。配布物は消す。
- *   5. 表の引数で起動し、/version が応答するまで待つ（上限 5 分。startTimeoutMs()）。/engine_manifest の uuid、/version の版が表の版か、
+ *   5. 表の引数で起動し、/version が応答するまで待つ（上限 10 分）。/engine_manifest の uuid、/version の版が表の版か、
  *      /speakers に声が出るかを確かめ、確かめたらエンジンを止める。
  *   6. 結果を state.json に書く。
  *
@@ -43,10 +43,12 @@ const { LaunchedEngine } = require('./launched-engine');
 const STALL_TIMEOUT_MS = 60 * 1000;
 /** 展開を待つ上限 */
 const EXTRACT_TIMEOUT_MS = 30 * 60 * 1000;
-/** 起動してから /version が応答するまで待つ上限（使う人の上限。startTimeoutMs()） */
-const START_TIMEOUT_MS = 5 * 60 * 1000;
-/** 起動を待つ上限を変える環境変数（startTimeoutMs()） */
-const START_SECONDS_ENV = 'VOICE_REPLY_INSTALL_START_SECONDS';
+/**
+ * 起動してから /version が応答するまで待つ上限（上限なので、早く応答すればそこで先に進む）。初めての起動では、エンジンが声や文章の解析に
+ * 使うモデルを落として読み込むので、時間がかかることがある（2026-12-11 に、CI の Windows で、AivisSpeech Engine の BERT の読み込みに
+ * 約 4 分かかり、5 分の上限を超えて落ちた。issue #74）。CI の real-engine（.github/scripts/real-engine/check.js）も、この値を使う
+ */
+const START_TIMEOUT_MS = 10 * 60 * 1000;
 /** /version を問い合わせる間隔 */
 const POLL_INTERVAL_MS = 1000;
 /** 起動の確かめの問い合わせ（/version、/engine_manifest、/speakers）を待つ上限 */
@@ -332,27 +334,15 @@ function logsToCheck(engine, paths, platform) {
   return ownLog === undefined ? `エンジンのログ（${paths.log}）` : `エンジンのログ（${paths.log} と、エンジンが自分で書く ${ownLog}）`;
 }
 
-/**
- * 起動してから /version が応答するまで待つ上限（ミリ秒）。env の VOICE_REPLY_INSTALL_START_SECONDS が 1 以上の整数（秒）ならその値、
- * ほか（ないとき、数でないとき、0 以下、整数でないとき）は START_TIMEOUT_MS（5 分）。
- * 渡すのは CI の real-engine（.github/workflows/real-engine.yml）だけで、使う人には案内しない（使う人の上限は 5 分のまま）。
- * CI の実行環境では、初めての起動で AivisSpeech Engine の文章の解析に使うモデル（BERT）の読み込みが 5 分近くかかり、落ちたことがあるため
- * （2026-12-11。issue #74）
- */
-function startTimeoutMs(env) {
-  const seconds = Number(env[START_SECONDS_ENV]);
-  return Number.isInteger(seconds) && seconds > 0 ? seconds * 1000 : START_TIMEOUT_MS;
-}
-
-/** 起動したエンジンの /version が応答するまで、timeoutMs まで待つ（流れの 5）。エンジンが先に終わったとき、時間が来たときは SetupError を投げる */
-async function waitUntilReady(engine, launched, paths, platform, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
+/** 起動したエンジンの /version が応答するまで待つ（流れの 5）。エンジンが先に終わったとき、時間が来たときは SetupError を投げる */
+async function waitUntilReady(engine, launched, paths, platform) {
+  const deadline = Date.now() + START_TIMEOUT_MS;
   while (Date.now() < deadline) {
     if (await respondsToVersion(engine)) return;
     if (launched.ended !== null) break;
     await sleep(POLL_INTERVAL_MS);
   }
-  const reason = launched.ended ?? `${timeoutMs / 60000} 分たっても応答しなかった`;
+  const reason = launched.ended ?? `${START_TIMEOUT_MS / 60000} 分たっても応答しなかった`;
   throw new SetupError(`${engine.displayName} が${reason}。${logsToCheck(engine, paths, platform)}を確かめてから、もう一度入れる。`);
 }
 
@@ -421,14 +411,12 @@ function removeFailedFiles(paths, created) {
  * @param {object} engine  表のエンジン
  * @param {object} paths   engine-files.js の enginePaths() が返すもの（入れ替えでは、state を replace.json にしたもの）
  * @param {{ platform: string, arch: string }} machine  process.platform と process.arch
- * @param {object} [options]
- *   beforeStart  展開し終えてから、起動して確かめる前に待つ処理（async。状態に項目を書き足す関数を受け取る）。例外を投げたら失敗にする。
- *                入れ替え（engines/replacer.js）が使う
- *   mustLaunch   true なら、起動する直前にポートでエンジンが動いていたときに、それを確かめに使わず、失敗にする。入れ替えが使う
- *   env          環境変数（起動を待つ上限を読む。startTimeoutMs()）。setup-worker.js が process.env を渡す。初期値は {}（上限 5 分）
+ * @param {object} [options]  入れ替え（engines/replacer.js）が使う
+ *   beforeStart  展開し終えてから、起動して確かめる前に待つ処理（async。状態に項目を書き足す関数を受け取る）。例外を投げたら失敗にする
+ *   mustLaunch   true なら、起動する直前にポートでエンジンが動いていたときに、それを確かめに使わず、失敗にする
  * @returns {Promise<object[]|null>}  入れられたら、確かめたときの声の一覧（/speakers の中身）。失敗したら null
  */
-async function install(engine, paths, { platform, arch }, { beforeStart, mustLaunch = false, env = {} } = {}) {
+async function install(engine, paths, { platform, arch }, { beforeStart, mustLaunch = false } = {}) {
   const writer = new StateWriter(paths, {
     engine: engine.name,
     version: engine.version,
@@ -459,7 +447,7 @@ async function install(engine, paths, { platform, arch }, { beforeStart, mustLau
     }
     if (portState === PortState.NONE) {
       launched = new LaunchedEngine(engine, paths);
-      await waitUntilReady(engine, launched, paths, platform, startTimeoutMs(env));
+      await waitUntilReady(engine, launched, paths, platform);
     }
     const speakers = await verifyEngine(engine, launched !== null);
     await launched?.stop();
@@ -487,4 +475,4 @@ async function install(engine, paths, { platform, arch }, { beforeStart, mustLau
   }
 }
 
-module.exports = { findProblems, install, assetFor, formatGb, logsToCheck, startTimeoutMs };
+module.exports = { findProblems, install, assetFor, formatGb, logsToCheck, START_TIMEOUT_MS };
