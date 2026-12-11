@@ -2,16 +2,19 @@
 /**
  * 声を選ぶ画面の係（#29）。画面（mod）が、画面を開いている間だけ起動しておき、1 行の JSON で命令を送る
  *
- *   node voice-picker.js [（セッション）]
+ *   node voice-picker.js [（セッション）] [fullvoice]
  *
  * データフォルダは、環境変数 CLAUDE_PLUGIN_DATA（画面が渡す）。セッションは、画面を開いたタブのセッション。
+ * 2 つ目の引数が fullvoice なら、/voice-reply:fullvoice の形で動き、まだ入っていない AivisHub の声も一覧に足す（#68。下の「AivisHub の声」）。
+ * ないときは、/voice-reply:voice の形で動き、AivisHub には問い合わせない（一覧の答えの hub は null）。
+ * 2 つの形の違いは、この引数で決める hub の有無だけで、ほかの命令と答えは同じ。
  * 試し聞きは、そのタブの読み上げとして、読み上げの順番待ち（lib/speech-queue.js）に並ぶ。同じタブの読み上げは止めて差し替え、
  * ほかのタブの読み上げは、読み終わるまで待つ（声が重ならない）。セッションがないときは、ほかのタブの読み上げと同じく、順番を待つ。
  *
  * 命令（標準入力。1 行に 1 つの JSON）:
  *   { type: 'list' }            声の一覧を返す。1 回目は、エンジンを起動する（下の「エンジン」）。
  *                               そのあとも、エンジンの状態が変わるたびと OS の声の一覧が取れたときに、一覧を送り直す
- *   { type: 'preview', voice }  その声で、試し聞きの文（previewText()）を読む。前の試し聞きは、すぐに止める（合成の途中なら、HTTP の
+ *   { type: 'preview', voice }  その声で、試し聞きの文（previewText()）を読む（AivisHub の声は、AivisHub の試し聞きの音声を鳴らす）。前の試し聞きは、すぐに止める（合成の途中なら、HTTP の
  *                               要求を取りやめる）。すぐに鳴らせる声は、待たずに読み始める。その場で作る声と、続けて押したときは、
  *                               PREVIEW_DELAY_MS 待ってから読み始め、その間に次の preview が来たら読まない（Previewer の説明）。
  *                               OS の声は、1 回目の list で声ごとに先に WAV に書いておく（voices/os-preview.js。say などは鳴り始めるまでに
@@ -31,16 +34,24 @@
  * voice の形（一覧のどの声かを指す）:
  *   エンジンの声  { engine: （エンジンの名前）, styleId: （スタイル ID） }
  *   OS の声       { engine: 'os', osVoice: （声の名前） }
- *   一覧にない声（エンジンが動いていない、そのスタイルがない、OS にない声）は、試し聞きも保存もしない（error で答える）
+ *   AivisHub の声 { engine: 'hub', model: （モデルの UUID）, style: （一覧の styles の中の番号） }。試し聞きだけ（保存はしない。入れる処理は #68 の次の PR）
+ *   一覧にない声（エンジンが動いていない、そのスタイルがない、OS にない声、AivisHub の一覧にない声や、この OS で鳴らせる試し聞きの音声のない声）は、
+ *   試し聞きも保存もしない（error で答える）
  *
  * 答え（標準出力。1 行に 1 つの JSON）:
- *   { type: 'list', enabled, current, engines, os }
+ *   { type: 'list', enabled, current, engines, os, hub }
  *       enabled  読み上げがオンか
  *       current  選んでいる声（current-voice.json の中身。lib/voice-settings.js の readVoice()。選んでいなければ null）
  *       engines  表のエンジンごとに { engine, displayName, state, speakers }。表の順（AivisSpeech Engine が先）
  *                state は EngineState。speakers は、ready のときだけ中身がある（engine-voice.js の speakerList() の形）
  *       os       { state: 'loading' | 'ready' | 'failed', voices: [{ name, displayName, spokenName }] }
  *                （日本語の声。voices/index.js の listOsVoices()。displayName は画面に出す名前、spokenName は試し聞きで名乗る名前）
+ *       hub      /voice-reply:voice の形では null。fullvoice の形では { engine, state, line, voices }
+ *                engine  AivisHub の声を入れるエンジン（表で hub を持つもの）の名前。画面は、このエンジンの欄に並べる
+ *                state   loading（一覧を取っている途中か、エンジンの起動を待っている）、ready、failed（一覧が取れず、取っておいた一覧もない）、
+ *                        unavailable（エンジンが動いていないので、入っている声を見分けられない。並べない）
+ *                line    画面に出す 1 行（古い一覧を使った、取れなかった。hub/models.js の loadHubModels()）か null
+ *                voices  まだ入っていない声（hub/models.js の hubVoices()。types/index.d.ts の PickerHubVoice）。ready のときだけ中身がある
  *   { type: 'preview', voice, result }  試し聞きが終わった。result は PreviewResult
  *   { type: 'save', voice, notice, prompt }
  *                                       書いた。voice は書いた中身。notice は、読み上げをオンにしたときの 1 行（ENABLED_NOTICE）か null。
@@ -59,6 +70,11 @@
  *   save と close では、つながりを全部切り（起動の途中のものは取りやめる）、起動の取りやめが終わってから、残すエンジンのほかを止める
  *   （keepOnly()）。読み上げに使うエンジンは、voices/index.js の chosenEngine() で決める。
  *
+ * AivisHub の声（fullvoice の形）:
+ *   1 回目の list で、AivisHub の一覧を取る（hub/models.js。取っておいた一覧が 24 時間より新しければ、問い合わせない）。
+ *   エンジンの /speakers に話者がいる声（入っている声）は除く。試し聞きは、その声の行に焦点が来て鳴らすときだけ、AivisHub の
+ *   試し聞きの音声を落として取っておき（hub/sample-audio.js）、ほかの試し聞きと同じ再生のプロセスで鳴らす
+ *
  * シグナル（SIGTERM、SIGINT、SIGHUP）を受けたときは、試し聞きの声を止めて、すぐに終わる（エンジンを止めるのは、見張り役の時間に任せる。
  * つながりは OS が切るので、見張り役は、そこから止めるまでの時間を数える）。
  */
@@ -70,12 +86,14 @@ const { ENGINES } = require('./engines/catalog');
 const { StartResult, startEngines, keepOnly } = require('./engines/keeper-client');
 const engineVoice = require('./voices/engine-voice');
 const { getOsVoice, listOsVoices, chosenEngine } = require('./voices');
-const { OsPreviewAudio } = require('./voices/os-preview');
+const { OsPreviewAudio, RenderedVoice } = require('./voices/os-preview');
 const { PreviewCache } = require('./voices/preview-cache');
 const { PreviewPrefetcher } = require('./voices/preview-prefetch');
 const { SpeechQueue } = require('./lib/speech-queue');
 const { SparePlayers } = require('./lib/spare-players');
-const { getDataDir, getWorkDir, getAudioDir, getPreviewCacheDir } = require('./lib/paths');
+const { loadHubModels, hubVoices, findSampleUrl } = require('./hub/models');
+const { SampleAudio } = require('./hub/sample-audio');
+const { getDataDir, getWorkDir, getAudioDir, getPreviewCacheDir, getHubDir } = require('./lib/paths');
 const { isEnabled, setEnabled } = require('./lib/state');
 const { readVoice, writeVoice } = require('./lib/voice-settings');
 const { readSpeakPrompt } = require('./lib/prompts');
@@ -89,6 +107,12 @@ const PREVIEW_DELAY_MS = 150;
 const BURST_WINDOW_MS = 300;
 /** セッションが渡されなかったときに、読み上げの順番待ちで使うセッション（どのタブとも違うので、ほかのタブの読み上げを待つ） */
 const NO_SESSION = 'voice-picker';
+/** 起動の 2 つ目の引数。これなら /voice-reply:fullvoice の形で動く（ファイルの頭の説明） */
+const FULLVOICE = 'fullvoice';
+/** AivisHub の声の voice の engine（ファイルの頭の「voice の形」） */
+const HUB = 'hub';
+/** AivisHub の声を入れるエンジン（表で hub を持つもの） */
+const HUB_ENGINE = ENGINES.find((engine) => engine.hub !== undefined);
 
 /** 試し聞きの文（#29 の 2026-12-09 の追記で決めた文） */
 function previewText(name) {
@@ -113,6 +137,14 @@ const EngineState = Object.freeze({
   PORT_IN_USE: StartResult.PORT_IN_USE,
   FAILED: StartResult.FAILED,
   UNAVAILABLE: StartResult.UNAVAILABLE,
+});
+
+/** 一覧の答えの hub の state（ファイルの頭の説明） */
+const HubState = Object.freeze({
+  LOADING: 'loading',
+  READY: 'ready',
+  FAILED: 'failed',
+  UNAVAILABLE: 'unavailable',
 });
 
 /**
@@ -265,19 +297,27 @@ class VoicePicker {
   #started = false;
   /** save か close に入ったか（入ったら、main はほかの命令を読まない） */
   #finishing = false;
+  /** fullvoice の形か（AivisHub の声を一覧に足すか） */
+  #withHub;
+  /** AivisHub の一覧。loaded は取り終えたか、models は hub/models.js の loadHubModels() の models、line はその 1 行 */
+  #hub = { loaded: false, models: null, line: null };
+  /** AivisHub の試し聞きの音声を、落として取っておくもの */
+  #samples;
   /** 起動の取りやめ（startEngines() の signal） */
   #abort = new AbortController();
   /** startEngines() の結果の Promise（取りやめが終わるのを待つため） */
   #starts = [];
 
   /**
-   * @param {{ env: object, dataDir: string, session: string, write: (message: object) => void }} options
-   *   write は、答えを 1 つ書く
+   * @param {{ env: object, dataDir: string, session: string, write: (message: object) => void, withHub?: boolean }} options
+   *   write は、答えを 1 つ書く。withHub は fullvoice の形か（AivisHub の声を一覧に足す）
    */
-  constructor({ env, dataDir, session, write }) {
+  constructor({ env, dataDir, session, write, withHub = false }) {
     this.#env = env;
     this.#dataDir = dataDir;
     this.#write = write;
+    this.#withHub = withHub;
+    this.#samples = new SampleAudio(getHubDir(dataDir));
     this.#previewer = new Previewer(session, getWorkDir(dataDir));
     this.#previewCache = new PreviewCache(getPreviewCacheDir(dataDir));
     this.#osPreview = new OsPreviewAudio({
@@ -347,9 +387,18 @@ class VoicePicker {
     this.#publish();
   }
 
-  /** 試し聞きの再生のプロセスを先に起動しておき、エンジンを起動し、OS の声の一覧を取る（1 回目の list。ファイルの頭の「エンジン」） */
+  /**
+   * 試し聞きの再生のプロセスを先に起動しておき、エンジンを起動し、OS の声の一覧を取る（1 回目の list。ファイルの頭の「エンジン」）。
+   * fullvoice の形なら、AivisHub の一覧も取る（ファイルの頭の「AivisHub の声」）
+   */
   #start() {
     this.#players.fill();
+    if (this.#withHub) {
+      loadHubModels(getHubDir(this.#dataDir), HUB_ENGINE.hub).then(({ models, line }) => {
+        this.#hub = { loaded: true, models, line };
+        this.#publish();
+      });
+    }
     listOsVoices().then((voices) => {
       this.#os = voices === null ? { state: 'failed', voices: [] } : { state: 'ready', voices };
       this.#publish();
@@ -399,7 +448,20 @@ class VoicePicker {
         speakers,
       })),
       os: this.#os,
+      hub: this.#withHub ? this.#hubList() : null,
     });
+  }
+
+  /** 一覧の答えの hub（fullvoice の形のとき。ファイルの頭の説明） */
+  #hubList() {
+    const { loaded, models, line } = this.#hub;
+    const entry = this.#engines.get(HUB_ENGINE.name);
+    const base = { engine: HUB_ENGINE.name, line, voices: [] };
+    if (!loaded || entry.state === EngineState.STARTING) return { ...base, state: HubState.LOADING };
+    if (models === null) return { ...base, state: HubState.FAILED };
+    if (entry.state !== EngineState.READY) return { ...base, state: HubState.UNAVAILABLE };
+    const installed = new Set(entry.speakers.map((speaker) => speaker.uuid));
+    return { ...base, state: HubState.READY, voices: hubVoices(models, installed, process.platform, HUB_ENGINE.hub.pageUrl) };
   }
 
   /**
@@ -423,6 +485,10 @@ class VoicePicker {
   #preview(voice) {
     // 前の試し聞きを止めてエンジンが空いても、前の焦点の近くの声を裏で用意し始めないよう、先に数え直させる
     this.#prefetcher.focusMoved();
+    if (voice?.engine === HUB) {
+      this.#previewHub(voice);
+      return;
+    }
     const found = this.#find(voice);
     if (found === null) {
       this.#error('preview', '一覧にない声 (エンジンが動いていない、その声がない)');
@@ -440,6 +506,28 @@ class VoicePicker {
         : () => this.#osPreview.voice(found.osVoice.name, text);
     const prefetching = found.osVoice === undefined ? this.#prefetcher.inFlight(`${found.engine.name}:${found.style.id}`) : null;
     this.#previewer.play(makeVoice, text, prefetching).then((result) => {
+      this.#write({ type: 'preview', voice, result });
+    });
+  }
+
+  /**
+   * AivisHub の声の試し聞き。AivisHub の試し聞きの音声を、落として取っておき（取ってあれば落とさずに）、先に起動しておいた再生のプロセスで鳴らす。
+   * 一覧にない声と、この OS で鳴らせる音声のない声は、error で答える（画面は、音声のない声では preview を送らない）
+   */
+  #previewHub(voice) {
+    const models = this.#withHub ? (this.#hub.models ?? []) : [];
+    const url = findSampleUrl(models, voice.model, voice.style, process.platform);
+    if (url === null) {
+      this.#error('preview', '一覧にない声 (AivisHub の一覧にない、試し聞きの音声がない)');
+      return;
+    }
+    const makeVoice = () =>
+      new RenderedVoice(
+        () => this.#samples.file(url),
+        () => this.#players.take(),
+        () => this.#samples.has(url),
+      );
+    this.#previewer.play(makeVoice, '').then((result) => {
       this.#write({ type: 'preview', voice, result });
     });
   }
@@ -556,7 +644,13 @@ async function main() {
     });
     return;
   }
-  const picker = new VoicePicker({ env, dataDir, session: process.argv[2] || NO_SESSION, write: writeLine });
+  const picker = new VoicePicker({
+    env,
+    dataDir,
+    session: process.argv[2] || NO_SESSION,
+    write: writeLine,
+    withHub: process.argv[3] === FULLVOICE,
+  });
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     process.on(signal, () => {
       picker.stopPreview();

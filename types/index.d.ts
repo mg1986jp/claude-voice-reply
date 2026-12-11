@@ -28,23 +28,69 @@ export type PickerCurrent = {
   osVoice?: string | null
 }
 
+/** AivisHub の声のスタイル。id は、その声の styles の中の番号。hasSample は、この OS で鳴らせる試し聞きの音声があるか */
+export type PickerHubStyle = { id: number; name: string; hasSample: boolean }
+
+/**
+ * まだ入っていない AivisHub の声（係の hub/models.js の hubVoices() の形。#68）。係が、DL された回数の多い順に並べて渡す
+ *   pageUrl        AivisHub のモデルのページの URL（全文のないライセンスは、このページで読める）
+ *   size           落とすファイル（AIVMX）の大きさ（バイト）
+ *   licenseText    ライセンスの全文（Custom にしかない。ほかは null）
+ *   nonCommercial  営利目的では使えないか。points は使うときに守ることの要点。unknownCustom は、要点の表にない Custom の声か
+ *                  （係の hub/license-notes.js）
+ */
+export type PickerHubVoice = {
+  uuid: string
+  name: string
+  pageUrl: string
+  size: number
+  version: string
+  licenseType: string
+  licenseText: string | null
+  nonCommercial: boolean
+  points: string[]
+  unknownCustom: boolean
+  styles: PickerHubStyle[]
+}
+
+/**
+ * 一覧の AivisHub の声（/voice-reply:fullvoice のときだけ。/voice-reply:voice では null）。engine は、並べるエンジンの欄。
+ * state は係の HubState（loading、ready、failed、unavailable）、line は画面に出す 1 行か null
+ */
+export type PickerHub = { engine: string; state: string; line: string | null; voices: PickerHubVoice[] }
+
 /** 係の list の答え（type を除いたもの） */
 export type PickerList = {
   enabled: boolean
   current: PickerCurrent | null
   engines: PickerEngine[]
   os: { state: string; voices: PickerOsVoice[] }
+  hub: PickerHub | null
 }
 
-/** 試し聞きと保存で係に送る声（係の「voice の形」） */
-export type PickerVoice = { engine: string; styleId: number } | { engine: 'os'; osVoice: string }
+/**
+ * 試し聞きと保存で係に送る声（係の「voice の形」）。AivisHub の声は、試し聞きだけ（model はモデルの UUID、style は styles の中の番号）
+ */
+export type PickerVoice =
+  | { engine: string; styleId: number }
+  | { engine: 'os'; osVoice: string }
+  | { engine: 'hub'; model: string; style: number }
 
-/** 画面に出している一覧。styles は、そのキャラクターのスタイルの一覧（speakerKey は一覧の行の key） */
-export type PaneView = { kind: 'characters' } | { kind: 'styles'; engine: string; speakerKey: string; speakerName: string }
+/**
+ * 画面に出している一覧。styles は、そのキャラクターのスタイルの一覧（speakerKey は一覧の行の key）。
+ * hub は、まだ入っていない AivisHub の声のスタイルの一覧（rowKey は一覧の行の key、uuid はモデルの UUID。#68）。
+ * hubLicense は、そのスタイルで Enter を押して開くライセンスの画面（styleKey は、スタイルの一覧の行の key。Esc で、その行に戻る）
+ */
+export type PaneView =
+  | { kind: 'characters' }
+  | { kind: 'styles'; engine: string; speakerKey: string; speakerName: string }
+  | { kind: 'hub'; rowKey: string; uuid: string; name: string }
+  | { kind: 'hubLicense'; rowKey: string; uuid: string; name: string; styleKey: string; styleName: string }
 
 /**
  * 画面の状態
- *   query       検索欄の文字
+ *   query       キャラクターの一覧の検索欄の文字
+ *   styleQuery  スタイルの一覧（styles と hub）の検索欄の文字。キャラクターの一覧からスタイルの一覧を開くたびに空にする
  *   focusKey    焦点の行の key（まだ決まっていなければ null）
  *   phase       saving は、save を送って答えを待っている
  *   line        画面の上に出す 1 行（係が答えたエラーなど）。なければ null
@@ -52,6 +98,7 @@ export type PaneView = { kind: 'characters' } | { kind: 'styles'; engine: string
 export type PaneState = {
   view: PaneView
   query: string
+  styleQuery: string
   focusKey: string | null
   phase: 'open' | 'saving'
   line: string | null

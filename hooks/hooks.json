@@ -50,7 +50,7 @@
         ]
       },
       {
-        "matcher": "^voice-reply:voice$",
+        "matcher": "^voice-reply:(voice|fullvoice)$",
         "hooks": [
           {
             "type": "command",

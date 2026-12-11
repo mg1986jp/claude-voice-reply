@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * UserPromptExpansion フック: /voice-reply:voice を、声を選ぶ画面の mod（hooks/voice-pane.tsx）が受けなかったときに受けて、
- * 画面を開けない理由を 1 行で Claude に伝える
+ * UserPromptExpansion フック: /voice-reply:voice と /voice-reply:fullvoice を、声を選ぶ画面の mod（hooks/voice-pane.tsx）が
+ * 受けなかったときに受けて、画面を開けない理由を 1 行で Claude に伝える（2 つのコマンドは同じ画面なので、同じ 1 行を返す）
  *
- * hooks/hooks.json で UserPromptExpansion に matcher「^voice-reply:voice$」で登録する。ふだんは mod がこのコマンドを先に受けて
- * ペインを開くので、スキル（skills/voice/）もこのフックも動かない。ここに来るのは、フックは動くのに mod が動いていないとき
+ * hooks/hooks.json で UserPromptExpansion に matcher「^voice-reply:(voice|fullvoice)$」で登録する。ふだんは mod がこのコマンドを先に受けて
+ * ペインを開くので、スキル（skills/voice/、skills/fullvoice/）もこのフックも動かない。ここに来るのは、フックは動くのに mod が動いていないとき
  * （v2.1.333 より古い Claude Code。mod の仕組みがない版も、mod の仕組みはあっても ui.key を知らない版も、mod のファイルを読み込まない。
  * v2.1.333 から v2.1.336 は mod を読み込むが、画面に要る機能が足りないので、mod が開く前に版を確かめて、ここと同じ 1 行を返す。
  * ほかに、組織の設定で mod を止めているとき）だけ。
