@@ -20,7 +20,7 @@
  *                               OS の声は、1 回目の list で声ごとに先に WAV に書いておく（voices/os-preview.js。say などは鳴り始めるまでに
  *                               約 2 秒かかるため）。エンジンの声は、作った 1 文目を取っておき、次からは作らずに鳴らす（voices/preview-cache.js）。
  *                               どちらも、先に起動しておいた再生のプロセスで鳴らす（lib/spare-players.js）
- *   { type: 'stop' }            今の試し聞きを止める（読み始める前なら読まない）。画面は、焦点が声のない所（検索欄、‹ 戻る）に移ったときに送る。
+ *   { type: 'stop' }            今の試し聞きを止める（読み始める前なら読まない）。画面は、焦点が声のない所（検索欄、‹ Back）に移ったときに送る。
  *                               答えは、止めた試し聞きの preview の答え（stopped か skipped）だけ
  *   { type: 'nearby', voices }  焦点の近くの声（voice の配列。すぐ下、すぐ上、2 つ下、2 つ上の順）。焦点が止まっていて、エンジンが空いているときに、
  *                               この順に、エンジンの声の試し聞きを裏で用意しておく（voices/preview-prefetch.js）。画面は、焦点が動いたときと、
@@ -72,7 +72,7 @@
  *                                                    speakerName, styleId }。エンジンの声の一覧に見つからなければ null）。name は声の名前
  *                                         cancelled  取り消した
  *                                         failed     入れられなかった。reason は失敗の種類（hub/installer.js の InstallFailure。画面は、これで
- *                                                    英語の状態の言葉を決める）、message は、そのかっこの中に出す日本語
+ *                                                    英語の状態の言葉を決める）、message は、その「 - 」のあとに出す英語（詳しくと、次にすること）
  *                                       done と failed の recordError は、入れた記録を書こうとして書けなかったときの理由か null。
  *                                       done、cancelled、failed の leftover は、DL の途中のファイルを消せなかったときの、そのパスか null
  *   { type: 'done' }                    save か close の片付けが終わった。このあと係は終わる
@@ -142,7 +142,13 @@ function previewText(name) {
 }
 
 /** 読み上げをオンにしたことを知らせる 1 行（文ではなく、ターミナルの表示の形。声を選ぶ画面の 1 行の知らせにそろえ、「見出し: 中身」と書く） */
-const ENABLED_NOTICE = '読み上げ: オフ → オン';
+const ENABLED_NOTICE = 'Speech: off → on';
+
+/**
+ * 一覧にない声を試し聞きか保存しようとしたときの失敗（画面の 1 行の知らせ。英語の「何が起きたか - 詳しく. 次にすること.」の形。
+ * 声を入れる失敗（install）の文は、画面が「✖ Install failed - 」のあとに出すので、「詳しく. 次にすること.」だけを書く）
+ */
+const NOT_LISTED_MESSAGE = 'Not in the list - the engine is not running, or the voice was removed. Reopen.';
 
 /**
  * 一覧の、エンジンごとの状態
@@ -399,7 +405,7 @@ class VoicePicker {
         await this.close();
         return;
       default:
-        this.#error(typeof message?.type === 'string' ? message.type : null, '知らない命令');
+        this.#error(typeof message?.type === 'string' ? message.type : null, 'Unknown request - the helper may be older than the picker. Close and reopen.');
     }
   }
 
@@ -545,7 +551,7 @@ class VoicePicker {
     }
     const found = this.#find(voice);
     if (found === null) {
-      this.#error('preview', '一覧にない声 (エンジンが動いていない、その声がない)');
+      this.#error('preview', NOT_LISTED_MESSAGE);
       return;
     }
     const text = previewText(found.osVoice === undefined ? found.speaker.name : found.osVoice.spokenName);
@@ -572,7 +578,7 @@ class VoicePicker {
     const models = this.#withHub ? (this.#hub.models ?? []) : [];
     const url = findSampleUrl(models, voice.model, voice.style, process.platform);
     if (url === null) {
-      this.#error('preview', '一覧にない声 (AivisHub の一覧にない、試し聞きの音声がない)');
+      this.#error('preview', 'No preview - not in the AivisHub list, or it has no sample. Reopen.');
       return;
     }
     const makeVoice = () =>
@@ -592,7 +598,7 @@ class VoicePicker {
    */
   #nearby(voices) {
     if (!Array.isArray(voices)) {
-      this.#error('nearby', 'voices が配列でない');
+      this.#error('nearby', 'Invalid request - voices is not an array. Close and reopen.');
       return;
     }
     const items = [];
@@ -611,22 +617,22 @@ class VoicePicker {
 
   /**
    * AivisHub の声を入れ始める（hub/installer.js。待たない）。fullvoice の形でない、入れている途中、一覧にない声は、error で答える
-   * （画面は、message を「✖ Install failed (…)」のかっこの中に出すので、かっこを使わずに、理由と次にすることを書く）。
+   * （画面は、message を「✖ Install failed - 」のあとに出すので、英語の「詳しく. 次にすること.」だけを書く）。
    * 進み具合と結果は install の答えで返す
    */
   #startInstall(voice) {
     if (this.#finishing) return;
     if (!this.#withHub) {
-      this.#error('install', 'この画面では声を入れられない。/voice-reply:fullvoice で開く');
+      this.#error('install', 'this picker cannot install voices. Open it with /voice-reply:fullvoice.');
       return;
     }
     if (this.#install !== null) {
-      this.#error('install', '声を入れている途中。入れられるのは 1 度に 1 つ');
+      this.#error('install', 'another voice is being installed; one at a time. Wait for it to finish.');
       return;
     }
     const known = voice?.engine === HUB && (this.#hub.models ?? []).some((model) => model.uuid === voice.model);
     if (!known || this.#engines.get(HUB_ENGINE.name).state !== EngineState.READY) {
-      this.#error('install', 'AivisHub の一覧にない声か、エンジンが動いていない。開き直す');
+      this.#error('install', 'not in the AivisHub list, or the engine is not running. Reopen.');
       return;
     }
     const run = { voice, abort: new AbortController(), done: null };
@@ -699,12 +705,12 @@ class VoicePicker {
   /** 選んだ声を書く。書けなかったときは、error で答えて、画面を開いたままにする */
   async #save(voice) {
     if (this.#install !== null) {
-      this.#error('save', '声を入れている途中 (入れ終わるか、やめてから決める)');
+      this.#error('save', 'Cannot pick while installing - a voice is being installed. Pick after it finishes or is cancelled.');
       return;
     }
     const found = this.#find(voice);
     if (found === null) {
-      this.#error('save', '一覧にない声 (エンジンが動いていない、その声がない)');
+      this.#error('save', NOT_LISTED_MESSAGE);
       return;
     }
     this.#finishing = true;
@@ -727,7 +733,7 @@ class VoicePicker {
       if (!wasEnabled) setEnabled(this.#dataDir, true);
     } catch (err) {
       this.#finishing = false;
-      this.#error('save', `書けなかった (${err.message})`);
+      this.#error('save', `Could not save - ${err.message}. Check that the data folder is writable.`);
       return;
     }
     // 書けたら、裏の用意はそれ以上始めない（書けなかったときは、画面を開いたままなので続ける）
@@ -785,7 +791,7 @@ async function main() {
     writeLine({
       type: 'error',
       request: null,
-      message: dataDir ? 'この OS では、声を選べない' : 'Claude Code からプラグインのデータフォルダが渡されなかった',
+      message: dataDir ? 'Unsupported OS - voices cannot be picked on this OS.' : 'No data folder - Claude Code did not pass the plugin data folder. Update Claude Code.',
     });
     return;
   }
@@ -807,7 +813,7 @@ async function main() {
     if (line.trim() === '') continue;
     const message = parseLine(line);
     if (message === null) {
-      writeLine({ type: 'error', request: null, message: '1 行の JSON として読めない' });
+      writeLine({ type: 'error', request: null, message: 'Unreadable request - not one line of JSON. Close and reopen.' });
       continue;
     }
     await picker.handle(message);

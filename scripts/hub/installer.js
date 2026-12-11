@@ -16,7 +16,7 @@
  *     target       入れた声の、焦点を置く話者とスタイル（{ speakerUuid, styleName }。styleIndex のスタイル。見つからなければ null）
  *     name         入れた声の名前（AivisHub のモデルの名前）
  *     reason       失敗の種類（InstallFailure）。画面は、これで英語の状態の言葉を決める（hooks/voice-pane-logic.ts の INSTALL_FAILURE_LABELS）
- *     message      画面の状態の行の、かっこの中に出す日本語（何が起きたかと、次にすること）
+ *     message      画面の失敗の行の「✖ （何が起きたか） - 」のあとに出す英語（詳しくと、次にすること。「詳しく. 次にすること.」の形）
  *     recordError  入れた記録を書こうとして、書けなかったときの理由。書かなかった、書けたときは null
  *     leftover     DL の途中のファイルを消せなかったときの、そのパス。消せたとき、なかったときは null
  *   partialFileOf(dataDir, uuid)  DL の途中のファイルのパス（係が、シグナルで終わるときに消す）。UUID の形でなければ投げる
@@ -55,7 +55,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { DownloadErrorKind, STALL_TIMEOUT_MS, downloadFile } = require('../lib/download');
+const { DownloadErrorKind, STALL_TIMEOUT_MS, downloadFile, retryAfterSeconds } = require('../lib/download');
 const { getHubDir } = require('../lib/paths');
 const { freeSpace } = require('../engines/platforms');
 const { formatGb } = require('../engines/installer');
@@ -147,7 +147,8 @@ const InstallFailure = Object.freeze({
 });
 
 /**
- * 使う人に見せる失敗。reason は InstallFailure、message は画面のかっこの中に出す日本語（何が起きたかと、次にすること）。
+ * 使う人に見せる失敗。reason は InstallFailure、message は画面の失敗の行の「✖ （何が起きたか） - 」のあとに出す英語（詳しくと、
+ * 次にすること。やり直しは、もう一度 Enter を押せばできるので try again と書き、Enter とは書かない。外から来た文はそのまま入れる）。
  * maybeInstalled は、エンジンに声が入ったかもしれないか（POST を送ったあとで、答えが分からなかった。入れた記録を書く）
  */
 class HubInstallError extends Error {
@@ -167,7 +168,7 @@ class CancelledError extends Error {}
  */
 function partialFileOf(dataDir, uuid) {
   if (!UUID_PATTERN.test(String(uuid))) {
-    throw new HubInstallError(InstallFailure.INVALID_MODEL, '声の UUID の形が違う。AivisHub の一覧の答えの形が変わったので、入れない');
+    throw new HubInstallError(InstallFailure.INVALID_MODEL, 'malformed voice UUID; the AivisHub list format may have changed. Update the plugin.');
   }
   return path.join(getHubDir(dataDir), `${uuid}.aivmx.download`);
 }
@@ -183,7 +184,7 @@ function throwIfCancelled(signal) {
  */
 function timeoutOrCancel(signal, ms) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error(`${ms / 1000} 秒たっても答えなかった`)), ms);
+  const timer = setTimeout(() => controller.abort(new Error(`no response in ${ms / 1000}s`)), ms);
   const cancel = () => controller.abort();
   signal?.addEventListener('abort', cancel, { once: true });
   if (signal?.aborted) controller.abort();
@@ -202,10 +203,19 @@ function localEngineUrl(engine, env) {
   if (!LOCAL_HOSTS.has(new URL(url).hostname)) {
     throw new HubInstallError(
       InstallFailure.REMOTE_ENGINE,
-      `エンジンの URL ${url} がこの PC でない。VOICE_REPLY_${engine.voice.envPrefix}_URL を消すか、127.0.0.1 か localhost にする`,
+      `engine URL ${url} is not on this PC. Unset VOICE_REPLY_${engine.voice.envPrefix}_URL or use 127.0.0.1 or localhost.`,
     );
   }
   return url;
+}
+
+/**
+ * AivisHub が 2xx でない答えを返したときの、詳しくと次にすること。429 で Retry-After から待つ秒数が分かれば、その秒数を出す
+ * （声の情報を取るときと、DL のときの両方）
+ */
+function httpFailureMessage(status, retryAfter) {
+  const seconds = status === 429 ? retryAfterSeconds(retryAfter) : null;
+  return `HTTP ${status}. ${seconds === null ? 'Try again later.' : `Retry in ${seconds}s.`}`;
 }
 
 /**
@@ -215,25 +225,30 @@ function localEngineUrl(engine, env) {
  */
 async function fetchModelFile(hub, uuid, signal) {
   let body;
+  // 2xx でない答え（状態の番号と Retry-After）。ネットワークの失敗と分けて、文を作る
+  let failed = null;
   const wait = timeoutOrCancel(signal, DETAILS_TIMEOUT_MS);
   try {
     const response = await fetch(`${hub.apiUrl}/aivm-models/${encodeURIComponent(uuid)}`, { signal: wait.signal });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    body = await response.json();
+    if (response.ok) {
+      body = await response.json();
+    } else {
+      failed = { status: response.status, retryAfter: response.headers.get('retry-after') };
+      // 失敗の答えの本文は読まずに捨てる（つないだ線を放す）
+      await response.body?.cancel();
+    }
   } catch (err) {
     throwIfCancelled(signal);
-    throw new HubInstallError(
-      InstallFailure.FETCH,
-      `AivisHub の声の情報を取れなかった: ${err.cause?.message ?? err.message}。ネットワークを確かめて、もう一度 Enter`,
-    );
+    throw new HubInstallError(InstallFailure.FETCH, `${err.cause?.message ?? err.message}. Check your network and try again.`);
   } finally {
     wait.clear();
   }
+  if (failed !== null) throw new HubInstallError(InstallFailure.FETCH, httpFailureMessage(failed.status, failed.retryAfter));
   const files = (body?.model_files ?? []).filter((file) => file.model_type === 'AIVMX');
-  if (files.length === 0) throw new HubInstallError(InstallFailure.NO_AIVMX, 'AivisHub に、エンジンに入れられる形のファイルがない');
+  if (files.length === 0) throw new HubInstallError(InstallFailure.NO_AIVMX, 'AivisHub has no file the engine can install. Pick another voice.');
   const file = files.reduce((best, item) => (isNewerVersion(item.version, best.version) ? item : best));
   if (!SHA256_PATTERN.test(String(file.checksum)) || !Number.isInteger(file.file_size) || file.file_size <= 0) {
-    throw new HubInstallError(InstallFailure.INVALID_MODEL, 'AivisHub の答えの checksum が 64 桁の 16 進でないか、大きさがない');
+    throw new HubInstallError(InstallFailure.INVALID_MODEL, 'AivisHub returned no valid SHA-256 checksum or size. Try again later.');
   }
   return {
     name: String(body.name),
@@ -252,34 +267,39 @@ function checkFreeSpace(dataDir, size) {
   const needed = size * 2;
   const free = freeSpace(dataDir);
   if (free === null) {
-    throw new HubInstallError(InstallFailure.DISK_CHECK, 'ディスクの空きを確かめられなかった。Node.js が 18.15 より古いときは確かめられないので、新しくする');
+    throw new HubInstallError(InstallFailure.DISK_CHECK, 'needs Node.js 18.15 or later. Update Node.js.');
   }
   if (free < needed) {
     throw new HubInstallError(
       InstallFailure.DISK_SPACE,
-      `今の空きは ${formatGb(free)}、要るのは DL したファイルとエンジンの置き場の分で ${formatGb(needed)} 以上。空きを作って、もう一度 Enter`,
+      `${formatGb(free)} free, ${formatGb(needed)} needed. Free up space and try again.`,
     );
   }
 }
 
+/** DL の転送の失敗（lib/download.js の redirect）ごとの、詳しく（英語） */
+const REDIRECT_DETAILS = {
+  noLocation: (err) => `HTTP ${err.status} redirect without a Location header`,
+  notHttps: (err) => `redirected to a non-HTTPS URL (${err.protocol})`,
+  tooMany: (err) => `more than ${err.limit} redirects`,
+};
+
 /**
- * DL の部品（lib/download.js）の失敗の種類ごとの、失敗の種類（InstallFailure）と、画面のかっこの中に出す日本語。
+ * DL の部品（lib/download.js）の失敗の種類ごとの、失敗の種類（InstallFailure）と、画面の失敗の行に出す英語（HubInstallError の message）。
+ * lib/download.js の reason の日本語は使わない（エンジンの配布物の文のため。種類ごとの値から作る）。
  * 取り消した（aborted）ときは、ここに来ない（CancelledError にする）
  */
 const DOWNLOAD_FAILURES = {
-  [DownloadErrorKind.HTTP]: (err) => [InstallFailure.DOWNLOAD, `AivisHub の答えが HTTP ${err.status}。しばらくしてから、もう一度 Enter`],
-  [DownloadErrorKind.REDIRECT]: (err) => [InstallFailure.DOWNLOAD, `${err.reason}。しばらくしてから、もう一度 Enter`],
-  [DownloadErrorKind.STALLED]: () => [
-    InstallFailure.DOWNLOAD_TIMEOUT,
-    `${STALL_TIMEOUT_MS / 1000} 秒のあいだ何も届かなかった。ネットワークを確かめて、もう一度 Enter`,
+  [DownloadErrorKind.HTTP]: (err) => [InstallFailure.DOWNLOAD, httpFailureMessage(err.status, err.retryAfter)],
+  [DownloadErrorKind.REDIRECT]: (err) => [InstallFailure.DOWNLOAD, `${REDIRECT_DETAILS[err.redirect](err)}. Try again later.`],
+  [DownloadErrorKind.STALLED]: () => [InstallFailure.DOWNLOAD_TIMEOUT, `no data for ${STALL_TIMEOUT_MS / 1000}s. Check your network and try again.`],
+  [DownloadErrorKind.NETWORK]: (err) => [InstallFailure.DOWNLOAD, `${err.reason}. Check your network and try again.`],
+  [DownloadErrorKind.SIZE]: (err) => [InstallFailure.SIZE, `got ${err.actual} bytes, expected ${err.expected}. Try again.`],
+  [DownloadErrorKind.DISK_FULL]: () => [InstallFailure.DISK_FULL, 'the disk filled up during the download. Free up space and try again.'],
+  [DownloadErrorKind.WRITE]: (err) => [
+    InstallFailure.WRITE,
+    `${err.noProgress ? 'a write made no progress' : err.reason}. Check that the data folder is writable.`,
   ],
-  [DownloadErrorKind.NETWORK]: (err) => [InstallFailure.DOWNLOAD, `${err.reason}。ネットワークを確かめて、もう一度 Enter`],
-  [DownloadErrorKind.SIZE]: (err) => [
-    InstallFailure.SIZE,
-    `DL したのは ${err.actual} バイト、AivisHub の答えは ${err.expected} バイト。もう一度 Enter`,
-  ],
-  [DownloadErrorKind.DISK_FULL]: () => [InstallFailure.DISK_FULL, 'DL の途中で、ディスクの空きがなくなった。空きを作って、もう一度 Enter'],
-  [DownloadErrorKind.WRITE]: (err) => [InstallFailure.WRITE, `DL したファイルを書けなかった: ${err.reason}。データフォルダに書き込めるかを確かめる`],
 };
 
 /** 4 と 5. DL して、大きさと checksum を照らす。取り消したら CancelledError、失敗したら HubInstallError を投げる */
@@ -308,7 +328,7 @@ async function downloadModel(hub, uuid, file, partial, signal, onProgress) {
   }
   onProgress({ step: InstallStep.VERIFYING, downloaded, total: file.size });
   if (sha256 !== file.checksum) {
-    throw new HubInstallError(InstallFailure.CHECKSUM, 'DL したファイルの SHA-256 が、AivisHub の答えと違う。DL の途中で壊れたか、差し替えられた。もう一度 Enter');
+    throw new HubInstallError(InstallFailure.CHECKSUM, 'the file may be corrupted. Try again.');
   }
 }
 
@@ -339,23 +359,26 @@ async function postToEngine(engineUrl, uuid, partial) {
     if (err.name === 'TimeoutError') {
       throw new HubInstallError(
         InstallFailure.INSTALL_TIMEOUT,
-        `${INSTALL_TIMEOUT_MS / 60000} 分たってもエンジンが答えなかった。入ったかもしれないので、しばらくしてから開き直して確かめる`,
+        `no response in ${INSTALL_TIMEOUT_MS / 60000} min. It may be installed; reopen to check.`,
         { maybeInstalled: true },
       );
     }
     const reason = err.cause?.message ?? err.message;
     if (NOT_SENT_CODES.has(err.cause?.code)) {
-      throw new HubInstallError(InstallFailure.INSTALL, `エンジンにつながらなかった: ${reason}。エンジンが動いているかを確かめる`);
+      throw new HubInstallError(InstallFailure.INSTALL, `cannot reach the engine: ${reason}. Check that it is running.`);
     }
     throw new HubInstallError(
       InstallFailure.INSTALL,
-      `エンジンの答えが途中で切れた: ${reason}。入ったかもしれないので、開き直して確かめる`,
+      `the engine's response was cut off: ${reason}. It may be installed; reopen to check.`,
       { maybeInstalled: true },
     );
   }
   if (response.ok) return;
   const detail = await detailOf(response);
-  throw new HubInstallError(InstallFailure.INSTALL, detail === null ? `エンジンが HTTP ${response.status} を返した` : `エンジンが HTTP ${response.status} を返した: ${detail}`);
+  throw new HubInstallError(
+    InstallFailure.INSTALL,
+    detail === null ? `engine returned HTTP ${response.status}. Try again.` : `engine returned HTTP ${response.status}: ${detail}`,
+  );
 }
 
 /** /speakers の話者の UUID の集まり。取れなければ null */
@@ -381,7 +404,7 @@ async function waitForSpeakers(engineUrl, speakers) {
   }
   throw new HubInstallError(
     InstallFailure.NOT_LISTED,
-    `エンジンは入れたと答えたが、${SPEAKERS_TIMEOUT_MS / 1000} 秒たっても声の一覧に出なかった。エンジンを起動し直して、開き直す`,
+    `not in the voice list after ${SPEAKERS_TIMEOUT_MS / 1000}s. Restart the engine and reopen.`,
   );
 }
 
@@ -456,7 +479,7 @@ async function installHubModel({ uuid, styleIndex, engine, env, dataDir, signal,
     const leftover = removePartial(partial);
     if (err instanceof CancelledError) return { outcome: 'cancelled', leftover };
     if (err instanceof HubInstallError) return { outcome: 'failed', reason: err.reason, message: err.message, recordError, leftover };
-    return { outcome: 'failed', reason: InstallFailure.UNEXPECTED, message: `思いがけない失敗: ${err.message}。もう一度 Enter`, recordError, leftover };
+    return { outcome: 'failed', reason: InstallFailure.UNEXPECTED, message: `unexpected error: ${err.message}. Try again.`, recordError, leftover };
   }
 }
 

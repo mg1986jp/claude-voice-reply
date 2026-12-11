@@ -17,11 +17,12 @@
 'use strict';
 
 /**
- * 画面を開けない理由の 1 行。スキルが言い換えずにユーザーに見せる。画面の 1 行の知らせと同じ「見出し: 中身 (補足)」の形
- * （どちらの理由で mod が動いていないかは、フックからは分からないので、多いほう（古い版）を先に書き、もう 1 つを補足に書く）
+ * 画面を開けない理由の 1 行。スキルが言い換えずにユーザーに見せる。hooks/voice-pane-logic.ts の TOO_OLD_LINE と同じ文
+ * （英語の「何が起きたか - 次にすること.」の形。どちらの理由で mod が動いていないかは、フックからは分からないので、多いほう（古い版）を
+ * 先に書き、もう 1 つをあとに書く）
  */
 const MESSAGE =
-  '声を選ぶ画面: Claude Code v2.1.337 以上が要る (claude update で新しくする、新しくしても開けないときは組織の設定で mod が止められている)';
+  "Voice picker: requires Claude Code v2.1.337 or later - run claude update. If it still won't open, your organization may have disabled mods.";
 
 process.stdout.write(JSON.stringify({
   hookSpecificOutput: { hookEventName: 'UserPromptExpansion', additionalContext: MESSAGE },

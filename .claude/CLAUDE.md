@@ -86,22 +86,29 @@ README の「読み上げの時間の上限」にある上限（読み終わる�
 
 ## 画面に出す文
 
-使う人が目にする文（声を選ぶ画面、ターミナルに出す1行、README）の決まり。2026-12-11 に持ち主と決めた（#78、#81）。同じ指摘を繰り返さないために書く。
+使う人が目にする文（声を選ぶ画面、ターミナルに出す1行、README）の決まり。2026-12-11 と 2026-12-12 に持ち主と決めた（#78、#81）。同じ指摘を繰り返さないために書く。
+
+- **声を選ぶ画面の文は、英語の短い形にする**（2026-12-12 に、持ち主が画面の文を1つずつ見て決めた）
+  - 対象：画面の作りの文（欄の見出しの名前、見出しの下の案内、絞り込みの欄とボタン、声の情報の「Size:」「License:」、下の案内、一覧の上の知らせ、状態の行、失敗の行、ボタン）と、画面の外に出る文（ペインの題名、声を決めたあとの知らせ、開けないときの1行。`scripts/voice-fallback.js` の1行は、`TOO_OLD_LINE` と同じ文にそろえる）
+  - 例：`AivisHub voices`、`Run /voice-reply:setup status`、`Filter by name`、`↑↓ to select · Enter to open · Esc to close`、`Loading…`、`Voice: まお (ノーマル)`。Desktop と VS Code では、Esc の所を `‹ Back` にし、ボタンの言葉と案内の言葉を重ねない（`Agree and install · ‹ Back to go back`）
+  - 失敗の文は「何が起きたか - 詳しく. 次にすること.」の形にする（例：`✖ Download failed - HTTP 429. Retry in 30s.`、`Voice list: helper stopped. Close and reopen.`）。やり直しは、もう一度 Enter を押せばできるので `try again` と書き、行の中に Enter とは書かない。エンジンが返した理由やネットワークの失敗の理由など、外から来た文はそのまま入れる。声を入れる失敗の「何が起きたか」は画面の `INSTALL_FAILURE_LABELS` が出すので、係（`scripts/hub/installer.js` の message、`scripts/voice-picker.js` の install の error）は「詳しく. 次にすること.」だけを書く
+  - AivisHub が 429 を返したら、答えの Retry-After（秒数か HTTP の日付。`scripts/lib/download.js` の `retryAfterSeconds()`）から待つ秒数を出す（`Retry in 30s.`）。分からなければ `Try again later.`
+  - 失敗の行の下に足す行（入れた記録を書けなかった、途中のファイルを消せなかった、声の一覧に見つからない）は、`!` の印の黄色（warning）にし、赤の ✖ の失敗の行と見分ける
+  - **日本語のまま残すもの**：欄の見出しに添えるかっこの中の言葉（`ENGINE_NOTES`、`OS_NOTES`、`HUB_NOTES`、「使える声がない」、「DL された回数の多い順」）、声の行の右の印（「試し聞きなし」「営利目的では使えない」「条件あり」）、AivisHub の声のスタイルの一覧の「営利目的では使えない」「条件あり (下の要点を守る)」と要点の行と Custom の行（`UNKNOWN_CUSTOM_LINE`）、声とスタイルの名前、ライセンスの画面の見出しと全文、試し聞きで読む文
+  - 画面の文は、画面の側（`hooks/voice-pane-logic.ts` の定数と表）に置き、2か所に同じ文を書かない
 
 - **状態を表す短い行は、英語の短い形と印にする**：進み具合、終わった、取り消した、失敗した、の行
   - 印は、入れ終えたときが ✔、取り消したときと失敗したときが ✖、途中は回る印（`hooks/voice-pane-logic.ts` の `spinnerFrame()`。エンジンの起動のときと同じ間隔で回す）
   - 回る印は、行の頭に付ける。終わったら消して、文字を左に詰める（印の分の幅を空けておかない）。状態の行（`⠋ Downloading …`）も、欄の見出しで起動や一覧の読み込みの途中に回す印（`⠋ AivisSpeech`。`loadingPrefix()`）も同じ。ターミナルでは、回る印を頭に付ける形が多いため（2026-12-12 に持ち主と決めた）
   - 途中の状態の行は、いつも1行にし、段が進むたびに書き換える（`⠋ Downloading 120 MB / 251 MB` → `⠋ Verifying checksum` → `⠋ Installing to engine (cannot cancel)`）。終わった段を ✔ で残して行を増やさない（行が増えるたびに、ほかの行が動くため）。結果の行も、同じ1行の場所に出す
-  - 言葉は、ターミナルでよく見る短い英語にする。例：`⠋ Downloading 120 MB / 251 MB`、`✔ Installed まお (Enter to select)`、`✖ Cancelled`、`✖ Download failed (ネットワークを確かめて、もう一度 Enter)`
-  - かっこの中の理由と、次にすることは、日本語で書く。かっこの中に、かっこを重ねない（係とエンジンの文を入れるときも、「。」や「:」でつなぐ）
-  - 色は、入れ終えたとき（✔ の結果）が緑（success）、取り消したときと失敗したとき（✖）が赤（error）、途中の段は薄い字（dim）
+  - 言葉は、ターミナルでよく見る短い英語にする。例：`⠋ Downloading 120 MB / 251 MB`、`✔ Installed まお (Enter to select)`、`✖ Cancelled`、`✖ Download failed - HTTP 503. Try again later.`
+  - 色は、入れ終えたとき（✔ の結果）が緑（success）、取り消したときと失敗したとき（✖）が赤（error）、結果の下に足す行（!）が黄色（warning）、途中の段は薄い字（dim）
   - 色が出ない画面（Desktop、VS Code）でも、✔ と ✖ の印で状態が分かるようにする
   - 状態の行の場所は、ライセンスの画面では一番下のキーの案内のすぐ下（`paneLayout()` の `foot`）。空行は挟まず、notes もその下に続ける。全文を読む → 案内を見て Enter か Esc を押す → その結果がすぐ下に出る、と読む順と起きる順をそろえるため（2026-12-12 に持ち主と決めた）
   - 状態の行は、出ているときだけ描き、場所を空けておかない（見出しの下に空けておいた場所が、Enter の前は穴のように見えたため）。出ている間は、その分だけ全文をスクロールする所が狭くなってよい
   - ほかの画面（入れ終えて移るスタイルの一覧の `✔ Installed …` など）では、見出しのすぐ下の塊に出す。見出し、状態の行、中身（検索欄と一覧の行、ライセンスの全文）の塊の間に、空行を1行ずつ入れる（状態の行がなければ、見出しと中身の間に1行）（`headLines()`）
-  - 状態の行でない文（見出し、キーの案内、ライセンスの全文、「見出し: 中身」の形の知らせ）は、日本語のまま
 - **日本語の文では、ダウンロードを「落とす」ではなく「DL」と書く**：例「DL された回数の多い順」「DL の途中のファイル」
-- **前から残っている文は、#81 で見直す**：`/voice-reply:setup` の文（`scripts/engines/installer.js` の SetupError、`setup-text.js`）や、README の「落とす」など。それまでは、新しく書く文と、直す文にだけ、この決まりを当てる
+- **声を選ぶ画面と、その画面の外に出る文のほかは、#81 で見直す**：`/voice-reply:setup` と `/voice-reply:toggle` の文（`scripts/engines/installer.js` の SetupError、`setup-text.js`）、セッションの始めの知らせ、README の「落とす」など。それまでは日本語のままにし、新しく書く文と、直す文にだけ、この決まりを当てる
 
 ## 手元で試す
 

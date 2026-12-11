@@ -8,7 +8,9 @@
  *       signal        外から途中でやめるための AbortSignal（AivisHub の声を落としている途中の Esc）。なくてもよい
  *
  * 失敗はどれも DownloadError（kind が DownloadErrorKind のどれか）で投げる。使う人に見せる文は、使う側が kind から決める
- * （エンジンの配布物と AivisHub の声で、何を確かめれば直るかが違うため）。
+ * （エンジンの配布物と AivisHub の声で、何を確かめれば直るかが違うため。reason の日本語は、エンジンの配布物の文がそのまま使う。
+ * 英語の文を作る AivisHub の声は、reason の代わりに、種類ごとの値（redirect、noProgress など）から文を作る）。
+ *   retryAfterSeconds(value, now)  答えの Retry-After（秒数か HTTP の日付）を、待つ秒数にする。読めなければ null
  *
  * 落とす途中で STALL_TIMEOUT_MS のあいだ何も届かなければやめる。転送（3xx）は自分でたどり、転送先は https だけを許す
  * （fetch に任せると、https から http への転送もたどってしまう。落としたものは sha256 で照らすが、照らす前の中身も平文で流さない）。
@@ -28,13 +30,14 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /**
  * 落とすときの失敗の種類
- *   http       2xx でない答え（status）
- *   redirect   転送先が https でない、Location がない、転送が多すぎる（reason）
+ *   http       2xx でない答え（status。retryAfter は答えの Retry-After の値そのもの。なければ null）
+ *   redirect   転送先が https でない、Location がない、転送が多すぎる（reason。redirect はどれか：noLocation（status）、
+ *              notHttps（protocol）、tooMany（limit））
  *   stalled    STALL_TIMEOUT_MS のあいだ何も届かなかった
  *   network    つなげない、途中で切れた（reason。fetch の失敗の理由）
  *   size       落とした大きさが expectedSize と違う（actual、expected）
  *   diskFull   書く途中でディスクの空きがなくなった（ENOSPC）
- *   write      ほかの理由で書けない（reason）
+ *   write      ほかの理由で書けない（reason。noProgress は、1 回の書き込みで 1 バイトも進まなかったとき）
  *   aborted    外から渡した signal でやめた
  */
 const DownloadErrorKind = Object.freeze({
@@ -48,11 +51,12 @@ const DownloadErrorKind = Object.freeze({
   ABORTED: 'aborted',
 });
 
-/** 落とすときの失敗。kind は DownloadErrorKind。種類ごとの値（status、reason、actual、expected）を持つ */
+/** 落とすときの失敗。kind は DownloadErrorKind。種類ごとの値（status、retryAfter、reason、redirect、actual、expected など）を持つ */
 class DownloadError extends Error {
   /**
    * @param {string} kind  DownloadErrorKind のどれか
-   * @param {{ status?: number, reason?: string, actual?: number, expected?: number }} [details]
+   * @param {{ status?: number, retryAfter?: string | null, reason?: string, redirect?: string, protocol?: string, limit?: number,
+   *   noProgress?: boolean, actual?: number, expected?: number }} [details]
    */
   constructor(kind, details = {}) {
     super(`${kind}${details.reason === undefined ? '' : `（${details.reason}）`}`);
@@ -73,7 +77,7 @@ async function writeChunk(handle, chunk) {
       if (err.code === 'ENOSPC') throw new DownloadError(DownloadErrorKind.DISK_FULL);
       throw new DownloadError(DownloadErrorKind.WRITE, { reason: err.message });
     }
-    if (bytesWritten === 0) throw new DownloadError(DownloadErrorKind.WRITE, { reason: '1 回の書き込みで、1 バイトも進まなかった' });
+    if (bytesWritten === 0) throw new DownloadError(DownloadErrorKind.WRITE, { reason: '1 回の書き込みで、1 バイトも進まなかった', noProgress: true });
     written += bytesWritten;
   }
 }
@@ -85,18 +89,41 @@ async function fetchFollowing(url, signal, restartTimer) {
     const response = await fetch(current, { signal, redirect: 'manual' });
     restartTimer();
     if (!REDIRECT_STATUSES.has(response.status)) {
-      if (!response.ok) throw new DownloadError(DownloadErrorKind.HTTP, { status: response.status });
+      if (!response.ok) throw new DownloadError(DownloadErrorKind.HTTP, { status: response.status, retryAfter: response.headers.get('retry-after') });
       return response;
     }
     // 転送の答えの本文は読まずに捨てる（つないだ線を放す）
     await response.body?.cancel();
     const location = response.headers.get('location');
-    if (location === null) throw new DownloadError(DownloadErrorKind.REDIRECT, { reason: `HTTP ${response.status} で、転送先（Location）がない` });
+    if (location === null) {
+      throw new DownloadError(DownloadErrorKind.REDIRECT, { reason: `HTTP ${response.status} で、転送先（Location）がない`, redirect: 'noLocation', status: response.status });
+    }
     const next = new URL(location, current);
-    if (next.protocol !== 'https:') throw new DownloadError(DownloadErrorKind.REDIRECT, { reason: `転送先が https でない（${next.protocol}）` });
+    if (next.protocol !== 'https:') {
+      throw new DownloadError(DownloadErrorKind.REDIRECT, { reason: `転送先が https でない（${next.protocol}）`, redirect: 'notHttps', protocol: next.protocol });
+    }
     current = next.href;
   }
-  throw new DownloadError(DownloadErrorKind.REDIRECT, { reason: `転送が ${MAX_REDIRECTS} 回を超えた` });
+  throw new DownloadError(DownloadErrorKind.REDIRECT, { reason: `転送が ${MAX_REDIRECTS} 回を超えた`, redirect: 'tooMany', limit: MAX_REDIRECTS });
+}
+
+/** HTTP の日付の形（曜日の名前で始まる。IMF-fixdate、RFC 850、asctime のどれか） */
+const HTTP_DATE_PATTERN = /^[A-Za-z]{3,9},? /;
+
+/**
+ * 答えの Retry-After の値を、待つ秒数にする。秒数（数字だけ）ならその秒数、HTTP の日付なら now からの秒数（切り上げ。過ぎていれば 0）。
+ * ない、読めないときは null
+ * @param {string | null | undefined} value
+ * @param {number} [now]  今の時刻（ミリ秒）
+ * @returns {number | null}
+ */
+function retryAfterSeconds(value, now = Date.now()) {
+  const text = String(value ?? '').trim();
+  if (/^\d+$/.test(text)) return Number(text);
+  if (!HTTP_DATE_PATTERN.test(text)) return null;
+  // HTTP の日付は、いつも GMT。asctime の形は時間帯を書かないので、手元の時刻として読まないよう、GMT を足して読む
+  const at = Date.parse(/ GMT$/.test(text) ? text : `${text} GMT`);
+  return Number.isNaN(at) ? null : Math.max(0, Math.ceil((at - now) / 1000));
 }
 
 /** 落として handle に書き足し、sha256 で resolve する（ファイルの頭の説明） */
@@ -142,4 +169,4 @@ async function downloadFile(url, expectedSize, handle, { onBytes = () => {}, sig
   return hash.digest('hex');
 }
 
-module.exports = { STALL_TIMEOUT_MS, DownloadErrorKind, DownloadError, downloadFile };
+module.exports = { STALL_TIMEOUT_MS, DownloadErrorKind, DownloadError, downloadFile, retryAfterSeconds };

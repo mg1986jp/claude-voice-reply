@@ -8,14 +8,14 @@
  * - AivisHub の声は、声の一覧で Enter → スタイルの一覧、スタイルで Enter → ライセンスの画面と、同じ窓の中身を切り替え、Esc で 1 つ前に戻る。
  *   ライセンスの画面は行が焦点に入らないので、↑↓ と PageUp、PageDown を ui.key の action（pane:scrollDown など）に差し替えて、
  *   一覧をスクロールさせる（licenseKeyAction()）
- * - ライセンスの画面で Enter（ui.key の return。ほかの画面では、一番下の「同意して入れる」）を押すと、係に install を送り、一番下の
+ * - ライセンスの画面で Enter（ui.key の return。ほかの画面では、一番下の「Agree and install」）を押すと、係に install を送り、一番下の
  *   キーの説明のすぐ下に、今の段の 1 行を出して書き換えていく（係の install の答え。installLines()、layout.foot。出ているときだけ描き、
  *   その分だけ一覧のスクロールする所が狭くなる。印は、エンジンの起動のときと同じく回す）。DL している途中は
- *   Esc（ほかの画面では「‹ 戻る」）で cancel を送って取り消し、エンジンに渡している間は Esc を受け取って何もしない（取り消せない）。
+ *   Esc（ほかの画面では「‹ Back」）で cancel を送って取り消し、エンジンに渡している間は Esc を受け取って何もしない（取り消せない）。
  *   入れ終えたら、エンジンの声のスタイルの一覧に移り、ライセンスの画面を開いたスタイルに焦点を置く（そこで Enter を押せば、今までどおり
  *   声を決める）。取り消した、失敗したときは、ライセンスの画面のまま結果の行を出す（installOutcome()）。入れている途中に画面を閉じたときは、
  *   今までどおり close を送る（係が、DL している途中なら取り消し、渡している途中なら入れ終えてから片付ける）
- * - 一覧を切り替えるたび（Enter で進む、Esc か ‹ 戻る で戻る。voice と fullvoice のどちらも）に、係に stop を送って、鳴っている試し聞きを
+ * - 一覧を切り替えるたび（Enter で進む、Esc か ‹ Back で戻る。voice と fullvoice のどちらも）に、係に stop を送って、鳴っている試し聞きを
  *   止め、新しい一覧で焦点を置けたら、その行の声で試し聞きする（ライセンスの画面は焦点に入る行がないので、止めるだけ）。画面を閉じたときは
  *   close を送る（係は close を受けると、まず試し聞きを止める）
  * - キャラクターの一覧の一番上と、スタイルの一覧の見出し（名前）の下に、同じ検索欄を描く（searchOf()。スタイルの一覧は、スタイルの名前で
@@ -31,7 +31,7 @@
  *   スタイルか OS の声で Enter なら save、決めずに閉じたら close を送る。
  *   save と close のあとは、係が done を返して自分で終わるのを待ってから、係を閉じる（シグナルで止めると、エンジンを残す片付けが行われない）
  * - 上下の矢印と Esc は ui.key で受け取り、焦点を自分で動かす（一覧がペインに入りきらないと、上下の矢印がスクロールになるため）。
- *   ui.key はターミナルだけで起きるので、ほかの画面（Desktop、VS Code）では、スタイルの一覧の行の一番上（検索欄の下）に「‹ 戻る」を出す
+ *   ui.key はターミナルだけで起きるので、ほかの画面（Desktop、VS Code）では、スタイルの一覧の行の一番上（検索欄の下）に「‹ Back」を出す
  * - 一覧の行は全部描き、ターミナルでは overflowY="scroll" の Box に入れる。マウスのホイール、トラックパッド、PageUp などでは、
  *   Claude Code がその Box の中だけをスクロールする（検索欄、知らせ、キーの説明は動かない）。スクロールでは焦点が動かないので、
  *   焦点の印は元の行に残り（行が見えなくなれば、印も見えない）、試し聞きもしない。焦点が動くと、Claude Code が焦点の行を見える所までスクロールする
@@ -43,7 +43,7 @@
  * - ペインの幅は中身に合わせる（一番広い行の桁数。contentColumns()）。開くときに渡し、一覧や上の知らせや今の一覧が変わったら、同じ id で
  *   開き直して渡し直す（開いている id を開くと、2 つ目の画面は作らず、columns などを決め直す。横に並べているときだけ。上に開いているときは
  *   columns を使わない）。Claude Code が、ターミナルの幅の 45% までに収める。ターミナルの幅が変わったときも、同じ幅を渡し直して当て直させる
- * - 読み上げがオフのときに声を決めたら、係が返す 1 行（「読み上げ: オフ → オン」）を会話に出し、要約の指示（prompts/speak.md）を、
+ * - 読み上げがオフのときに声を決めたら、係が返す 1 行（「Speech: off → on」）を会話に出し、要約の指示（prompts/speak.md）を、
  *   次の返事のときに Claude が読む知らせとして渡す（そのセッションの始めにオフで、指示を受け取っていないため。toggle.js と同じ）
  * - Claude Code が v2.1.333 より古いと、このファイルは読み込まれない（mod の仕組みがあっても ui.key を知らない版は、読み込むときの検査で
  *   ファイルごと断る）。そのときは、代わりのフック（scripts/voice-fallback.js）とスキルが、版を上げる案内の 1 行を返す。
@@ -334,7 +334,7 @@ export const register: Register = on => {
     // 描く key は、行の key に一覧の中の位置を付けたもの（drawnKey() の説明）
     const keyOf = (row: FocusRow, index: number) => positionKey(row.key, index)
 
-    // スタイルの一覧と ‹ 戻る。右の端に、選んでいるスタイルの ✓（ターミナルの「成功」と同じ緑）を描く
+    // スタイルの一覧と ‹ Back。右の端に、選んでいるスタイルの ✓（ターミナルの「成功」と同じ緑）を描く
     const button = (row: FocusRow, index: number, label: string, right: string) => (
       <Button key={keyOf(row, index)} label={label} onPress={() => press($, row)}>
         <Box flexDirection="row" justifyContent="space-between" width="100%">
@@ -738,7 +738,7 @@ async function sendTo(
   }
 }
 
-/** 焦点が key に移ったことを係に知らせる。声の行なら試し聞きし、声のない所（検索欄、‹ 戻る）なら、読んでいる試し聞きを止める */
+/** 焦点が key に移ったことを係に知らせる。声の行なら試し聞きし、声のない所（検索欄、‹ Back）なら、読んでいる試し聞きを止める */
 async function sendPreview($: EngineInterface, key: string): Promise<void> {
   const h = helper
   const now = drawn
@@ -800,7 +800,7 @@ async function goBack($: EngineInterface): Promise<void> {
 }
 
 /**
- * 一覧を切り替える（Enter で進む、Esc か ‹ 戻る で戻る）。鳴っている試し聞きをすぐに止め（係の stop）、新しい一覧で焦点を focusKey の行に
+ * 一覧を切り替える（Enter で進む、Esc か ‹ Back で戻る）。鳴っている試し聞きをすぐに止め（係の stop）、新しい一覧で焦点を focusKey の行に
  * 置けたら、その行の声で試し聞きする（previewOnArrival()）。focusKey が null の一覧（ライセンスの画面。焦点に入る行がない）は、止めるだけで、
  * 前の一覧でスクロールした所から始まらないよう、一番上を見せる
  */
@@ -842,7 +842,7 @@ async function previewOnArrival($: EngineInterface, key: string, switches: numbe
 async function press($: EngineInterface, row: FocusRow): Promise<void> {
   const action = pressAction(row, await read($, voices))
   const state = await read($, pane)
-  // 声を入れている途中は、「‹ 戻る」で取り消す（取り消せるときだけ）。ほかのボタンは何もしない
+  // 声を入れている途中は、「‹ Back」で取り消す（取り消せるときだけ）。ほかのボタンは何もしない
   if (state.phase === 'installing') {
     if (action.kind === 'back' && canCancelInstall(state)) await cancelInstall($)
     return
@@ -863,7 +863,7 @@ async function press($: EngineInterface, row: FocusRow): Promise<void> {
 }
 
 /**
- * ライセンスの画面の声を入れ始める（Enter か「同意して入れる」）。係の答えが来る前から、DL している途中として出す（stateAfterInstallStart()）。
+ * ライセンスの画面の声を入れ始める（Enter か「Agree and install」）。係の答えが来る前から、DL している途中として出す（stateAfterInstallStart()）。
  * 進み具合と結果は、係の install の答えで受ける（onInstallAnswer()）
  */
 async function startInstall($: EngineInterface): Promise<void> {
@@ -909,7 +909,7 @@ async function setQuery($: EngineInterface, value: string): Promise<void> {
   await update($, pane, (state): PaneState => withSearch(state, value))
 }
 
-/** 検索欄で Enter。絞り込んだ一覧の最初の行（‹ 戻る を除く）に焦点を移す */
+/** 検索欄で Enter。絞り込んだ一覧の最初の行（‹ Back を除く）に焦点を移す */
 async function submitQuery($: EngineInterface, value: string): Promise<void> {
   await setQuery($, value)
   const key = firstFocusKey(viewRows(await read($, pane), await read($, voices), true))

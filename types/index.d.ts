@@ -104,8 +104,8 @@ export type PaneInstallProgress = { state: 'downloading' | 'verifying' | 'instal
  * 声を入れる処理の、一覧の上に出す状態。入れている途中は進み具合（PaneInstallProgress）で、終わったら結果を持つ
  *   installed  入れ終えた（name は声の名前）
  *   cancelled  取り消した
- *   failed     失敗した（reason は失敗の種類で、英語の状態の言葉を決める。message は、かっこの中に出す日本語の理由と、次にすること）
- * notes は、結果の下に出す日本語の 1 行（入れた記録を書けなかった、途中のファイルを消せなかったなど）
+ *   failed     失敗した（reason は失敗の種類で、英語の状態の言葉を決める。message は、「 - 」のあとに出す英語の詳しくと、次にすること）
+ * notes は、結果の下に ! の印で足す英語の 1 行（入れた記録を書けなかった、途中のファイルを消せなかったなど）
  */
 export type PaneInstall =
   | PaneInstallProgress
