@@ -134,7 +134,7 @@ export type PaneState = {
 
 declare module 'claude-code' {
   interface PluginState {
-    /** spin は、見出しの横で回す印の何コマ目か（hooks/voice-pane.tsx の回すタイマーが書く） */
+    /** spin は、見出しと状態の行の頭で回す印の何コマ目か（hooks/voice-pane.tsx の回すタイマーが書く） */
     'voice-reply': { pane: Shaped<PaneState>; list: Shaped<PickerList | null>; spin: number }
   }
 }

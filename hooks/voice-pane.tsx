@@ -35,7 +35,7 @@
  * - 一覧の行は全部描き、ターミナルでは overflowY="scroll" の Box に入れる。マウスのホイール、トラックパッド、PageUp などでは、
  *   Claude Code がその Box の中だけをスクロールする（検索欄、知らせ、キーの説明は動かない）。スクロールでは焦点が動かないので、
  *   焦点の印は元の行に残り（行が見えなくなれば、印も見えない）、試し聞きもしない。焦点が動くと、Claude Code が焦点の行を見える所までスクロールする
- * - エンジンの起動の途中と、OS の声の一覧を取っている間は、見出しの横で印を回す（$.clock.every で、回す印のコマを $.state に書き、
+ * - エンジンの起動の途中と、OS の声の一覧を取っている間は、見出しの頭で印を回す（$.clock.every で、回す印のコマを $.state に書き、
  *   画面を描き直させる）。声を入れている途中も、今の段の行の頭で同じ印を回す（isSpinning()）。そろったら止め、画面を閉じたときと、
  *   係が終わったときにも止める
  * - 一覧が届いて行が増えたり減ったりしたら、覚えている行に焦点を置き直す（Claude Code は、焦点を同じ番目に残すため。行の key に一覧の中の
@@ -89,6 +89,7 @@ import {
   isSpinning,
   isPaneSupported,
   licenseKeyAction,
+  loadingPrefix,
   MARK_GAP,
   nearbyRequest,
   nextFocusKey,
@@ -108,7 +109,6 @@ import {
   refusedInstall,
   takesSideKey,
   shouldPreview,
-  spinnerFrame,
   SPINNER_FRAMES,
   statusLineText,
   SPINNER_INTERVAL_MS,
@@ -182,7 +182,7 @@ let requested: string | null = null
 let moved = false
 /** 最後に係に送った nearby（JSON の文字列。同じものを送り直さない。係は、nearby が来るたびに待つ時間を数え直すため） */
 let sentNearby = ''
-/** 見出しの横の印を回すタイマー（回していないときは null。ホットリロードでは、Claude Code が止める） */
+/** 見出しの頭の印を回すタイマー（回していないときは null。ホットリロードでは、Claude Code が止める） */
 let spinner: Timer | null = null
 /** 最後に開いたときに渡した幅（中身の幅が変わったときだけ、開き直して渡し直す） */
 let openedColumns: number | null = null
@@ -397,8 +397,9 @@ export const register: Register = on => {
         case 'heading':
           return (
             <Text bold wrap="truncate-end">
+              {/* 読み込みの途中だけ、頭に回す印と空白（loadingPrefix()）。終わったら描かず、名前を左に詰める */}
+              {row.isLoading ? <Text dimColor>{loadingPrefix(row, tick)}</Text> : null}
               {row.text}
-              {row.isLoading ? <Text dimColor>{` ${spinnerFrame(tick)}`}</Text> : null}
               {row.note !== null ? <Text dimColor>{` (${row.note})`}</Text> : null}
             </Text>
           )
@@ -694,7 +695,7 @@ async function closeOwnPane($: EngineInterface): Promise<void> {
   await $.ui.close({ id: PANE })
 }
 
-/** 見出しの横の印を止める（画面を閉じた、開き直した、係が終わった、そろった） */
+/** 見出しの頭の印を止める（画面を閉じた、開き直した、係が終わった、そろった） */
 function stopSpinner(): void {
   spinner?.cancel()
   spinner = null

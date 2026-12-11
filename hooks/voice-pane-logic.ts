@@ -1,7 +1,7 @@
 /**
  * 声を選ぶ画面（hooks/voice-pane.tsx）の判断。どれも純粋な関数で、$ も画面も触らない。
  *   描く行の組み立て（characterRows()、styleRows()、paneLayout()）、キャラクターの一覧の行に描く名前（voiceRowName()）、
- *   回す印（isLoading()、spinnerFrame()）、次の焦点（nextFocusKey()）、Esc で何をするか（escapeAction()）、
+ *   回す印（isLoading()、spinnerFrame()、loadingPrefix()）、次の焦点（nextFocusKey()）、Esc で何をするか（escapeAction()）、
  *   押したときに何をするか（pressAction()）、試し聞きに送る命令（previewRequest()）、裏で用意させる焦点の近くの声（nearbyRequest()）、
  *   行を描くときの key（drawnKey()、positionKey()、rowKeyOf()）、一覧が届いたあとの焦点（focusAfterList()）、
  *   ペインの幅（displayWidth()、contentColumns()）、係の答えの読み方（splitLines()、parseAnswer()）、画面と会話に出す文、
@@ -129,7 +129,7 @@ const GAP_COLUMNS = 2
 /**
  * 一覧の 1 行。見出しと案内と文は焦点に入らない。key のある行（キャラクター、OS の声、スタイル、AivisHub の声とそのスタイル、同意して入れる、戻る）は
  * 焦点に入る
- *   見出しの isLoading  エンジンが起動の途中か、OS の声の一覧か AivisHub の一覧を取っている途中（見出しの横で印を回す）。note は、見出しに添える言葉
+ *   見出しの isLoading  エンジンが起動の途中か、OS の声の一覧か AivisHub の一覧を取っている途中（見出しの頭で印を回す。loadingPrefix()）。note は、見出しに添える言葉
  *   キャラクターの detail  選んでいる声のキャラクターなら、選んでいるスタイルの名前。ほかのキャラクターは null（スタイルの名前が空のときと分ける）
  *   AivisHub の声の previewStyle  焦点が当たったときに試し聞きするスタイル（音声のある最初のスタイル）。どのスタイルにも音声がなければ null
  *   AivisHub の声のスタイルの view  そのスタイルの一覧（押したときに開くライセンスの画面の、戻り先）
@@ -192,9 +192,9 @@ export type SearchEdit = { kind: 'append'; text: string } | { kind: 'backspace' 
  */
 export const TYPED_KEY = /^(?:[!-~]|[^\x00-\x1f\x7f]*[^\x00-\x7f][^\x00-\x1f\x7f]*)$/u
 
-/** エンジンの状態（係の EngineState）のうち、起動の途中。見出しの横で印を回す */
+/** エンジンの状態（係の EngineState）のうち、起動の途中。見出しの頭で印を回す */
 const ENGINE_STARTING = 'starting'
-/** OS の声の一覧の状態のうち、取っている途中。見出しの横で印を回す */
+/** OS の声の一覧の状態のうち、取っている途中。見出しの頭で印を回す */
 const OS_LOADING = 'loading'
 
 /** エンジンの状態ごとに、見出しに添える言葉（ready は添えない。起動の途中は、言葉の代わりに印を回す） */
@@ -211,7 +211,7 @@ const OS_NOTES: Readonly<Record<string, string>> = {
   failed: '一覧を取れなかった',
 }
 
-/** AivisHub の一覧の状態（係の HubState）のうち、取っている途中か、エンジンの起動を待っている途中。見出しの横で印を回す */
+/** AivisHub の一覧の状態（係の HubState）のうち、取っている途中か、エンジンの起動を待っている途中。見出しの頭で印を回す */
 const HUB_LOADING = 'loading'
 
 /** AivisHub の一覧の状態ごとに、見出しに添える言葉（ready は並び順。取っている途中は、言葉の代わりに印を回す） */
@@ -486,7 +486,7 @@ export function wrapSpans(spans: readonly LicenseSpan[], columns: number): Licen
   return filled.length === 0 ? [[]] : filled.map(spansOfUnits)
 }
 
-/** 見出しの横で回す印の文字（1 文字ずつ）。この順に入れ替えて、回って見せる */
+/** 見出しと状態の行の頭で回す印の文字（1 文字ずつ）。この順に入れ替えて、回って見せる */
 export const SPINNER_FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 /** 回す印を、次の文字に入れ替えるまでの時間（ミリ秒。10 文字で 1 秒に 1 回りする） */
 export const SPINNER_INTERVAL_MS = 100
@@ -660,7 +660,7 @@ export function hasConditions(voice: PickerHubVoice, show = SHOW_CONDITIONS): bo
 }
 
 /**
- * 見出しの横で印を回すか。起動の途中のエンジンか、取っている途中の OS の声の一覧か AivisHub の一覧があるとき。
+ * 見出しの頭で印を回すか。起動の途中のエンジンか、取っている途中の OS の声の一覧か AivisHub の一覧があるとき。
  * 一覧がまだ届いていないとき（見出しがない。「読み込んでいます」の 1 行を出す）は回さない
  */
 export function isLoading(list: PickerList | null): boolean {
@@ -1377,12 +1377,20 @@ export function displayWidth(text: string): number {
   return width
 }
 
+/**
+ * 見出しの頭に描く、回す印（印 1 文字と空白 1 文字）。状態の行（statusLineText()）と同じく、印を行の頭に付ける。読み込みの途中でない見出しは
+ * 空（印の分の幅を空けず、見出しの文字を左に詰める）
+ */
+export function loadingPrefix(row: Extract<Row, { kind: 'heading' }>, tick: number): string {
+  return row.isLoading ? `${spinnerFrame(tick)} ` : ''
+}
+
 /** 1 行を描く桁数（ui.render の描き方に合わせる）。焦点に入る行は、左の端に Claude Code が描く焦点の印の幅を足す */
 export function rowColumns(row: Row): number {
   switch (row.kind) {
     case 'heading':
-      // 名前、回す印（空白と 1 文字）、添える言葉（空白とかっこ）。見出しには焦点の印がない
-      return displayWidth(row.text) + (row.isLoading ? displayWidth(` ${spinnerFrame(0)}`) : 0) + (row.note !== null ? displayWidth(` (${row.note})`) : 0)
+      // 回す印（読み込みの途中だけ、1 文字と空白）、名前、添える言葉（空白とかっこ）。見出しには焦点の印がない
+      return displayWidth(loadingPrefix(row, 0)) + displayWidth(row.text) + (row.note !== null ? displayWidth(` (${row.note})`) : 0)
     case 'hint':
       return displayWidth(`${HINT_INDENT}${row.text}`)
     case 'text':
