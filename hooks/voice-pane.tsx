@@ -8,9 +8,9 @@
  * - AivisHub の声は、声の一覧で Enter → スタイルの一覧、スタイルで Enter → ライセンスの画面と、同じ窓の中身を切り替え、Esc で 1 つ前に戻る。
  *   ライセンスの画面は行が焦点に入らないので、↑↓ と PageUp、PageDown を ui.key の action（pane:scrollDown など）に差し替えて、
  *   一覧をスクロールさせる（licenseKeyAction()）
- * - ライセンスの画面で Enter（ui.key の return。ほかの画面では、一番下の「同意して入れる」）を押すと、係に install を送り、見出しの下の
- *   状態の行の場所（はじめから空けてある）に、今の段の 1 行を出して書き換えていく（係の install の答え。installLines()。印は、エンジンの
- *   起動のときと同じく回す）。DL している途中は
+ * - ライセンスの画面で Enter（ui.key の return。ほかの画面では、一番下の「同意して入れる」）を押すと、係に install を送り、一番下の
+ *   キーの説明のすぐ下に、今の段の 1 行を出して書き換えていく（係の install の答え。installLines()、layout.foot。出ているときだけ描き、
+ *   その分だけ一覧のスクロールする所が狭くなる。印は、エンジンの起動のときと同じく回す）。DL している途中は
  *   Esc（ほかの画面では「‹ 戻る」）で cancel を送って取り消し、エンジンに渡している間は Esc を受け取って何もしない（取り消せない）。
  *   入れ終えたら、エンジンの声のスタイルの一覧に移り、ライセンスの画面を開いたスタイルに焦点を置く（そこで Enter を押せば、今までどおり
  *   声を決める）。取り消した、失敗したときは、ライセンスの画面のまま結果の行を出す（installOutcome()）。入れている途中に画面を閉じたときは、
@@ -482,6 +482,8 @@ export const register: Register = on => {
         <Text dimColor wrap="truncate-end">
           {layout.footer}
         </Text>
+        {/* ライセンスの画面の、声を入れる状態の行（キーの説明のすぐ下。空行は挟まない。ほかの画面では空） */}
+        {layout.foot.map(statusText)}
       </Box>
     )
   })

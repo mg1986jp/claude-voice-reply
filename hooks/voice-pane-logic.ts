@@ -13,9 +13,10 @@
  * AivisHub の声は、声の一覧 → スタイルの一覧（hubViewRows()）→ ライセンスの画面（hubLicenseRows()）の順に、同じ窓の中身を切り替える。
  * Esc で 1 つ前に戻る（backOf()）。ライセンスの画面の全文は、Markdown の記号を読める形に直し（licenseLines()）、ターミナルでは、句読点が
  * 行の頭に来ないように折り返す（wrapSpans()）。使うときに守る条件のある声には「条件あり」を出す（hasConditions()）。
- * ライセンスの画面で Enter を押すと、係に install を送り（installRequest()。送れるかは canStartInstall()）、見出しのすぐ下に、状態の行を
- * 1 行出し、段が進むたびに書き換える（installLines()。状態の行は英語の短い形と印。.claude/CLAUDE.md の「画面に出す文」）。見出し、状態の行、
- * 中身の塊の間には空行を 1 行入れ、ライセンスの画面では、状態の行の場所をはじめから空けておく（headLines()。全文が下にずれない）。
+ * ライセンスの画面で Enter を押すと、係に install を送り（installRequest()。送れるかは canStartInstall()）、一番下のキーの説明のすぐ下に、
+ * 状態の行を 1 行出し、段が進むたびに書き換える（installLines()、paneLayout() の foot。状態の行は英語の短い形と印。.claude/CLAUDE.md の
+ * 「画面に出す文」）。全文を読み、キーの説明を見て Enter か Esc を押すと、その結果がすぐ下に出る（読む順と起きる順をそろえる）。
+ * 入れ終えて移るスタイルの一覧では、結果の行を見出しのすぐ下に出す（headLines()。見出し、状態の行、中身の塊の間に空行を 1 行入れる）。
  * DL している途中は Esc で
  * 取り消せる（canCancelInstall()）。入れ終えたら、エンジンの声のスタイルの一覧に移り、取り消した、失敗したときは、ライセンスの画面のまま
  * 結果の行を出す（installOutcome()）
@@ -1211,25 +1212,24 @@ export function statusLineText(line: StatusLine, tick: number): string {
 }
 
 /**
- * 一覧より上に描く 1 行（上から順に描く）。title は見出し（太字）、status は状態の行、blank は空行（塊の間の空行と、ライセンスの画面で
- * 空けておく状態の行の場所）
+ * 一覧より上に描く 1 行（上から順に描く）。title は見出し（太字）、status は状態の行、blank は塊の間の空行
  */
 export type HeadLine = { kind: 'title'; text: string } | { kind: 'status'; line: StatusLine } | { kind: 'blank' }
 
 /**
  * 一覧より上の行。見出しの塊と、状態の行の塊（声を入れる状態の 1 行と、その下の notes。塊の中には空行を入れない）を、この順に並べ、
  * 塊と塊の間と、最後の塊と中身（検索欄と一覧の行、ライセンスの全文）の間に、空行を 1 行入れる。見出しも状態の行もなければ空
- * （キャラクターの一覧は、検索欄から始まる）。見出しのない一覧（キャラクターの一覧）に状態の行があるときは、状態の行の塊から始める。
- * reserveStatus なら（ライセンスの画面）、状態の行がなくても、その 1 行の場所を空行で空けておく（DL を始めたとき、取り消したときに、
- * 全文が下にずれないように。全文の 1 行目は、いつも同じ高さに出る）
+ * （キャラクターの一覧は、検索欄から始まる）。見出しのない一覧（キャラクターの一覧）に状態の行があるときは、状態の行の塊から始める
  */
-export function headLines(title: string | null, status: readonly StatusLine[], reserveStatus = false): HeadLine[] {
-  const statusBlock: HeadLine[] = status.length > 0 ? status.map(line => ({ kind: 'status' as const, line })) : reserveStatus ? [{ kind: 'blank' }] : []
-  const blocks: HeadLine[][] = [...(title === null ? [] : [[{ kind: 'title' as const, text: title }]]), ...(statusBlock.length === 0 ? [] : [statusBlock])]
+export function headLines(title: string | null, status: readonly StatusLine[]): HeadLine[] {
+  const blocks: HeadLine[][] = [
+    ...(title === null ? [] : [[{ kind: 'title' as const, text: title }]]),
+    ...(status.length === 0 ? [] : [status.map(line => ({ kind: 'status' as const, line }))]),
+  ]
   return blocks.flatMap((block): HeadLine[] => [...block, { kind: 'blank' }])
 }
 
-/** 声を入れる処理の状態の行（見出しのすぐ下の塊に出す。入れていない、結果を消したあとは空） */
+/** 声を入れる処理の状態の行（入れていない、結果を消したあとは空）。出す場所は paneLayout() が決める */
 function installStatus(state: PaneState): StatusLine[] {
   return state.install === null ? [] : installLines(state.install)
 }
@@ -1238,7 +1238,7 @@ function installStatus(state: PaneState): StatusLine[] {
 export type PaneLayout = {
   /** 一番上の見出し（viewTitle()）。キャラクターの一覧では null。描くのは head の title */
   title: string | null
-  /** 一覧より上に描く行（見出し、状態の行、塊の間の空行。headLines()）。検索欄より上に描く */
+  /** 一覧より上に描く行（見出し、状態の行、塊の間の空行。headLines()）。検索欄より上に描く。ライセンスの画面では、状態の行を入れない */
   head: HeadLine[]
   /** 一覧の上の検索欄（searchOf()。キャラクターの一覧では一番上、スタイルの一覧では見出しの下に描く）。ない一覧（ライセンスの画面）では null */
   search: SearchField | null
@@ -1250,6 +1250,11 @@ export type PaneLayout = {
   keys: string[]
   /** 一番下のキーの説明 */
   footer: string
+  /**
+   * キーの説明のすぐ下に描く行（ライセンスの画面の、声を入れる状態の行と、その下の notes。空行は挟まない）。出ているときだけ描き、
+   * 場所は空けておかない（出ている間は、その分だけ一覧のスクロールする所が狭くなる）。ほかの画面と、状態の行がないときは空
+   */
+  foot: StatusLine[]
 }
 
 /**
@@ -1263,14 +1268,19 @@ export function paneLayout(state: PaneState, list: PickerList | null, terminal: 
   const rows = viewRows(state, list, terminal)
   const focusKeys = rows.filter(isFocusRow).map(row => row.key)
   const title = viewTitle(view)
+  // 声を入れる状態の行は、ライセンスの画面ではキーの説明のすぐ下（Enter か Esc を押した結果が、すぐ下に出る）、ほかの画面（入れ終えて移る
+  // スタイルの一覧など）では見出しのすぐ下に出す
+  const status = installStatus(state)
+  const statusAtFoot = view.kind === 'hubLicense'
   return {
     title,
-    head: headLines(title, installStatus(state), view.kind === 'hubLicense'),
+    head: headLines(title, statusAtFoot ? [] : status),
     search,
     lines: statusLines(state, list, rows),
     rows,
     keys: search !== null ? [SEARCH_KEY, ...focusKeys] : focusKeys,
     footer: footer(view, rows[indexOfKey(rows, state.focusKey)]?.kind, state.focusKey === SEARCH_KEY, terminal, state.phase, state.install),
+    foot: statusAtFoot ? status : [],
   }
 }
 
@@ -1310,7 +1320,7 @@ export function viewRows(state: PaneState, list: PickerList | null, terminal: bo
 
 /**
  * 検索欄と一覧の行の間に出す知らせ（読み込み中、オフ、係のエラー、絞り込んで何もない、AivisHub の一覧のこと）。声を入れる処理の状態の行は、
- * ここでなく、見出しのすぐ下の塊に出す（installStatus()、headLines()）
+ * ここでなく、ライセンスの画面ではキーの説明のすぐ下、ほかの画面では見出しのすぐ下の塊に出す（installStatus()、paneLayout()）
  */
 function statusLines(state: PaneState, list: PickerList | null, rows: readonly Row[]): StatusLine[] {
   const lines: StatusLine[] = []
@@ -1435,7 +1445,7 @@ export function contentColumns(state: PaneState, list: PickerList | null): numbe
     SEARCH_PLACEHOLDER,
     STYLE_SEARCH_PLACEHOLDER,
     ...statusLines({ ...state, view: { kind: 'characters' }, query: '' }, list, characters).map(line => statusLineText(line, 0)),
-    // 声を入れる処理の状態の行（見出しのすぐ下に出す。どの一覧でも同じ行）
+    // 声を入れる処理の状態の行（ライセンスの画面ではキーの説明の下、ほかの画面では見出しの下に出す。どこに出しても同じ行）
     ...installStatus(state).map(line => statusLineText(line, 0)),
     footer({ kind: 'characters' }, 'speaker', false, true, 'open'),
     footer({ kind: 'characters' }, 'os', false, true, 'open'),
