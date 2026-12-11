@@ -7,7 +7,8 @@
  *                 ポートで待ち受けさせ、そのポートを返す。選ばれたポートが enginePorts（has(port) を持つもの。初期値は ENGINE_PORTS）に
  *                 入っていれば、閉じて選び直す
  *   firstPickIsEnginePort()  1 回目に OS が選んだポートを、表のポートだったことにする enginePorts（2 回目からは ENGINE_PORTS で決める）
- *   noPickIsEnginePort()     どのポートも、表の外だったことにする enginePorts
+ *   noPickIsEnginePort()     どのポートも、表の外だったことにする enginePorts。OS が本物の表のポート（50021 など）を選んでも、そのまま使うので、
+ *                 これを渡したテストは、選ばれたポートにつながない（つなぐと no-real-engine.js に止められて落ちる）
  *                 どちらも、聞かれたポートを、聞かれた順に seen に入れる。OS が表のポートを選ぶのは、まれにしか起きないので、
  *                 表のポートを引いた場合を起こすテストが、enginePorts の代わりに渡す（本物の 10101 と 50021 では待ち受けずに確かめるため）
  *

@@ -4,6 +4,7 @@
  *
  * OS が表のポートを選ぶのは、まれにしか起きないので、enginePorts を差し替えて、表のポートを引いた場合を起こす
  * （firstPickIsEnginePort() と noPickIsEnginePort()）。本物の表のポート（10101 と 50021）では待ち受けない。
+ * noPickIsEnginePort() を渡したときは、OS が表のポートを選んでもそのまま使うので、選ばれたポートにはつながない。
  * 偽のサーバーがどれもこの道具で待ち受けることは、test と .github の下に listen(0) がこの道具のほかにないことで確かめる。
  *
  * テストの中に条件分岐の文や三項演算子は書かない。
@@ -56,7 +57,6 @@ test('listenOutsideEnginePorts は、OS が選んだポートが表の外なら�
   const port = await listenOutsideEnginePorts(server, enginePorts);
   assert.deepEqual(enginePorts.seen, [port], '1 回だけ選んだ');
   assert.equal(server.address().port, port);
-  assert.equal(await bodyAt(port), 'ok');
 });
 
 test('listenOutsideEnginePorts は、enginePorts を渡さなければ表のポート（ENGINE_PORTS）を避け、node:net のサーバーも待ち受けさせる', async (t) => {

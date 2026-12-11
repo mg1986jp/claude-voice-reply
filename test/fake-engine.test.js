@@ -5,6 +5,7 @@
  *
  * OS が表のポートを選ぶのは、まれにしか起きないので、enginePorts を差し替えて、表のポートを引いた場合を起こす（engine-ports.js の
  * firstPickIsEnginePort() と noPickIsEnginePort()）。選び直す処理そのもののテストは、test/engine-ports.test.js。
+ * noPickIsEnginePort() を渡したときは、OS が表のポートを選んでもそのまま使うので、偽のエンジンにはつながない。
  */
 'use strict';
 
@@ -42,7 +43,6 @@ test('偽のエンジンは、OS が選んだポートが表の外なら、選�
   const enginePorts = noPickIsEnginePort();
   const engine = await startFakeEngine(t, { enginePorts });
   assert.deepEqual(enginePorts.seen, [portOf(engine.url)]);
-  assert.equal((await fetch(`${engine.url}/version`)).status, 200);
 });
 
 test('closedUrl も、表のポートを引いたら選び直し、表の外の、何も待ち受けていない URL を返す', async () => {
