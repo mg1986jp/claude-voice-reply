@@ -32,7 +32,7 @@
 - **入れる処理**：フック（`setup.js`）は、入っているか、ポートで何が動いているか、前提が足りるかを確かめてから、`setup-worker.js` をフックから切り離して起動し、すぐに答える。落とす、照らす、展開する、起動して確かめる、止める、は `setup-worker.js` が行う（`engines/installer.js`）。Claude Code を閉じても、入れる処理は続く
 - **状態**：進み具合と結果は、データフォルダの `engines/（名前）/state.json` に書く。書くのは入れる処理（`setup-worker.js` のプロセス。`engines/installer.js` と `engines/initial-voice.js` を含む）だけで、別の名前で書いてから置き換える。同じエンジンを2つの処理で同時に入れないよう、入れている間は `install.lock`（処理の pid）を置く。入っているかは、実行ファイルがあることに加えて、`state.json` が表の版をその場所に入れて確かめ終えたこと（`done`）を示すかで見る（確かめ終える前に止まったエンジンは、次の `install` で入れ直す）
 - **エンジンは止める**：入れる処理は、エンジンを起動して `/version`・`/engine_manifest`・`/speakers` を確かめたら止める（この実行で起動したエンジンは、`/version` の版が表の版かも確かめる）。動かすのは、選んだ声のエンジンだけにするため（使っていないエンジンが動きっぱなしで、メモリを使い続けないように）。選んだ声のエンジンは、見張り役が動かす（「エンジンの自動の起動と停止」を参照）
-- **初期の声**：入れ終えたら、`setup-worker.js` が `scripts/engines/initial-voice.js` で、まだ声を選んでいない人（データフォルダに `current-voice.json` がない人）に、そのエンジンの初期の声（表の `voice.defaultStyleId`）を書く。ただし、表の `DEFAULT_VOICE_ENGINE` 以外のエンジンを入れたときに、`DEFAULT_VOICE_ENGINE` がそのとき応答していれば書かない（声を選んでいない人は、その声を聞いているため）。すでに選んでいる人の声は変えない（「選んだ声（`current-voice.json`）」を参照）。どうしたか（書いた、書かなかった、書けなかったときはその理由）は `state.json` の `voice` に書き足し、`setup-text.js` が status と一覧に出す（書かなかったときは、`VOICE_REPLY_ENGINE` で選べることも出す）。書けなくても、入れる処理は失敗にしない
+- **初期の声**：入れ終えたら、`setup-worker.js` が `scripts/engines/initial-voice.js` で、まだ声を選んでいない人（データフォルダに `current-voice.json` がない人）に、そのエンジンの初期の声（表の `voice.defaultStyleId`）を書く。ただし、表の `DEFAULT_VOICE_ENGINE` 以外のエンジンを入れたときに、`DEFAULT_VOICE_ENGINE` がそのとき応答していれば書かない（声を選んでいない人は、その声を聞いているため）。すでに選んでいる人の声は変えない（「選んだ声（`current-voice.json`）」を参照）。どうしたか（書いた、書かなかった、書けなかったときはその理由）は `state.json` の `voice` に書き足し、`setup-text.js` が status と一覧に出す（書かなかったときは、`/voice-reply:voice` で選べることも出す）。書けなくても、入れる処理は失敗にしない
 - **エンジンの見分け方**：ポートの `/engine_manifest` の uuid を、表の uuid と比べる（同じなら、アプリなどが動かしているものでも、そのエンジンとして使う）
 - **エンジンの出力**：起動したエンジンの標準出力は捨て、標準エラー出力だけを `engine.log` に書く。どちらのエンジンも、アクセスログ（読んだ文章が URL の中に入る）を標準出力に出すため。起動に失敗したときは、`engine.log` と、エンジンが自分で書くログ（表の `logFiles`。AivisSpeech Engine は標準エラー出力にほとんど何も出さず、自分のデータの `Logs` に書く）の両方を案内する
 - **配布物の sha256**：GitHub の API（リリースのアセットの `digest`）から取って表に書き、落とした配布物で計算した値とも照らしてから書く
@@ -62,7 +62,7 @@
 
 ### 選んだ声（`current-voice.json`）
 
-- **中身と読み方**：データフォルダの `current-voice.json` に、選んだ声（エンジン名、話者の UUID、スタイル ID、表示用の名前、OS の声の名前）を持つ。読むのは `scripts/lib/voice-settings.js` の `readVoice()` だけで、形が合わなければ、声を選んでいないものとして扱う。環境変数（`VOICE_REPLY_ENGINE`、`VOICE_REPLY_（接頭辞）_STYLE`、`VOICE_REPLY_MAC_VOICE`、`VOICE_REPLY_WIN_VOICE`）は、ファイルより先に効かせる
+- **中身と読み方**：データフォルダの `current-voice.json` に、選んだ声（エンジン名、話者の UUID、スタイル ID、表示用の名前、OS の声の名前）を持つ。読むのは `scripts/lib/voice-settings.js` の `readVoice()` だけで、形が合わなければ、声を選んでいないものとして扱う。どの声で読むかは、このファイルだけで決める（声やスタイルを決める環境変数は持たない。#29 でなくした。速さの環境変数は残す）。ないときは、`DEFAULT_VOICE_ENGINE` の初期の声で読み、エンジンが動いていなければ OS の声で読む
 - **書き方**：書く人が同時に書いても、書きかけを読まれず、選んだ声が消えないようにする。setup の worker は、別の名前に書いてからハードリンクで作る（`writeVoiceIfAbsent()`。すでにあれば上書きしない）。声を選ぶ画面（#29）の係（`scripts/voice-picker.js`）は、別の名前に書いてから rename で置き換える（`writeVoice()`。いつも上書きする）
 - **ファイルの名前**：0.9.0 までは `voice.json` だった。中身が「今選んでいる声」の記録なので、0.10.0 で `current-voice.json` に変えた。使っている人はいない前提で、古い名前からは移さない
 - **保存したスタイルがないとき**：同じ話者で同じ名前のスタイル、同じ話者の最初のスタイル、エンジンの初期の声、読み上げ用の最初のスタイルの順に探す（`scripts/voices/engine-voice.js` の `styleChoices()`）
@@ -131,7 +131,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - 待ち時間を確かめるテストがあるため、終わるまで20秒ほどかかる。すべて通ると、最後に `fail 0` と出る。
 - `npm run test:coverage` は、`scripts/` の下のファイルと `hooks/` の下の `.ts`（声を選ぶ画面の判断）ごとに、行・分岐・関数の割合を表で出す（mod の `.tsx` は Node で読み込めないので測らない）。テストが一度も読み込まないファイルも、行 0% で表に出る（分岐と関数は 100% と出るので、行の割合で気づく）。どれか1つでも100%を切ると、テストがすべて通っていても失敗し（終了コード 1）、`ℹ Error: 99.71% line coverage does not meet threshold of 100%.` のように、足りない項目ごとに1行出る。結果はファイルには書き出さない（書き出すときは、上の lcov の例のように `--` のあとで指定する）。
 - テストでは本物の声も音も出さない。声を出す子プロセス（`say`、PowerShell、`osascript`）は偽物にし、Mac として動いていることにするテストもあるので、Windows でも Mac 向けの処理まで確かめられる。
-- 読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE）は、テストの中で動く偽のエンジンを使う。本物のエンジンが動いている PC でも、本物にはつながない。
+- 読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE）は、テストの中で動く偽のエンジンを使う。本物のエンジンが動いている PC でも、本物にはつながない。`speak.js` を起動するテストは、データフォルダに OS の声を選んでおき（エンジンの声で読むテストは、声を選ばずに偽のエンジンの URL を渡す）、本物のエンジンのポート（表の `port`）へのつなぎを止めて、つなごうとしていないことを確かめる（`test/fixtures/no-real-engine.js`）。
 - `/voice-reply:setup` のテストは、本物の GitHub やエンジンにつながず、何も落とさない。fetch の行き先を差し替え（`test/fixtures/route-fetch.js`）、GitHub への要求は偽の GitHub（`test/fixtures/fake-github.js`）に、エンジンのポートへの要求は偽のエンジンに届け、それ以外の行き先は、何も待ち受けていないポートに送る。tar とエンジンは偽の子プロセスにする。フック（`setup.js`）と入れる処理（`setup-worker.js`）は、偽の PC（`test/fixtures/fake-setup.js`。OS、CPU、ディスクの空き、メモリ、tar --version を決める）の上で起動する。
 - 入れる処理の待ち時間の上限（落とす途中で何も届かない60秒、展開の30分、起動の5分、止めるときの15秒）は、`t.mock.timers` で進める。
 - PC に `VOICE_REPLY_*` や `AI_NAME` の環境変数を設定していても、テストはそれを受け継がない（テストに要る値だけを使う）。

@@ -11,7 +11,7 @@
  *                                  あわせて、ターミナル（Windows は PowerShell）で打つ、エンジンを手で起動するコマンド
  *                                  （手で起動したエンジンは、見張り役は止めない）
  * 入っているエンジンには、入れ終えたときに読み上げの声をどうしたか（state.json の voice。engines/initial-voice.js）も出す。
- * 声を書かなかったときは、そのエンジンの声で読みたいときの環境変数（VOICE_REPLY_ENGINE）を出す。
+ * 声を書かなかったときは、そのエンジンの声で読みたいときに打つコマンド（声を選ぶ画面の /voice-reply:voice）を出す。
  * 入れ替え（プラグインの更新で表の版が上がったとき。engines/replacer.js）の様子も出す（replaceLines()）:
  *   自動では入れ替えない事情がある
  *                               入れ替えないことと、その理由（入れ替えられるときは、そのコマンドも。表の版より古くない版が入っていれば、
@@ -202,21 +202,20 @@ function indented(lines) {
   return lines.map((line) => `  ${line}`);
 }
 
-/** そのエンジンの声で読ませる環境変数の行 */
-const chooseByEnvLine = (engine) =>
-  `  ${engine.displayName} の声で読みたいときは、VOICE_REPLY_ENGINE で選べる（例：VOICE_REPLY_ENGINE=${engine.name}）`;
+/** そのエンジンの声で読ませるコマンド（声を選ぶ画面）の行 */
+const chooseVoiceLine = (engine) => `  ${engine.displayName} の声で読みたいときは、/voice-reply:voice で選べる`;
 
 /** 入れ終えたときに読み上げの声をどうしたか（state.json の voice.result）ごとの行 */
 const VOICE_NOTES = {
   written: () => ['  入れたとき、まだ声を選んでいなかったので、読み上げの声をこのエンジンの初期の声にした'],
   'default-engine-running': (engine) => [
     `  入れたとき、${findEngine(DEFAULT_VOICE_ENGINE).displayName} が動いていたので、読み上げの声は変えなかった（今までの声のまま）`,
-    chooseByEnvLine(engine),
+    chooseVoiceLine(engine),
   ],
-  'already-chosen': (engine) => ['  声はもう選んであったので、読み上げの声は変えなかった', chooseByEnvLine(engine)],
+  'already-chosen': (engine) => ['  声はもう選んであったので、読み上げの声は変えなかった', chooseVoiceLine(engine)],
   failed: (engine, voice) => [
     `  読み上げの声を書けなかった（${voice.error}）。読み上げは今までの声のまま`,
-    chooseByEnvLine(engine),
+    chooseVoiceLine(engine),
   ],
 };
 /** 入れ終えたときに読み上げの声をどうしたかの行。記録がないとき（この版より前に入れたときなど）は空 */

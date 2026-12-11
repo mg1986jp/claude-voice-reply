@@ -88,9 +88,8 @@ test('speak() は onSegment(文章, この声) を 1 回呼んでから PowerShe
   finishOnInput();
   // [環境変数, PowerShell に渡す声, PowerShell に渡す速さ, 説明]
   const cases = [
-    [{ VOICE_REPLY_WIN_VOICE: 'Microsoft Ayumi Desktop', VOICE_REPLY_OS_SPEED: '2.0' }, 'Microsoft Ayumi Desktop', '6', '声と速さの設定を渡す'],
+    [{ VOICE_REPLY_OS_SPEED: '2.0' }, 'Microsoft Haruka Desktop', '6', '速さの設定を渡す'],
     [{}, 'Microsoft Haruka Desktop', '3', '設定がなければ Haruka と 3（倍率 1.4）'],
-    [{ VOICE_REPLY_MAC_VOICE: 'Kyoko' }, 'Microsoft Haruka Desktop', '3', 'Mac の声の名前（VOICE_REPLY_MAC_VOICE）は使わない'],
     [{ CLAUDE_SAY_VOICE: 'Microsoft Ayumi Desktop', CLAUDE_SAY_WIN_RATE: '5' }, 'Microsoft Haruka Desktop', '3', '古い名前（CLAUDE_SAY_*）は読まない'],
   ];
   for (const [env, sapiVoice, sapiRate, label] of cases) {
@@ -108,12 +107,18 @@ test('speak() は onSegment(文章, この声) を 1 回呼んでから PowerShe
   }
 });
 
-test('選んだ OS の声の名前（current-voice.json の osVoice）は、VOICE_REPLY_WIN_VOICE がないときに使う。どちらもなければ Haruka', async () => {
+test('声は、選んだ OS の声の名前（current-voice.json の osVoice）を使い、なければ Haruka。外した VOICE_REPLY_WIN_VOICE と VOICE_REPLY_MAC_VOICE は読まない', async () => {
   finishOnInput();
   // [環境変数, 選んだ OS の声の名前, PowerShell に渡す声, 説明]
   const cases = [
     [{}, 'Microsoft Ayumi Desktop', 'Microsoft Ayumi Desktop', '選んだ声の名前を使う'],
-    [{ VOICE_REPLY_WIN_VOICE: 'Microsoft Ichiro Desktop' }, 'Microsoft Ayumi Desktop', 'Microsoft Ichiro Desktop', '環境変数のほうが先に効く'],
+    [{ VOICE_REPLY_WIN_VOICE: 'Microsoft Ichiro Desktop' }, 'Microsoft Ayumi Desktop', 'Microsoft Ayumi Desktop', '外した環境変数（VOICE_REPLY_WIN_VOICE）を書いても、選んだ声の名前を使う'],
+    [
+      { VOICE_REPLY_WIN_VOICE: 'Microsoft Ichiro Desktop', VOICE_REPLY_MAC_VOICE: 'Kyoko' },
+      null,
+      'Microsoft Haruka Desktop',
+      '選んでいないときも、外した環境変数は読まない',
+    ],
     [{}, null, 'Microsoft Haruka Desktop', '選んでいない'],
     [{}, '', 'Microsoft Haruka Desktop', '選んだ声の名前が空'],
   ];
@@ -210,7 +215,7 @@ test('listJapaneseVoices() は、一覧を取れなかったとき（PowerShell 
   assert.equal(await windowsSapi.listJapaneseVoices(), null);
 });
 
-test('createNamed() は、渡した名前の声にする（VOICE_REPLY_WIN_VOICE は見ない）。速さは VOICE_REPLY_OS_SPEED の倍率で決める', async () => {
+test('createNamed() は、渡した名前の声にする（外した VOICE_REPLY_WIN_VOICE を書いても見ない）。速さは VOICE_REPLY_OS_SPEED の倍率で決める', async () => {
   finishOnInput();
   const env = { VOICE_REPLY_WIN_VOICE: 'Microsoft Ayumi Desktop', VOICE_REPLY_OS_SPEED: '1.0' };
   assert.deepEqual(await sapiSettings(windowsSapi.createNamed(env, 'Microsoft Haruka Desktop')), ['Microsoft Haruka Desktop', '1']);

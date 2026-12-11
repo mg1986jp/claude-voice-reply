@@ -29,7 +29,7 @@ const WINDOWS = { platform: 'win32', platformName: 'Windows', arch: 'x64', freeB
 const autoStartNote = (minutes) => `  選んだ声のエンジンなら、読み上げに要るときに自動で起動し、使わなくなってから ${minutes} 分で止める`;
 /** 入っていて、見張り役のいないエンジンが動いているときの行 */
 const MANUAL_RUNNING = '  手で起動したもの（アプリなど）なので、自動では止めない';
-const AIVIS_AFTER = '  選んだ声が AivisSpeech の声のとき（声を選んでいないときも）、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）';
+const AIVIS_AFTER = '  選んだ声が AivisSpeech の声のとき（声を選んでいないときも）、エンジンが動いている間は、その声で読む';
 const AIVIS_DESCRIBE = '  詳しく見る：/voice-reply:setup aivisspeech';
 const AIVIS_INSTALL = '  入れる：    /voice-reply:setup aivisspeech install';
 
@@ -87,7 +87,7 @@ test('一覧は、この PC のことと、エンジンごとの状態、要る�
       `VOICEVOX ENGINE（${VOICEVOX.version} を入れた・動いていない）`,
       '  macOS 15 以降、ディスクの空き 5 GB 以上、メモリ 約 1 GB 弱。外には何も送らない',
       autoStartNote(10),
-      '  選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
+      '  選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む',
       '  詳しく見る：/voice-reply:setup voicevox',
       '  手で起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：',
       `    '${voicevox.paths.executable}' --port 50021`,
@@ -324,9 +324,9 @@ test('進み具合は、入れ終わったエンジンの結果（かかった�
   );
 });
 
-test('入っているエンジンには、入れ終えたときに読み上げの声をどうしたかを、一覧と進み具合に出す。書かなかったときは、VOICE_REPLY_ENGINE で選べることも出す', () => {
-  const after = '  選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）';
-  const choose = '  VOICEVOX ENGINE の声で読みたいときは、VOICE_REPLY_ENGINE で選べる（例：VOICE_REPLY_ENGINE=voicevox）';
+test('入っているエンジンには、入れ終えたときに読み上げの声をどうしたかを、一覧と進み具合に出す。書かなかったときは、声を選ぶ画面（/voice-reply:voice）で選べることも出す', () => {
+  const after = '  選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む';
+  const choose = '  VOICEVOX ENGINE の声で読みたいときは、/voice-reply:voice で選べる';
   const describe = '  詳しく見る：/voice-reply:setup voicevox';
   // [説明, state.json の voice, 出す行]
   const cases = [
@@ -400,7 +400,7 @@ test('進み具合は、エンジンごとの様子を、空の行で分けて�
         '  ポート 50021 ですでに動いていたものを確かめた（止めていない）。声は 44 人。いまは動いている',
         '  外に送るもの：外には何も送らない',
         MANUAL_RUNNING,
-        '  選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
+        '  選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む',
       ],
     ],
     [

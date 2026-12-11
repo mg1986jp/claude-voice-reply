@@ -11,7 +11,7 @@
  *   - 使う声のエンジンの見張り役に、作業が始まったと知らせる（作業が終わるまで、止めるまでの時間を数えない）。
  *     見張り役がいなければ、setup で入れたエンジンのときだけ、見張り役ごと裏で起動する（起動し終わるのは待たない。
  *     Claude が返事を書いている間に起動が進み、返事が終わったときには、その声で読める）
- * 使う声のエンジンは、読み上げと同じく、VOICE_REPLY_ENGINE と選んだ声で決める（voices/index.js の chosenEngine()）。
+ * 使う声のエンジンは、読み上げと同じく、選んだ声で決める（voices/index.js の chosenEngine()）。
  *
  * 読み上げがオフのとき、データフォルダがないとき、読み上げが動かない OS では、何もしない。
  * 何も出力しない（UserPromptSubmit フックの標準出力は、Claude に渡す文脈に足されるため）。どんなときも終了コード 0 で終わる。
@@ -41,10 +41,10 @@ async function main() {
   if (!dataDir || !isEnabled(dataDir) || !getOsVoice()) return;
   const input = readHookInput();
   const session = typeof input.session_id === 'string' ? input.session_id : '';
-  const choice = chosenEngine(process.env, readVoice(dataDir));
+  const engine = chosenEngine(readVoice(dataDir));
   await sweepOrphans(dataDir, ORPHAN_WAIT_MS);
-  await releaseOthers(dataDir, choice?.engine.name ?? null, session);
-  if (choice !== null) await beginWork(choice.engine, dataDir, process.env, session, promptedAt);
+  await releaseOthers(dataDir, engine?.name ?? null, session);
+  if (engine !== null) await beginWork(engine, dataDir, process.env, session, promptedAt);
 }
 
 main().catch(() => {

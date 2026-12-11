@@ -1,8 +1,9 @@
 /**
  * 声: macOS の say コマンド
  *
+ * 声の名前は、選んだ声（データフォルダの current-voice.json の osVoice）。なければ Kyoko（環境変数では変えない）
+ *
  * 設定（環境変数）:
- *   VOICE_REPLY_MAC_VOICE  声の名前（初期値: 選んだ声（データフォルダの current-voice.json の osVoice）、なければ Kyoko）
  *   VOICE_REPLY_OS_SPEED   速さの倍率（0.5〜2.0、初期値 1.4。Windows の声と共通）。lib/os-speed.js で 0.1 刻みに丸めて読み、
  *                          SAY_RATE_BY_SPEED で say -r の値と、速さの見積もりに使う段の速さを引く
  *
@@ -44,7 +45,7 @@ const WAV_DATA_FORMAT = 'LEI16';
  *   まおの速さは倍率に比例しない（2.0 でも 1.0 の約 1.75 倍）ので、計算式ではなく、この表で変える。
  * 同じ速さになる倍率: 0.5 と 0.6（Kyoko はこれより遅くできない。0.5 は、まおより約 21% 速い）、1.7 と 1.8（同じ段）。
  * 初期値 1.4 の 253 は、0.3.0 までの初期値 260 と同じ段（246〜260）で、同じ速さ。
- * ほかの声（VOICE_REPLY_MAC_VOICE）や enhanced の Kyoko は段が違う可能性があり、まおとのずれが大きくなることがある。
+ * ほかの声（声を選ぶ画面で選んだ OS の声）や enhanced の Kyoko は段が違う可能性があり、まおとのずれが大きくなることがある。
  * 測った値は issue #10 を参照。各行のコメントは、まおの 1 秒あたりの文字数と、選んだ段の say -r の範囲
  */
 const SAY_RATE_BY_SPEED = new Map([
@@ -132,7 +133,7 @@ class MacSay {
   /**
    * 1 秒に読む文字数（速さの設定の段から見積もる）。8 × 段の 1 秒あたりの文字数 ÷ 7.29。
    * 101 文字の文章で測った段の速さを、-r 260 の段で要約を 1 秒 8 文字で読むことに合わせ直す（REFERENCE_STEP_CHARS_PER_SECOND を参照）。
-   * Kyoko で測った値なので、VOICE_REPLY_MAC_VOICE でほかの声にしたときも、この見積もりを使う（実際の速さとずれることがある）。
+   * Kyoko で測った値なので、ほかの声を選んだときも、この見積もりを使う（実際の速さとずれることがある）。
    */
   charsPerSecond() {
     return (CHARS_PER_SECOND_AT_REFERENCE_STEP * this.#stepCharsPerSecond) / REFERENCE_STEP_CHARS_PER_SECOND;
@@ -140,14 +141,14 @@ class MacSay {
 }
 
 /**
- * 環境変数の設定から作る
- * @param {string|null} savedName  選んだ OS の声の名前（current-voice.json の osVoice）。環境変数のほうが先に効く
+ * 選んだ声の名前で作る。速さは環境変数の設定を使う
+ * @param {string|null} savedName  選んだ OS の声の名前（current-voice.json の osVoice）。ないときは Kyoko
  */
 function create(env, savedName = null) {
-  return createNamed(env, env.VOICE_REPLY_MAC_VOICE || savedName || DEFAULT_VOICE);
+  return createNamed(env, savedName || DEFAULT_VOICE);
 }
 
-/** 声の名前を決めて作る（声を選ぶ画面の試し聞きを書く render()。環境変数の声の設定は見ない）。速さは環境変数の設定を使う */
+/** 声の名前を決めて作る（声を選ぶ画面の試し聞きを書く render()）。速さは環境変数の設定を使う */
 function createNamed(env, name) {
   return new MacSay(name, SAY_RATE_BY_SPEED.get(parseOsSpeed(env.VOICE_REPLY_OS_SPEED)));
 }

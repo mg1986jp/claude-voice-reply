@@ -23,9 +23,18 @@ const WORK_START = path.join(__dirname, '..', 'scripts', 'work-start.js');
 const PLATFORM = path.join(__dirname, 'fixtures', 'platform.js');
 const REJECTS = path.join(__dirname, 'fixtures', 'keeper-client-rejects.js');
 
-/** データフォルダと、2 つのエンジンの偽の見張り役を用意する */
-async function setUp(t) {
+/** 選んだ声（current-voice.json の中身） */
+const VOICES = {
+  voicevox: { engine: 'voicevox', speakerUuid: 'zundamon-uuid', styleId: 1, speakerName: 'ずんだもん', styleName: 'あまあま' },
+  aivisspeech: { engine: 'aivisspeech', speakerUuid: 'mao-uuid', styleId: 888753760, speakerName: 'まお', styleName: 'ノーマル' },
+  os: { engine: 'os', osVoice: 'Kyoko' },
+};
+
+/** データフォルダと、2 つのエンジンの偽の見張り役を用意する。saved は選んだ声（null なら current-voice.json を書かない） */
+async function setUp(t, saved = VOICES.voicevox) {
   const dataDir = makeDataDir(t);
+  const writeVoice = { true: () => fs.writeFileSync(path.join(dataDir, 'current-voice.json'), JSON.stringify(saved)), false: () => {} };
+  writeVoice[String(saved !== null)]();
   const aivis = await startFakeKeeper(t, dataDir, AIVISSPEECH);
   const voicevox = await startFakeKeeper(t, dataDir, VOICEVOX, { begin: ANSWER.reply('starting') });
   return { dataDir, aivis, voicevox };
@@ -47,28 +56,30 @@ function assertPromptTime(messages, started, label) {
   }
 }
 
-test('使う声のエンジンの見張り役に begin を、ほかの見張り役に release を送る。何も出力せず、終了コード 0 で終わる', async (t) => {
-  // [VOICE_REPLY_ENGINE, AivisSpeech Engine の見張り役に届く命令, VOICEVOX ENGINE の見張り役に届く命令]
+test('選んだ声のエンジンの見張り役に begin を、ほかの見張り役に release を送る。何も出力せず、終了コード 0 で終わる', async (t) => {
+  // [説明, 選んだ声, 足す環境変数, AivisSpeech Engine の見張り役に届く命令, VOICEVOX ENGINE の見張り役に届く命令]
   const cases = [
-    ['voicevox', [{ type: 'release', session: 'S1' }], [{ type: 'begin', session: 'S1' }]],
-    ['aivisspeech', [{ type: 'begin', session: 'S1' }], [{ type: 'release', session: 'S1' }]],
-    ['os', [{ type: 'release', session: 'S1' }], [{ type: 'release', session: 'S1' }]],
+    ['VOICEVOX の声', VOICES.voicevox, {}, [{ type: 'release', session: 'S1' }], [{ type: 'begin', session: 'S1' }]],
+    ['AivisSpeech の声', VOICES.aivisspeech, {}, [{ type: 'begin', session: 'S1' }], [{ type: 'release', session: 'S1' }]],
+    ['OS の声', VOICES.os, {}, [{ type: 'release', session: 'S1' }], [{ type: 'release', session: 'S1' }]],
+    ['選んでいない（初期の AivisSpeech Engine）', null, {}, [{ type: 'begin', session: 'S1' }], [{ type: 'release', session: 'S1' }]],
+    ['外した VOICE_REPLY_ENGINE を書いても、選んだ声で決める', VOICES.voicevox, { VOICE_REPLY_ENGINE: 'os' }, [{ type: 'release', session: 'S1' }], [{ type: 'begin', session: 'S1' }]],
   ];
-  for (const [engine, toAivis, toVoicevox] of cases) {
-    const ctx = await setUp(t);
+  for (const [label, saved, env, toAivis, toVoicevox] of cases) {
+    const ctx = await setUp(t, saved);
     const started = Date.now();
-    const result = await runWorkStart(ctx.dataDir, promptInput('S1'), { VOICE_REPLY_ENGINE: engine });
-    assert.deepEqual(result, { status: 0, stdout: '', stderr: '' }, engine);
-    assert.deepEqual(withoutTime(ctx.aivis.messages), toAivis, `${engine}: AivisSpeech Engine`);
-    assert.deepEqual(withoutTime(ctx.voicevox.messages), toVoicevox, `${engine}: VOICEVOX ENGINE`);
-    assertPromptTime([...ctx.aivis.messages, ...ctx.voicevox.messages], started, engine);
+    const result = await runWorkStart(ctx.dataDir, promptInput('S1'), env);
+    assert.deepEqual(result, { status: 0, stdout: '', stderr: '' }, label);
+    assert.deepEqual(withoutTime(ctx.aivis.messages), toAivis, `${label}: AivisSpeech Engine`);
+    assert.deepEqual(withoutTime(ctx.voicevox.messages), toVoicevox, `${label}: VOICEVOX ENGINE`);
+    assertPromptTime([...ctx.aivis.messages, ...ctx.voicevox.messages], started, label);
   }
 });
 
 test('フックの入力が読めないとき、セッションが文字でないときは、セッションを空の文字として送る', async (t) => {
   for (const input of ['{', 'null', JSON.stringify({ session_id: 3 })]) {
     const ctx = await setUp(t);
-    const result = await runWorkStart(ctx.dataDir, input, { VOICE_REPLY_ENGINE: 'voicevox' });
+    const result = await runWorkStart(ctx.dataDir, input);
     assert.equal(result.status, 0, input);
     assert.deepEqual(withoutTime(ctx.voicevox.messages), [{ type: 'begin', session: '' }], input);
   }
@@ -84,7 +95,7 @@ test('読み上げがオフのとき、データフォルダがないとき、�
   for (const [label, prepare, env, requires] of cases) {
     const ctx = await setUp(t);
     prepare(ctx.dataDir);
-    const result = await runWorkStart(ctx.dataDir, promptInput('S1'), { VOICE_REPLY_ENGINE: 'voicevox', ...env }, requires);
+    const result = await runWorkStart(ctx.dataDir, promptInput('S1'), env, requires);
     assert.deepEqual(result, { status: 0, stdout: '', stderr: '' }, label);
     assert.deepEqual([...ctx.aivis.messages, ...ctx.voicevox.messages], [], label);
   }
@@ -92,6 +103,6 @@ test('読み上げがオフのとき、データフォルダがないとき、�
 
 test('思いがけない例外が起きても、何も出さずに終了コード 0 で終わる（入力の送信を止めない）', async (t) => {
   const ctx = await setUp(t);
-  const result = await runWorkStart(ctx.dataDir, promptInput('S1'), { VOICE_REPLY_ENGINE: 'voicevox' }, [REJECTS]);
+  const result = await runWorkStart(ctx.dataDir, promptInput('S1'), {}, [REJECTS]);
   assert.deepEqual(result, { status: 0, stdout: '', stderr: '' });
 });

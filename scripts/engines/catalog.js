@@ -35,11 +35,11 @@
  *   idleMinutes   見張り役（engines/keeper.js）が、使われなくなってからエンジンを止めるまでの時間（分）の初期値。
  *                 環境変数 VOICE_REPLY_ENGINE_IDLE_MINUTES で、どのエンジンもまとめて変えられる。
  *                 起動し直すのに時間と手間がかかるエンジンほど長くする（止めたあとの最初の返事は、起動を待つことになるため）
- *   startWaitSeconds  読み上げ（speak.js）が、起動の途中のエンジンを待つ上限（秒）。超えたら、auto では OS の声で読み、
+ *   startWaitSeconds  読み上げ（speak.js）が、起動の途中のエンジンを待つ上限（秒）。超えたら、OS の声で読み、
  *                 エンジンの起動は止めずに続ける（次の返事から、エンジンの声で読む）。待つ間は、ほかのタブの読み上げを待たせない
  *                 （読み上げの順番待ちに並ぶ前に待つ）
  *   voice         エンジンの声で読み上げるときの違い（voices/engine-voice.js が引く）
- *     envPrefix       環境変数の名前の一部。VOICE_REPLY_（envPrefix）_URL、_STYLE で、URL とスタイル ID を変えられる
+ *     envPrefix       環境変数の名前の一部。VOICE_REPLY_（envPrefix）_URL で、URL を変えられる
  *                     （速さ VOICE_REPLY_ENGINE_SPEED と、文と文の間 VOICE_REPLY_PAUSE は、どのエンジンにも効く 1 つの設定。初期値もどのエンジンも同じ）
  *     defaultStyleId  初期の声のスタイル ID（まだ声を選んでいない人に使う。setup で入れたときに current-voice.json に書く）
  *     defaultVoice    初期の声の名前（話者／スタイル。説明に出す）
@@ -132,7 +132,7 @@ const ENGINES = [
       '声のモデルごとにライセンスがある。初期の声（まお、コハク）は ACML 1.0（禁止事項に当たらなければ、個人・法人、営利・非営利を問わず使える）',
     ],
     afterInstall: [
-      '選んだ声が AivisSpeech の声のとき（声を選んでいないときも）、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
+      '選んだ声が AivisSpeech の声のとき（声を選んでいないときも）、エンジンが動いている間は、その声で読む',
     ],
     // 起動に約 10 秒（Windows では約 15 秒）かかり、起動のたびに AivisHub へ起動の知らせが行くので、作業の合間の休みでは止めない長さにする
     idleMinutes: 30,
@@ -219,7 +219,7 @@ const ENGINES = [
       '読み上げの入った録画などを公開するときは、使う人がクレジットを書く',
     ],
     afterInstall: [
-      '選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む（VOICE_REPLY_ENGINE が auto のとき）',
+      '選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む',
     ],
     // 起動と前もって読み込むことで約 2.5 秒（Mac で測った値）と短く、外にも何も送らないので、早めに止めてメモリを空ける
     idleMinutes: 10,
@@ -246,7 +246,7 @@ const ENGINES = [
 ];
 
 /**
- * 声を選んでいないとき（current-voice.json がないとき）に、VOICE_REPLY_ENGINE が auto で使うエンジン。
+ * 声を選んでいないとき（current-voice.json がないとき）に使うエンジン。
  * 0.2.0 から、AivisSpeech Engine が応答すれば AivisSpeech の声で読んでいるので、それに合わせる
  */
 const DEFAULT_VOICE_ENGINE = 'aivisspeech';

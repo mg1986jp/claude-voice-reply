@@ -65,15 +65,15 @@ test('1 秒に読む文字数は、8 × 段の 1 秒あたりの文字数 ÷ 7.2
 });
 
 test('初期値（倍率 1.4、-r 253）では、0.3.0 までの初期値（-r 260）と同じ 1 秒 8 文字に見積もる。ほかの声にしても同じ見積もりを使う', () => {
-  // [環境変数, 説明]
+  // [環境変数, 選んだ OS の声の名前, 説明]
   const cases = [
-    [{}, '設定なし'],
-    [{ VOICE_REPLY_OS_SPEED: '1.4' }, '初期値を書いた'],
-    [{ VOICE_REPLY_OS_SPEED: 'abc' }, '決まりに合わない値 → 初期値'],
-    [{ VOICE_REPLY_MAC_VOICE: 'Otoya' }, 'ほかの声（Kyoko で測った見積もりのまま）'],
+    [{}, null, '設定なし'],
+    [{ VOICE_REPLY_OS_SPEED: '1.4' }, null, '初期値を書いた'],
+    [{ VOICE_REPLY_OS_SPEED: 'abc' }, null, '決まりに合わない値 → 初期値'],
+    [{}, 'Otoya', 'ほかの声（Kyoko で測った見積もりのまま）'],
   ];
-  for (const [env, label] of cases) {
-    assert.equal(macSay.create(env).charsPerSecond(), 8, label);
+  for (const [env, savedName, label] of cases) {
+    assert.equal(macSay.create(env, savedName).charsPerSecond(), 8, label);
   }
 });
 
@@ -96,7 +96,7 @@ test('speak() は、全体を 1 つの区切りとして onSegment(文章, こ�
   finishOnInput();
   // [環境変数, say の引数, 説明]
   const cases = [
-    [{ VOICE_REPLY_MAC_VOICE: 'Otoya', VOICE_REPLY_OS_SPEED: '1.6' }, ['-v', 'Otoya', '-r', '285'], '声と速さの設定を渡す'],
+    [{ VOICE_REPLY_OS_SPEED: '1.6' }, ['-v', 'Kyoko', '-r', '285'], '速さの設定を渡す'],
     [{}, ['-v', 'Kyoko', '-r', '253'], '設定がなければ Kyoko と 253（倍率 1.4）'],
     [{ CLAUDE_SAY_VOICE: 'Otoya', CLAUDE_SAY_RATE: '520' }, ['-v', 'Kyoko', '-r', '253'], '古い名前（CLAUDE_SAY_*）は読まない'],
   ];
@@ -110,12 +110,13 @@ test('speak() は、全体を 1 つの区切りとして onSegment(文章, こ�
   }
 });
 
-test('選んだ OS の声の名前（current-voice.json の osVoice）は、VOICE_REPLY_MAC_VOICE がないときに使う。どちらもなければ Kyoko', async () => {
+test('声は、選んだ OS の声の名前（current-voice.json の osVoice）を使い、なければ Kyoko。外した VOICE_REPLY_MAC_VOICE は読まない', async () => {
   finishOnInput();
   // [環境変数, 選んだ OS の声の名前, say に渡す声, 説明]
   const cases = [
     [{}, 'Otoya', 'Otoya', '選んだ声の名前を使う'],
-    [{ VOICE_REPLY_MAC_VOICE: 'Kyoko' }, 'Otoya', 'Kyoko', '環境変数のほうが先に効く'],
+    [{ VOICE_REPLY_MAC_VOICE: 'Kyoko' }, 'Otoya', 'Otoya', '外した環境変数（VOICE_REPLY_MAC_VOICE）を書いても、選んだ声の名前を使う'],
+    [{ VOICE_REPLY_MAC_VOICE: 'Otoya' }, null, 'Kyoko', '選んでいないときも、外した環境変数は読まない'],
     [{}, null, 'Kyoko', '選んでいない'],
     [{}, '', 'Kyoko', '選んだ声の名前が空'],
   ];
@@ -186,7 +187,7 @@ test('listJapaneseVoices() は、一覧を取れなかったとき（say が 0 �
   assert.equal(await macSay.listJapaneseVoices(), null);
 });
 
-test('createNamed() は、渡した名前の声にする（VOICE_REPLY_MAC_VOICE は見ない）。速さは VOICE_REPLY_OS_SPEED の倍率で決める', async () => {
+test('createNamed() は、渡した名前の声にする（外した VOICE_REPLY_MAC_VOICE を書いても見ない）。速さは VOICE_REPLY_OS_SPEED の倍率で決める', async () => {
   finishOnInput();
   const env = { VOICE_REPLY_MAC_VOICE: 'Otoya', VOICE_REPLY_OS_SPEED: '1.0' };
   assert.deepEqual(await sayArgs(macSay.createNamed(env, 'Kyoko (Enhanced)')), ['-v', 'Kyoko (Enhanced)', '-r', '185']);
