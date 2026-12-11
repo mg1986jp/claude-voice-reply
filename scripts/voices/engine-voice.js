@@ -685,9 +685,14 @@ function defaultUrl(engine) {
   return `http://127.0.0.1:${engine.port}`;
 }
 
+/** 使うエンジンの URL（末尾の / を除く）。環境変数（VOICE_REPLY_（接頭辞）_URL）で変えていれば、その URL */
+function engineUrlOf(engine, env) {
+  return parseUrl(env[`VOICE_REPLY_${engine.voice.envPrefix}_URL`], defaultUrl(engine));
+}
+
 /** 環境変数（VOICE_REPLY_（接頭辞）_URL）で、エンジンの URL を初期値から変えているか */
 function usesCustomUrl(engine, env) {
-  return parseUrl(env[`VOICE_REPLY_${engine.voice.envPrefix}_URL`], defaultUrl(engine)) !== defaultUrl(engine);
+  return engineUrlOf(engine, env) !== defaultUrl(engine);
 }
 
 /**
@@ -714,7 +719,7 @@ function build(engine, env, choices, { takePlayer, firstSentenceCache, activity 
   const dataDir = getDataDir(env);
   return new EngineVoice({
     engine,
-    baseUrl: parseUrl(env[`VOICE_REPLY_${engine.voice.envPrefix}_URL`], defaultUrl(engine)),
+    baseUrl: engineUrlOf(engine, env),
     choices,
     speed: parseSpeed(env.VOICE_REPLY_ENGINE_SPEED),
     pause: parsePause(env.VOICE_REPLY_PAUSE),
@@ -725,4 +730,4 @@ function build(engine, env, choices, { takePlayer, firstSentenceCache, activity 
   });
 }
 
-module.exports = { create, createWithStyle, speakerList, defaultVoice, resolveSavedStyle, usesCustomUrl, SpeakOutcome };
+module.exports = { create, createWithStyle, speakerList, defaultVoice, resolveSavedStyle, usesCustomUrl, engineUrlOf, SpeakOutcome };

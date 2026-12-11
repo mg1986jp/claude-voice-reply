@@ -69,7 +69,8 @@ export type PickerList = {
 }
 
 /**
- * 試し聞きと保存で係に送る声（係の「voice の形」）。AivisHub の声は、試し聞きだけ（model はモデルの UUID、style は styles の中の番号）
+ * 試し聞きと保存で係に送る声（係の「voice の形」）。AivisHub の声は、試し聞きと入れる（install）だけ（model はモデルの UUID、
+ * style は styles の中の番号）
  */
 export type PickerVoice =
   | { engine: string; styleId: number }
@@ -77,22 +78,35 @@ export type PickerVoice =
   | { engine: 'hub'; model: string; style: number }
 
 /**
+ * AivisHub の声を入れ終えたときの、焦点を置くエンジンの声（係の install の答えの installed。ライセンスの画面を開いたスタイル）
+ */
+export type PickerInstalled = { engine: string; speakerUuid: string; speakerName: string; styleId: number }
+
+/**
  * 画面に出している一覧。styles は、そのキャラクターのスタイルの一覧（speakerKey は一覧の行の key）。
  * hub は、まだ入っていない AivisHub の声のスタイルの一覧（rowKey は一覧の行の key、uuid はモデルの UUID。#68）。
- * hubLicense は、そのスタイルで Enter を押して開くライセンスの画面（styleKey は、スタイルの一覧の行の key。Esc で、その行に戻る）
+ * hubLicense は、そのスタイルで Enter を押して開くライセンスの画面（styleKey は、スタイルの一覧の行の key。Esc で、その行に戻る。
+ * style は、そのスタイルの styles の中の番号。入れるときに係に送る）
  */
 export type PaneView =
   | { kind: 'characters' }
   | { kind: 'styles'; engine: string; speakerKey: string; speakerName: string }
   | { kind: 'hub'; rowKey: string; uuid: string; name: string }
-  | { kind: 'hubLicense'; rowKey: string; uuid: string; name: string; styleKey: string; styleName: string }
+  | { kind: 'hubLicense'; rowKey: string; uuid: string; name: string; styleKey: string; styleName: string; style: number }
+
+/**
+ * AivisHub の声を入れている途中の進み具合（係の install の答え）。state は downloading（落としている）、verifying（照らしている）、
+ * installing（エンジンに渡している。やめられない）。downloaded と total は、落とした量と全部の大きさ（バイト）
+ */
+export type PaneInstall = { state: 'downloading' | 'verifying' | 'installing'; downloaded: number; total: number }
 
 /**
  * 画面の状態
  *   query       キャラクターの一覧の検索欄の文字
  *   styleQuery  スタイルの一覧（styles と hub）の検索欄の文字。キャラクターの一覧からスタイルの一覧を開くたびに空にする
  *   focusKey    焦点の行の key（まだ決まっていなければ null）
- *   phase       saving は、save を送って答えを待っている
+ *   phase       saving は、save を送って答えを待っている。installing は、install を送って、入れ終わるのを待っている（ライセンスの画面）
+ *   install     入れている途中の進み具合（phase が installing の間だけ。ほかは null）
  *   line        画面の上に出す 1 行（係が答えたエラーなど）。なければ null
  */
 export type PaneState = {
@@ -100,7 +114,8 @@ export type PaneState = {
   query: string
   styleQuery: string
   focusKey: string | null
-  phase: 'open' | 'saving'
+  phase: 'open' | 'saving' | 'installing'
+  install: PaneInstall | null
   line: string | null
 }
 

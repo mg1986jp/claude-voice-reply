@@ -30,7 +30,6 @@
 'use strict';
 
 const childProcess = require('node:child_process');
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { GITHUB_URL } = require('./catalog');
@@ -38,9 +37,8 @@ const { platformOf } = require('./platforms');
 const { PortState, engineUrl, probeEngine } = require('./probe');
 const { writeState } = require('./engine-files');
 const { LaunchedEngine } = require('./launched-engine');
+const { STALL_TIMEOUT_MS, DownloadErrorKind, downloadFile } = require('../lib/download');
 
-/** 落とす途中で、これより長く何も届かなければやめる */
-const STALL_TIMEOUT_MS = 60 * 1000;
 /** 展開を待つ上限 */
 const EXTRACT_TIMEOUT_MS = 30 * 60 * 1000;
 /**
@@ -171,74 +169,36 @@ class StateWriter {
 }
 
 /**
- * 落としたものを handle に書き足す。書けなければ、ディスクのことを伝える SetupError を投げる
- * （落とす側の失敗（ネットワーク）と分けるため、書き込みの失敗は、ここで SetupError にする）。
- * 1 回の書き込みで全部を書けるとは限らない（書けた量は bytesWritten）ので、書けなかった残りを、全部書けるまで続けて書く。
- * 1 回の書き込みで 1 バイトも進まなければ、書き込みの失敗にする（止まらずに書き続けないため）
+ * 落とす部品（lib/download.js）の失敗の種類ごとの、使う人に見せる文。file は表のファイル（name と size）、folder は落としたものを書く
+ * フォルダ（書けなかったときに、どこを確かめるかを伝える）。外からやめる signal は渡さないので、やめた（aborted）ことはない
  */
-async function writeChunk(handle, chunk, file, folder) {
-  const cannotWrite = (reason) =>
-    new SetupError(`${file.name} を ${folder} に書けなかった（${reason}）。データフォルダ（${folder}）に書き込めるかを確かめてから、もう一度入れる。`);
-  let written = 0;
-  while (written < chunk.length) {
-    let bytesWritten;
-    try {
-      ({ bytesWritten } = await handle.write(chunk, written, chunk.length - written));
-    } catch (err) {
-      // 前提の確かめのあとに、ほかのものがディスクを使ったときなど（ディスクの空きを作れば直る）
-      if (err.code === 'ENOSPC') {
-        throw new SetupError(`${file.name} を落とす途中で、ディスクの空きがなくなった。${folder} のあるディスクに空きを作ってから、もう一度入れる。`);
-      }
-      throw cannotWrite(err.message);
-    }
-    if (bytesWritten === 0) throw cannotWrite('1 回の書き込みで、1 バイトも進まなかった');
-    written += bytesWritten;
-  }
-}
+const DOWNLOAD_FAILURES = {
+  [DownloadErrorKind.HTTP]: (err, file) => `${file.name} を落とせなかった（HTTP ${err.status}）。しばらくしてから、もう一度入れる。`,
+  [DownloadErrorKind.REDIRECT]: (err, file) => `${file.name} を落とせなかった（${err.reason}）。しばらくしてから、もう一度入れる。`,
+  [DownloadErrorKind.STALLED]: (err, file) =>
+    `${file.name} を落とす途中で、${STALL_TIMEOUT_MS / 1000} 秒のあいだ何も届かなかった。ネットワークを確かめてから、もう一度入れる。`,
+  [DownloadErrorKind.NETWORK]: (err, file) => `${file.name} を落とせなかった（${err.reason}）。ネットワークを確かめてから、もう一度入れる。`,
+  [DownloadErrorKind.SIZE]: (err, file) =>
+    `${file.name} の大きさが、このプラグインに書いてある大きさと合わない（落としたのは ${err.actual} バイト、書いてあるのは ${file.size} バイト）。もう一度入れる。`,
+  // 前提の確かめのあとに、ほかのものがディスクを使ったときなど（ディスクの空きを作れば直る）
+  [DownloadErrorKind.DISK_FULL]: (err, file, folder) =>
+    `${file.name} を落とす途中で、ディスクの空きがなくなった。${folder} のあるディスクに空きを作ってから、もう一度入れる。`,
+  [DownloadErrorKind.WRITE]: (err, file, folder) =>
+    `${file.name} を ${folder} に書けなかった（${err.reason}）。データフォルダ（${folder}）に書き込めるかを確かめてから、もう一度入れる。`,
+};
 
 /**
- * 1 つのファイルを落として handle に書き足し、sha256 を返す。表の大きさと違えば失敗にする。
- * 書き込みの失敗は writeChunk() が SetupError にするので、ここで受ける SetupError でない失敗は、落とす側（fetch と、本文の読み込み）の失敗
+ * 1 つのファイルを落として handle に書き足し、sha256 を返す（落とす処理は lib/download.js。表の大きさと違えば失敗にする）。
+ * 失敗したら、DOWNLOAD_FAILURES の文の SetupError を投げる
  * @param {(bytes: number) => void} onBytes  届いたバイト数を知らせる
- * @param {string} folder  落としたものを書くフォルダ（書けなかったときに、どこを確かめるかを伝える）
+ * @param {string} folder  落としたものを書くフォルダ
  */
-async function downloadFile(url, file, handle, onBytes, folder) {
-  const abort = new AbortController();
-  let timer;
-  const restartTimer = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => abort.abort(), STALL_TIMEOUT_MS);
-  };
-  restartTimer();
-  const hash = crypto.createHash('sha256');
+async function downloadPart(url, file, handle, onBytes, folder) {
   try {
-    const response = await fetch(url, { signal: abort.signal });
-    if (!response.ok) {
-      throw new SetupError(`${file.name} を落とせなかった（HTTP ${response.status}）。しばらくしてから、もう一度入れる。`);
-    }
-    let size = 0;
-    for await (const chunk of response.body) {
-      restartTimer();
-      hash.update(chunk);
-      size += chunk.length;
-      await writeChunk(handle, chunk, file, folder);
-      onBytes(chunk.length);
-    }
-    if (size !== file.size) {
-      throw new SetupError(`${file.name} の大きさが、このプラグインに書いてある大きさと合わない（落としたのは ${size} バイト、書いてあるのは ${file.size} バイト）。もう一度入れる。`);
-    }
+    return await downloadFile(url, file.size, handle, { onBytes });
   } catch (err) {
-    if (err instanceof SetupError) throw err;
-    if (abort.signal.aborted) {
-      throw new SetupError(
-        `${file.name} を落とす途中で、${STALL_TIMEOUT_MS / 1000} 秒のあいだ何も届かなかった。ネットワークを確かめてから、もう一度入れる。`,
-      );
-    }
-    throw new SetupError(`${file.name} を落とせなかった（${err.cause?.message ?? err.message}）。ネットワークを確かめてから、もう一度入れる。`);
-  } finally {
-    clearTimeout(timer);
+    throw new SetupError(DOWNLOAD_FAILURES[err.kind](err, file, folder));
   }
-  return hash.digest('hex');
 }
 
 /** 配布物を落とし（分かれていれば順につなぎ）、ファイルごとに表の sha256 と比べる（流れの 3） */
@@ -254,7 +214,7 @@ async function downloadAsset(engine, asset, paths, writer) {
         downloaded += bytes;
         writer.progress(downloaded, total);
       };
-      const sha256 = await downloadFile(url, file, handle, onBytes, paths.base);
+      const sha256 = await downloadPart(url, file, handle, onBytes, paths.base);
       if (sha256 !== file.sha256) {
         throw new SetupError(
           `${file.name} の sha256 が、このプラグインに書いてある値と合わない（落としたものは ${sha256}）。落とす途中で壊れたか、配布物が差し替えられた。` +
