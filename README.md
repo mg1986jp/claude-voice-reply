@@ -29,7 +29,7 @@ Claude Code の返事を声で読み上げるプラグインです。OS 標準�
 
 | もの | 内容 |
 | :- | :- |
-| Claude Code | v2.1.333 以上。声を選ぶ画面（`/voice-reply:voice`、`/voice-reply:fullvoice`）は v2.1.337 以上（それより古いと、画面だけ使えません） |
+| Claude Code | v2.1.333 以上。声を選ぶ画面（`/voice-reply:voice`、`/voice-reply:fullvoice`）は v2.1.339 以上（それより古いと、画面だけ使えません） |
 | Node.js | 18 以上（Node に標準で入っている `fetch` を使うため）。`/voice-reply:setup` でエンジンを入れるときは 18.15 以上（ディスクの空きを確かめるのに使う `fs.statfsSync` が、18.15 から入ったため。古いと、空きを確かめられずに止まります）。`node` コマンドが PATH から使えること。npm パッケージは使いません |
 | Mac の声 | `say` コマンド（macOS に標準で入っています）と、日本語の声「Kyoko」。Kyoko が入っていないときは、システム設定の「アクセシビリティ」→「読み上げコンテンツ」で追加するか、`/voice-reply:voice` で、入っているほかの日本語の声を選んでください |
 | Windows の声 | Windows PowerShell 5.1（Windows に標準で入っています）と、日本語の声「Microsoft Haruka Desktop」。Haruka が入っていないときは、入っている日本語の女性の声、なければ日本語の声に自動で切り替えます。`/voice-reply:voice` で、入っているほかの日本語の声を選ぶこともできます |
@@ -364,7 +364,7 @@ setup で入れられないとき（7z を展開できない tar しかない Wi
 - **書かれないとき**：AivisSpeech Engine 以外のエンジンを入れたときに、`current-voice.json` がなくても、AivisSpeech Engine（アプリを含む）がそのとき応答していれば書きません。声を選んでいない人は AivisSpeech の声を聞いているので、今までの声のままにします（書くと、読み上げが、入れたエンジンの声に変わるため）
   - 入れたエンジンの声で読みたいとき：`/voice-reply:voice` の画面で選びます。`/voice-reply:setup status` と一覧にも、この案内が出ます
 - **書けなかったとき**：理由を `/voice-reply:setup status` に出します。エンジンは入ったままで、読み上げは今までの声のまま続きます
-- **声を変える**：`/voice-reply:voice` の画面（題名「Voice picker」）で声を選んで決めると、`current-voice.json` に書かれ、次の読み上げからその声で読みます（Claude Code v2.1.337 以上）。決めると、会話に「Voice: （声の名前） (（スタイル）)」と出ます（読み上げがオフだったときは、続けて「Speech: off → on」）
+- **声を変える**：`/voice-reply:voice` の画面（題名「Voice picker」）で声を選んで決めると、`current-voice.json` に書かれ、次の読み上げからその声で読みます（Claude Code v2.1.339 以上）。決めると、会話に「Voice: （声の名前） (（スタイル）)」と出ます（読み上げがオフだったときは、続けて「Speech: off → on」）
   - 画面の文：案内、知らせ、状態の行は、ターミナルでよく見る英語の短い形で出ます（下の案内は「↑↓ to select · Enter to open · Esc to close」など。Desktop と VS Code では、Esc の所が「‹ Back」のボタンになります）。欄の見出しに添えるかっこの中の言葉（「AivisHub voices (DL された回数の多い順)」「VOICEVOX (入っていない)」など）、声の行の右の印、声とスタイルの名前、ライセンスのことは日本語のままです
   - 絞り込む：声の一覧の一番上の「Filter by name」と、スタイルの一覧の「Filter by style」（声の名前の下）に打つと、打った文字が名前の途中にでもある行だけが残ります（「まお」で「亜空マオ」にも当たります）。絞り込みの欄に焦点があるときは、試し聞きを止めます
     - 比べ方：ひらがなとカタカナ、全角と半角（「ＡＢＣ」と「ABC」、「ｶﾅ」と「カナ」）、英字の大文字と小文字は、同じ文字として比べます。漢字は読みでは当たりません（「みぎ」で「右」には当たりません）
@@ -381,9 +381,13 @@ setup で入れられないとき（7z を展開できない tar しかない Wi
   - スタイルの一覧：声で Enter を押すと、同じ窓の中身が、その声のスタイルの一覧に切り替わります。上から、声の名前、空の行、「Filter by style」の欄、スタイル、空の行、声の情報の順に出ます（入っている声のスタイルの一覧も、声の名前と「Filter by style」の間に空の行が入る、同じ作りです）。声の情報は、大きさと版（「Size: ~253 MB (v1.0.0)」の形。2026-12-11 の時点で約 200〜270 MB）、ライセンスの種類（「License: ACML 1.0」の形）、営利目的では使えないか（黄色）か「条件あり (下の要点を守る)」か、使うときに守ることの要点です。絞り込んで当てはまるスタイルがないときは、検索欄の下に「No matches」と出ます（声の情報は出たままです）。↑↓ でスタイルを選ぶと、そのスタイルの試し聞きを鳴らします。Esc で声の一覧に戻ります
   - ライセンスの画面：スタイルで Enter を押すと、見出し（声の名前／スタイルの名前）と、空の行のあとに、ライセンスの全文が出ます。↑↓ で1行ずつ、PageDown と PageUp で1画面ずつ読みます（Desktop と VS Code では、マウスのホイールで読みます）。全文の見出しや太字の記号は、読める形に直して出します。全文のないライセンス（ACML 1.0、ACML-NC 1.0、CC0）は、「License: （種類）」と「Full text on AivisHub:」と、AivisHub のそのモデルのページの URL が出ます（全文はそのページで読みます）。Esc でスタイルの一覧に戻ります
   - ライセンスの画面で Enter を押すと、その声を入れます（下の「AivisHub の声を入れる」）。Desktop と VS Code では、全文の一番下の「Agree and install」を押します
+    - 一番下まで読むまでは入れられません（ターミナル）：全文が窓に収まらないときは、一番下の案内が「↓ Read to the end · Esc to go back」になり、Enter を押しても何も起きません。↓ キー、PageDown、マウスのホイール、トラックパッドのどれかで全文の一番下まで動かすと、案内が「Enter to agree and install · Esc to go back」に変わり、Enter で入れられるようになります
+    - 全文が窓に収まるとき（全文のないライセンスも）は、はじめから Enter で入れられます。ターミナルを大きくして収まったときも、入れられるようになります
+    - 一度一番下まで読むと、そのライセンスの画面にいる間は（取り消したり、失敗したりして戻ったときも）、Enter で入れられるままです。スタイルの一覧に戻ってから開き直したときは、もう一度一番下まで読みます
+    - Desktop と VS Code では、「Agree and install」が全文の一番下にあるので、押すには一番下まで動かします
   - 窓の幅：中身に合わせて広げます（ライセンスの画面では、全文の長い行に合わせます）。Claude Code が、ターミナルの幅の 45% までに収めるので、左の会話と入力欄は半分より狭くなりません。ターミナルの幅を変えたときも同じです
   - 一覧は AivisHub から取り、データフォルダの `hub/models.json` に取っておきます。取ってから24時間は、AivisHub に問い合わせません。取れなかったときは、前に取った一覧を出し、検索欄の下に「AivisHub list: failed to load - showing the list from （取った日）.」と出ます（前に取った一覧もないときは、「AivisHub list: failed to load - （理由）. Check your network and reopen.」と出て、AivisHub の声は並びません。対処方法：ネットワークを確かめてから、画面を開き直します）
-- **AivisHub の声を入れる**：`/voice-reply:fullvoice` のライセンスの画面で Enter を押すと、ライセンスに同意したものとして、その声を AivisHub から DL し、この PC の AivisSpeech Engine に入れます。DL するのは、Enter を押したときだけです
+- **AivisHub の声を入れる**：`/voice-reply:fullvoice` のライセンスの画面で Enter を押すと、ライセンスに同意したものとして、その声を AivisHub から DL し、この PC の AivisSpeech Engine に入れます。DL するのは、Enter を押したときだけです（ターミナルで全文が窓に収まらないときは、一番下まで読んでから。上の「ライセンスの画面」を参照）
   - 前提：
     - AivisSpeech Engine が、この PC で動いていること（入れる先は、この PC のエンジン（`127.0.0.1` か `localhost`）だけです）
       - `VOICE_REPLY_AIVIS_URL` でほかの PC のエンジンにしているときは、入れません。一番下の案内のすぐ下に「✖ Remote engine not supported - engine URL … is not on this PC. …」と出ます。対処方法：`VOICE_REPLY_AIVIS_URL` を消すか、`127.0.0.1` か `localhost` の URL にしてから、画面を開き直します
@@ -398,7 +402,7 @@ setup で入れられないとき（7z を展開できない tar しかない Wi
     5. AivisSpeech Engine に渡して入れます（エンジンには、入れる途中でやめる仕組みがないので、ここからは取り消せません）
     6. 入れた声を、データフォルダの `hub/installed.json` に書きます（下の「入れた記録」）
     7. エンジンの声の一覧に出たことを確かめ、DL したファイルを消します
-  - 状態の行：ライセンスの画面の一番下の案内（「Enter to agree and install · Esc to go back」。Desktop と VS Code では「Agree and install · ‹ Back to go back」）のすぐ下に、1行で出ます。全文を読み、案内を見て Enter か Esc を押すと、その結果がすぐ下に出る並びです。段が進むたびに、同じ1行が書き換わり、行の頭で印が回ります。取り消したときと失敗したときの結果も、同じ場所に出ます。状態の行は、出ているときだけ描きます（Enter を押す前は、一番下が案内です）。出ている間は、その分だけ全文をスクロールする所が狭くなります。入れ終えたときの結果は、移った先のスタイルの一覧の見出しの下に出ます（下の「実行結果」）。Desktop と VS Code では色が出ませんが、✔ と ✖ の印で分かります
+  - 状態の行：ライセンスの画面の一番下の案内（「Enter to agree and install · Esc to go back」。一番下まで読む前は「↓ Read to the end · Esc to go back」。Desktop と VS Code では「Agree and install · ‹ Back to go back」）のすぐ下に、1行で出ます。全文を読み、案内を見て Enter か Esc を押すと、その結果がすぐ下に出る並びです。段が進むたびに、同じ1行が書き換わり、行の頭で印が回ります。取り消したときと失敗したときの結果も、同じ場所に出ます。状態の行は、出ているときだけ描きます（Enter を押す前は、一番下が案内です）。出ている間は、その分だけ全文をスクロールする所が狭くなります。入れ終えたときの結果は、移った先のスタイルの一覧の見出しの下に出ます（下の「実行結果」）。Desktop と VS Code では色が出ませんが、✔ と ✖ の印で分かります
 
     ```text
     ⠋ Downloading 120 MB / 251 MB

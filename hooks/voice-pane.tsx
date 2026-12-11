@@ -8,6 +8,11 @@
  * - AivisHub の声は、声の一覧で Enter → スタイルの一覧、スタイルで Enter → ライセンスの画面と、同じ窓の中身を切り替え、Esc で 1 つ前に戻る。
  *   ライセンスの画面は行が焦点に入らないので、↑↓ と PageUp、PageDown を ui.key の action（pane:scrollDown など）に差し替えて、
  *   一覧をスクロールさせる（licenseKeyAction()）
+ * - ターミナルのライセンスの画面では、全文が窓に収まらないとき、一番下まで読むまで Enter で入れない（ウェブの同意画面と同じ）。一番下に
+ *   来たかは ui.scroll で知る（キー、マウスのホイール、トラックパッドのどれで動かしても起きる。止められずに動いたあとの窓が一番下なら、
+ *   「読んだ」の印を $.state に立てる。reachedEnd()、markLicenseRead()）。全文が窓に収まるかは、描くたびに本文の大きさで決める
+ *   （licenseFits()。窓が広がって収まったときも入れられる）。読む前の Enter は何もしない。Desktop と VS Code は、「Agree and install」
+ *   のボタンが全文の一番下にあるので、測らない
  * - ライセンスの画面で Enter（ui.key の return。ほかの画面では、一番下の「Agree and install」）を押すと、係に install を送り、一番下の
  *   キーの説明のすぐ下に、今の段の 1 行を出して書き換えていく（係の install の答え。installLines()、layout.foot。出ているときだけ描き、
  *   その分だけ一覧のスクロールする所が狭くなる。印は、エンジンの起動のときと同じく回す）。DL している途中は
@@ -47,9 +52,10 @@
  *   次の返事のときに Claude が読む知らせとして渡す（そのセッションの始めにオフで、指示を受け取っていないため。toggle.js と同じ）
  * - Claude Code が v2.1.333 より古いと、このファイルは読み込まれない（mod の仕組みがあっても ui.key を知らない版は、読み込むときの検査で
  *   ファイルごと断る）。そのときは、代わりのフック（scripts/voice-fallback.js）とスキルが、版を上げる案内の 1 行を返す。
- *   v2.1.333 から v2.1.336 は、このファイルを読み込むが、画面に要る機能（係を起動する $.process.open は v2.1.336 から、一覧をスクロール
- *   させる overflowY="scroll" は v2.1.337 から）が足りない。そこで、開く前に $.session.version() で版を確かめ（isPaneSupported()）、
- *   足りなければ、開かずに代わりのフックと同じ 1 行を返す
+ *   v2.1.333 から v2.1.338 は、このファイルを読み込むが、画面に要る機能（係を起動する $.process.open は v2.1.336 から、一覧をスクロール
+ *   させる overflowY="scroll" は v2.1.337 から、一番下まで読んだかを知る ui.scroll は v2.1.339 の型の定義で確かめた）が足りない。
+ *   そこで、開く前に $.session.version() で版を確かめ（isPaneSupported()）、足りなければ、開かずに代わりのフックと同じ 1 行を返す
+ *   （ui.scroll を知らない版があれば、ui.key と同じく、このファイルごと読み込まず、代わりのフックが同じ 1 行を返す可能性がある）
  * - mod が自分で $.ui.close を呼んでも、自分の ui.close のフックは呼ばれない。mod が閉じるとき（声を決めた、ペインを置けない）は、
  *   閉じる前に、閉じた印を自分で付ける（closeOwnPane()）
  *
@@ -90,6 +96,7 @@ import {
   isPaneSupported,
   licenseKeyAction,
   loadingPrefix,
+  markLicenseRead,
   MARK_GAP,
   nearbyRequest,
   nextFocusKey,
@@ -102,6 +109,7 @@ import {
   pressAction,
   previewRequest,
   previewVoice,
+  reachedEnd,
   rowKeyOf,
   savedNotices,
   searchEdit,
@@ -141,8 +149,8 @@ const PANE_ROWS = 20
  */
 const BLANK_LINE = '\u00a0'
 
-const INITIAL: PaneState = { view: { kind: 'characters' }, query: '', styleQuery: '', focusKey: null, phase: 'open', install: null, line: null }
-// 形を変えたら shape の札も変える（前の版が持っていた値を、初期値として読み直すため）
+const INITIAL: PaneState = { view: { kind: 'characters' }, query: '', styleQuery: '', focusKey: null, phase: 'open', install: null, line: null, licenseRead: false }
+// 形を変えたら shape の札も変える（前の版が持っていた値を、初期値として読み直すため）。なくてもよい欄を足すだけなら変えない（licenseRead）
 const pane = atom({ plugin: 'voice-reply', key: 'pane' } as const, INITIAL, { shape: 'pane-6' })
 const voices = atom({ plugin: 'voice-reply', key: 'list' } as const, null as PickerList | null, { shape: 'list-2' })
 /** 回す印の何コマ目か（タイマーが書くたびに、これを読んでいる画面が描き直される） */
@@ -161,7 +169,8 @@ let paneOpen = false
 /**
  * 最後に描いた一覧。ui.key は 50 ms のうちに答えないとキーが先に進むので、$ を呼ばずに読めるよう、描くたびにここに写す
  * （描く値は $.state にあり、これはその写し。試し聞きの声も、ここの行から決める）。search は、今の一覧の検索欄（打った文字を入れるか決める）。
- * state は、描いたときの画面の状態（Enter で入れ始めるか、Esc でやめるかを決める）。list は、描いたときの一覧
+ * state は、描いたときの画面の状態（Enter で入れ始めるか、Esc でやめるかを決める）。list は、描いたときの一覧。licenseFits は、
+ * ライセンスの画面の全文が窓に収まっていたか（収まっていれば、一番下まで読まなくても Enter で入れられる。paneLayout()）
  */
 let drawn: {
   view: PaneView
@@ -171,6 +180,7 @@ let drawn: {
   search: SearchField | null
   state: PaneState
   list: PickerList | null
+  licenseFits: boolean
 } | null = null
 /** 一覧を切り替えた回数（切り替えたあとの試し聞きが、もう一度切り替えたあとに鳴らないよう、置き終えたときに比べる） */
 let viewSwitches = 0
@@ -280,13 +290,25 @@ export const register: Register = on => {
     void goBack($)
     return {}
   })
-  // ライセンスの画面の Enter で、同意して声を入れる（行が焦点に入らないので、ui.key で受け取る）。入れている途中の Enter は何もしない
+  // ライセンスの画面の Enter で、同意して声を入れる（行が焦点に入らないので、ui.key で受け取る）。入れている途中の Enter と、全文を
+  // 一番下まで読む前の Enter（窓に収まらないとき）は、受け取って何もしない（1 画面進めることもしない）
   on('ui.key', { component: 'Pane', requestId: PANE, key: 'return' }, async ($, e, next) => {
     const now = drawn
     if (now === null || now.view.kind !== 'hubLicense') return next(e)
-    if (canStartInstall(now.state, now.list)) void startInstall($)
+    if (canStartInstall(now.state, now.list, now.licenseFits)) void startInstall($)
     return {}
   })
+  // ライセンスの画面で、全文を一番下まで読んだか（キー、マウスのホイール、トラックパッドのどれで動かしても、Claude Code が窓を動かす前に
+  // 起きる）。止められずに動いたあとの窓が一番下なら、「読んだ」の印を立てる（reachedEnd()、markLicenseRead()）。人が動かしたときだけ
+  // 見る（一覧を切り替えたときに mod が一番上を見せる $.ui.scroll は、切り替える前の中身で測られる可能性があるため）
+  on('ui.scroll', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const result = await next(e)
+    if (result.deny !== undefined || e.origin.kind !== 'person' || !reachedEnd(e)) return result
+    const now = drawn
+    if (now === null || now.view.kind !== 'hubLicense' || now.state.licenseRead === true) return result
+    await update($, pane, markLicenseRead)
+    return result
+  }).catch(($, e, next) => next(e)) // 窓は止めない（印を書けずに落ちても、窓はそのまま動かす。next を呼んだあとなら、その答えを使う）
   // 行に焦点があるときに打った文字と Backspace は、検索欄に入れる（searchEdit()）。検索欄に焦点があるときと、検索欄のない一覧では、そのまま
   // 先に進める（検索欄が受け取る、または Claude Code の決まりのまま）
   on('ui.key', { component: 'Pane', requestId: PANE, key: [TYPED_KEY, 'backspace', 'delete'] }, async ($, e, next) => {
@@ -317,8 +339,9 @@ export const register: Register = on => {
     const list = await read($, voices)
     const tick = await read($, spin)
     const terminal = e.surface === 'terminal'
-    const layout = paneLayout(state, list, terminal)
-    drawn = { view: state.view, rows: layout.rows, keys: layout.keys, terminal, search: layout.search, state, list }
+    // 本文の大きさを渡して、ライセンスの画面の全文が窓に収まるかも決める（描くたびに決め直すので、窓が広がって収まったときも入れられる）
+    const layout = paneLayout(state, list, terminal, { rows: e.props.scroll.bodyRows, columns: e.props.bodyColumns })
+    drawn = { view: state.view, rows: layout.rows, keys: layout.keys, terminal, search: layout.search, state, list, licenseFits: layout.licenseFits }
     docked = e.props.placement === 'dock'
     // 上に開いている間に中身の幅が変わっていたら、横に並べたときに渡し直す（描いている間は開けないので、描き終えてから）
     if (docked && columnsPending) {
@@ -870,7 +893,8 @@ async function startInstall($: EngineInterface): Promise<void> {
   const h = helper
   const state = await read($, pane)
   const list = await read($, voices)
-  if (h === null || h.finishing || state.view.kind !== 'hubLicense' || !canStartInstall(state, list)) return
+  // 全文が窓に収まるかは、最後に描いたときのもの（描いていなければ、収まっていないことにする）
+  if (h === null || h.finishing || state.view.kind !== 'hubLicense' || !canStartInstall(state, list, drawn?.licenseFits ?? false)) return
   const request = installRequest(state.view)
   await update($, pane, (now): PaneState => stateAfterInstallStart(now, list))
   await sendTo($, h, request)

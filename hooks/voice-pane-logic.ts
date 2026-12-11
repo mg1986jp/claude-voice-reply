@@ -13,6 +13,8 @@
  * AivisHub の声は、声の一覧 → スタイルの一覧（hubViewRows()）→ ライセンスの画面（hubLicenseRows()）の順に、同じ窓の中身を切り替える。
  * Esc で 1 つ前に戻る（backOf()）。ライセンスの画面の全文は、Markdown の記号を読める形に直し（licenseLines()）、ターミナルでは、句読点が
  * 行の頭に来ないように折り返す（wrapSpans()）。使うときに守る条件のある声には「条件あり」を出す（hasConditions()）。
+ * ターミナルのライセンスの画面では、全文が窓に収まらないとき、一番下まで読むまで Enter で入れない（収まるかは licenseFits()、一番下に
+ * 来たかは ui.scroll の窓で reachedEnd()、読んだ印は markLicenseRead()、読んだことにできるかは hasReadLicense()）。
  * ライセンスの画面で Enter を押すと、係に install を送り（installRequest()。送れるかは canStartInstall()）、一番下のキーの説明のすぐ下に、
  * 状態の行を 1 行出し、段が進むたびに書き換える（installLines()、paneLayout() の foot。状態の行は英語の短い形と印。.claude/CLAUDE.md の
  * 「画面に出す文」）。全文を読み、キーの説明を見て Enter か Esc を押すと、その結果がすぐ下に出る（読む順と起きる順をそろえる）。
@@ -46,9 +48,11 @@ export const PANE_TITLE = 'Voice picker'
 export const FULLVOICE_COMMAND = 'voice-reply:fullvoice'
 /**
  * 声を選ぶ画面に要る Claude Code の版。v2.1.333 から ui.key を知り、このファイルを読み込むが、係を起動する $.process.open は v2.1.336 から、
- * 一覧をスクロールさせる Box の overflowY="scroll" は v2.1.337 から（Claude Code の変更履歴）。それより古い版では、開く前に TOO_OLD_LINE を返す
+ * 一覧をスクロールさせる Box の overflowY="scroll" は v2.1.337 から（Claude Code の変更履歴）。ライセンスの画面で一番下まで読んだかを知る
+ * ui.scroll は、v2.1.339 が書いた型の定義で確かめた（変更履歴には書かれておらず、v2.1.337 と v2.1.338 は確かめられていない）。
+ * それより古い版では、開く前に TOO_OLD_LINE を返す
  */
-export const PANE_MIN_VERSION = '2.1.337'
+export const PANE_MIN_VERSION = '2.1.339'
 /** 画面に要る版より古いときの 1 行。mod を読み込まない版で代わりのフック（scripts/voice-fallback.js）が返す 1 行と同じ文にする */
 export const TOO_OLD_LINE = `Voice picker: requires Claude Code v${PANE_MIN_VERSION} or later - run claude update. If it still won't open, your organization may have disabled mods.`
 export const SEARCH_KEY = 'search'
@@ -94,6 +98,10 @@ export const NO_LICENSE_TEXT_LINE = 'Full text on AivisHub:'
 /** ライセンスの画面の一番下に置く、同意して入れるボタン（Esc と Enter の来ない画面だけ。ターミナルは Enter で入れる） */
 export const INSTALL_KEY = 'install'
 export const INSTALL_LABEL = 'Agree and install'
+/** ライセンスの画面で、全文を一番下まで読む前のキーの説明の頭（ターミナルで、全文が窓に収まらないときだけ。読むまで Enter で入れない） */
+export const READ_TO_END_HINT = '↓ Read to the end'
+/** キーの説明の行数（truncate-end で 1 行に収めて描く） */
+const FOOTER_ROWS = 1
 /** 状態の行の頭の印（入れ終えたとき、取り消したときと失敗したとき）。色の出ない画面でも、印で分かるようにする */
 export const DONE_MARK = '✔'
 export const FAIL_MARK = '✖'
@@ -768,12 +776,59 @@ export function hubLicenseRows(list: PickerList | null, view: Extract<PaneView, 
   return [...back, ...body, ...install]
 }
 
+/** ペインの本文の大きさ（ui.render の e.props.scroll.bodyRows と e.props.bodyColumns）。rows は、Claude Code の枠やタブの行を除いた、本文に使える行数 */
+export type PaneBody = { rows: number; columns: number }
+
+/** スクロールする窓の位置（ui.scroll の offset、bodyRows、contentRows。どれも行数） */
+export type ScrollWindow = { offset: number; bodyRows: number; contentRows: number }
+
+/**
+ * ライセンスの画面のスクロールする所に描く行数（ターミナル）。文の行は、本文の幅で折り返した行数（wrapSpans()。voice-pane.tsx の描き方と
+ * 同じ）、空の行は 1 行、ほかの行は 1 行と数える
+ */
+export function licenseContentRows(rows: readonly Row[], columns: number): number {
+  return rows.reduce((sum, row) => sum + (row.kind === 'text' && row.spans.length > 0 ? wrapSpans(row.spans, columns).length : 1), 0)
+}
+
+/**
+ * ライセンスの画面の全文が、窓に収まるか（ターミナル）。窓の行数は、本文に使える行数（body.rows）から、スクロールしない行（fixedRows。
+ * 見出しと空行、知らせ、キーの説明、その下の状態の行）を引いたもの。収まらないときは、Claude Code が窓の下に残りを数える行を足すが、
+ * 収まるかを決めるときには数えない
+ */
+export function licenseFits(rows: readonly Row[], fixedRows: number, body: PaneBody): boolean {
+  return licenseContentRows(rows, body.columns) <= body.rows - fixedRows
+}
+
+/**
+ * 窓が一番下まで来たか（ui.scroll で止められずに動いたあとの窓）。窓の最後の位置は contentRows - bodyRows（型の説明）なので、offset に
+ * 窓の行数を足して中身の行数に届けば、一番下の行が見えている。中身が窓に収まっているときも true
+ */
+export function reachedEnd(scroll: ScrollWindow): boolean {
+  return scroll.offset + scroll.bodyRows >= scroll.contentRows
+}
+
+/**
+ * ライセンスの画面に「読んだ」の印を立てた状態（一番下まで来た。reachedEnd()）。ほかの画面と、もう印があるときは、そのまま返す
+ */
+export function markLicenseRead(state: PaneState): PaneState {
+  return state.view.kind === 'hubLicense' && state.licenseRead !== true ? { ...state, licenseRead: true } : state
+}
+
+/**
+ * ライセンスの全文を読んだことにできるか。全文が窓に収まっている（fits。licenseFits()。全文のないライセンスは 3 行なので、ふつうは
+ * 収まる）か、一番下まで読んだ（licenseRead。欄のない古い値は、読んでいないことにする）とき
+ */
+export function hasReadLicense(state: PaneState, fits: boolean): boolean {
+  return fits || state.licenseRead === true
+}
+
 /**
  * ライセンスの画面で Enter（か「Agree and install」）を押したときに、入れ始められるか。ライセンスの画面で、入れている途中でも保存の途中でもなく、
- * その声がまだ AivisHub の欄にある（入っていない）とき
+ * 全文を読んだことにでき（hasReadLicense()。fits は、最後に描いたときの PaneLayout の licenseFits）、その声がまだ AivisHub の欄にある
+ * （入っていない）とき
  */
-export function canStartInstall(state: PaneState, list: PickerList | null): boolean {
-  return state.view.kind === 'hubLicense' && state.phase === 'open' && findHubVoice(list, state.view) !== null
+export function canStartInstall(state: PaneState, list: PickerList | null, fits: boolean): boolean {
+  return state.view.kind === 'hubLicense' && state.phase === 'open' && hasReadLicense(state, fits) && findHubVoice(list, state.view) !== null
 }
 
 /** 入れている途中に、Esc（か「‹ Back」）で取り消せるか。エンジンに渡している間（installing）は、取り消せない */
@@ -955,7 +1010,8 @@ export function withSearch(state: PaneState, value: string): PaneState {
  * 一覧を切り替えたあとの状態（Enter で進む、Esc か ‹ Back で戻る、声を入れ終えた）。キャラクターの一覧からスタイルの一覧を開くときと、
  * 声を入れ終えてエンジンの声のスタイルの一覧に移るときは、スタイルの検索欄を空にする（前に開いた声の絞り込みを持ち越さない）。
  * AivisHub の声のスタイルの一覧とライセンスの画面の行き来では残す（戻ったら、絞り込んだ一覧のまま）。声を入れた結果の行は消す
- * （入れ終えたときは、切り替えたあとに出す）
+ * （入れ終えたときは、切り替えたあとに出す）。ライセンスの画面の「読んだ」の印も消す（ほかの画面から入り直したら、読み直す。取り消しや
+ * 失敗でライセンスの画面に戻るときは、一覧を切り替えないので残る）
  */
 export function enterView(state: PaneState, view: PaneView, focusKey: string | null): PaneState {
   return {
@@ -964,6 +1020,7 @@ export function enterView(state: PaneState, view: PaneView, focusKey: string | n
     focusKey,
     styleQuery: state.view.kind === 'characters' || view.kind === 'styles' ? '' : state.styleQuery,
     install: isInstallProgress(state.install) ? state.install : null,
+    licenseRead: false,
   }
 }
 
@@ -1270,14 +1327,20 @@ export type PaneLayout = {
    * 場所は空けておかない（出ている間は、その分だけ一覧のスクロールする所が狭くなる）。ほかの画面と、状態の行がないときは空
    */
   foot: StatusLine[]
+  /**
+   * ライセンスの画面の全文が、窓に収まっているか（licenseFits()）。収まっていれば、一番下まで読まなくても Enter で入れられる。
+   * ターミナルでない画面（ボタンが全文の一番下にある）、本文の大きさが分からないとき、ほかの画面では true
+   */
+  licenseFits: boolean
 }
 
 /**
  * 画面の描く形を決める。一覧の行は全部描く（ターミナルでは、ui.render が一覧を overflowY="scroll" の Box に入れ、Claude Code が
  * マウスのホイール、トラックパッド、PageUp などで、その Box の中だけをスクロールする。見出し、検索欄、知らせ、キーの説明は動かない）。
- * ほかの画面（Desktop、VS Code）は ui.key が来ないので、スタイルの一覧の行の一番上（検索欄の下）に「‹ Back」を置く
+ * ほかの画面（Desktop、VS Code）は ui.key が来ないので、スタイルの一覧の行の一番上（検索欄の下）に「‹ Back」を置く。
+ * body は本文の大きさ（ライセンスの画面の全文が窓に収まるかを決める。分からないときは null で、収まっていることにする）
  */
-export function paneLayout(state: PaneState, list: PickerList | null, terminal: boolean): PaneLayout {
+export function paneLayout(state: PaneState, list: PickerList | null, terminal: boolean, body: PaneBody | null = null): PaneLayout {
   const view = state.view
   const search = searchOf(state)
   const rows = viewRows(state, list, terminal)
@@ -1287,15 +1350,23 @@ export function paneLayout(state: PaneState, list: PickerList | null, terminal: 
   // スタイルの一覧など）では見出しのすぐ下に出す
   const status = installStatus(state)
   const statusAtFoot = view.kind === 'hubLicense'
+  const head = headLines(title, statusAtFoot ? [] : status)
+  const lines = statusLines(state, list, rows)
+  const foot = statusAtFoot ? status : []
+  // ライセンスの画面の全文が窓に収まるか（ターミナルだけ測る。ほかの画面は、ボタンが全文の一番下にあるので測らない）。スクロールしない行
+  // （見出しと空行、知らせ、キーの説明、その下の状態の行）は、どれも 1 行ずつ描く
+  const fits = view.kind !== 'hubLicense' || !terminal || body === null || licenseFits(rows, head.length + lines.length + FOOTER_ROWS + foot.length, body)
+  const focusedKind = rows[indexOfKey(rows, state.focusKey)]?.kind
   return {
     title,
-    head: headLines(title, statusAtFoot ? [] : status),
+    head,
     search,
-    lines: statusLines(state, list, rows),
+    lines,
     rows,
     keys: search !== null ? [SEARCH_KEY, ...focusKeys] : focusKeys,
-    footer: footer(view, rows[indexOfKey(rows, state.focusKey)]?.kind, state.focusKey === SEARCH_KEY, terminal, state.phase, state.install),
-    foot: statusAtFoot ? status : [],
+    footer: footer(view, focusedKind, state.focusKey === SEARCH_KEY, terminal, state.phase, state.install, !hasReadLicense(state, fits)),
+    foot,
+    licenseFits: fits,
   }
 }
 
@@ -1361,7 +1432,9 @@ function statusLines(state: PaneState, list: PickerList | null, rows: readonly R
  * Enter は、OS の声とスタイルでは決める、キャラクター、AivisHub の声、検索欄では進む（スタイルの一覧へ、絞り込んだ一覧へ）。
  * AivisHub の声のスタイルの一覧では、Enter でライセンスの画面を開き、ライセンスの画面では、Enter で同意して入れる（Esc と Enter の来ない
  * 画面では、一番下の「Agree and install」）。入れている途中は、DL している間は Esc（か ‹ Back）でやめられ、エンジンに渡している間は
- * やめられない。スタイルの一覧で焦点が検索欄にあるとき（onSearch）は、キャラクターの一覧の検索欄と同じく、Enter で（絞り込んだ一覧へ）進む
+ * やめられない。スタイルの一覧で焦点が検索欄にあるとき（onSearch）は、キャラクターの一覧の検索欄と同じく、Enter で（絞り込んだ一覧へ）進む。
+ * ライセンスの画面で、全文をまだ一番下まで読んでいないとき（unread。ターミナルで、全文が窓に収まらないときだけ）は、Enter で入れられない
+ * ので、一番下まで読むことを案内する（READ_TO_END_HINT）
  */
 function footer(
   view: PaneView,
@@ -1370,6 +1443,7 @@ function footer(
   terminal: boolean,
   phase: PaneState['phase'],
   install: PaneInstall | null = null,
+  unread = false,
 ): string {
   // ターミナルでないとき（Desktop、VS Code）は、Esc の代わりに「‹ Back」のボタンを押す
   const escape = terminal ? 'Esc' : BACK_LABEL
@@ -1382,6 +1456,7 @@ function footer(
     case 'hub':
       return `↑↓ to preview · Enter to ${onSearch ? 'open' : 'view license'} · ${back}`
     case 'hubLicense':
+      if (unread) return `${READ_TO_END_HINT} · ${back}`
       // ターミナルでない画面は、ボタンの言葉（Agree and install）そのものを書く（「Agree and install to agree and install」と重ねない）
       return `${terminal ? 'Enter to agree and install' : INSTALL_LABEL} · ${back}`
     case 'characters':
@@ -1493,7 +1568,9 @@ function viewColumns(state: PaneState, list: PickerList | null): number[] {
   const measured = view.kind === 'hub' ? rows.filter(row => row.kind !== 'text') : rows
   // 見出し（この 2 つの画面では、いつも声の名前がある。型の上で null を除く）、知らせ、キーの説明
   const status = statusLines(whole, list, rows).map(line => statusLineText(line, 0))
-  const texts = [viewTitle(view), ...status, footer(view, 'hubStyle', false, true, 'open')].filter((text): text is string => text !== null)
+  // ライセンスの画面は、読む前のキーの説明も測る（一番下まで読んで切り替わったときに幅を変えない）
+  const unreadFooter = view.kind === 'hubLicense' ? [footer(view, undefined, false, true, 'open', null, true)] : []
+  const texts = [viewTitle(view), ...status, footer(view, 'hubStyle', false, true, 'open'), ...unreadFooter].filter((text): text is string => text !== null)
   // ライセンスの画面は、入れている途中の状態の行とキーの説明も測る（入れ始めたときに幅を変えない）
   const installing = view.kind === 'hubLicense' ? installTexts(view, findHubVoice(list, view)?.size ?? 0) : []
   return [...[...texts, ...installing].map(displayWidth), ...measured.map(rowColumns)]

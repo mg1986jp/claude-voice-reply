@@ -121,6 +121,8 @@ export type PaneInstall =
  *   phase       saving は、save を送って答えを待っている。installing は、install を送って、入れ終わるのを待っている（ライセンスの画面）
  *   install     声を入れる処理の状態（phase が installing の間は進み具合、終わったら結果。一覧を切り替えると null にする）
  *   line        画面の上に出す 1 行（係が答えたエラーなど）。なければ null
+ *   licenseRead ライセンスの画面で、全文を一番下まで読んだか（ui.scroll で決める。ほかの画面から入り直すと消す）。この欄を足す前の版が
+ *               書いた値にはないので、なくてもよい欄にし、ないときは読んでいないことにする（atom の shape を変えずに、読み込み直せる）
  */
 export type PaneState = {
   view: PaneView
@@ -130,6 +132,7 @@ export type PaneState = {
   phase: 'open' | 'saving' | 'installing'
   install: PaneInstall | null
   line: string | null
+  licenseRead?: boolean
 }
 
 declare module 'claude-code' {

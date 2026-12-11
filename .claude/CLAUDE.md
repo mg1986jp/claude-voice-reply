@@ -10,7 +10,7 @@
 | UserPromptSubmit | `scripts/work-start.js` | 使う声のエンジンの見張り役に、作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する。取り残されたエンジン（Mac）があれば、先に片付ける（バックグラウンドで動く。何も出力しない） |
 | UserPromptExpansion（matcher `^voice-reply:toggle$`） | `scripts/toggle.js` | `/voice-reply:toggle` を受けて、オン・オフを切り替える。オフでは、見張り役が動かしているエンジンを全部止める |
 | UserPromptExpansion（matcher `^voice-reply:setup$`） | `scripts/setup.js` | `/voice-reply:setup` を受けて、読み上げエンジンの一覧・説明・進み具合を出す。`install` では、入れる処理（`scripts/setup-worker.js`）をフックから切り離して起動する |
-| UserPromptExpansion（matcher `^voice-reply:voice$`） | `scripts/voice-fallback.js` | `/voice-reply:voice` を、mod が受けなかったとき（v2.1.333 より古い版や、組織の設定で mod だけが動いていないとき）だけ受けて、声を選ぶ画面を開けない理由を1行で返す（v2.1.333 から v2.1.336 は、mod が受けて、同じ1行を返す）。`claude -p` では mod が受けてペインを置けないわけを返す。`--bare` では、フックは動かず、mod も（組織が管理するプラグインでなければ）読み込まれず、スキルの自動の読み込みも省かれるため、この案内は出ない可能性がある（`--plugin-dir` で読み込んだときは、スキルが1行を返す。通常インストールしたプラグインのスキルが読み込まれるかは、公式の資料に書かれていない。v2.1.341 では読み込まれなかった） |
+| UserPromptExpansion（matcher `^voice-reply:voice$`） | `scripts/voice-fallback.js` | `/voice-reply:voice` を、mod が受けなかったとき（v2.1.333 より古い版や、組織の設定で mod だけが動いていないとき）だけ受けて、声を選ぶ画面を開けない理由を1行で返す（v2.1.333 から v2.1.338 は、mod が受けて、同じ1行を返す）。`claude -p` では mod が受けてペインを置けないわけを返す。`--bare` では、フックは動かず、mod も（組織が管理するプラグインでなければ）読み込まれず、スキルの自動の読み込みも省かれるため、この案内は出ない可能性がある（`--plugin-dir` で読み込んだときは、スキルが1行を返す。通常インストールしたプラグインのスキルが読み込まれるかは、公式の資料に書かれていない。v2.1.341 では読み込まれなかった） |
 | PostToolUse | `scripts/record-touched-file.js` | Read・Edit・Write・NotebookEdit で扱ったファイルのパスを書き留める（バックグラウンドで動く。matcher でこの4つに絞る） |
 | Stop | `scripts/speak.js` | 返事を読み上げる（バックグラウンドで動く）。読む前に、書き留めたファイルから作業の場所を決め、使う声のエンジンを用意する（起動の途中なら待つ）。読み終わったら、見張り役に作業が終わったと知らせる |
 | SessionEnd | `scripts/session-end.js` | セッションが終わったとき（Claude Code を閉じた、`/clear`、`/resume` で移ったなど）に、すべての見張り役に作業が終わったと知らせる（Stop の読み上げが、Claude Code が終わるときに止められて、知らせが届かなかったときのため。async にしない。何も出力しない） |
@@ -84,12 +84,22 @@ README の「読み上げの時間の上限」にある上限（読み終わる�
 - **エンジンの声の文と文の間**：速さは文と文の間が 0.1 秒（どちらのエンジンも初期値）のときに測ったもので、間（`VOICE_REPLY_PAUSE`）は見積もりに入れていません。間を長くすると1文あたり「（間 − 0.1）÷ speedScale」秒長くなります（初期の 0.4・速さ 1.4 で約 0.2 秒、一番長い 1.5・一番遅い 0.5 でも 2.8 秒）。上限は見積もりより30秒以上長いので、この分で上限に届くことはありません
 - **見積もりの基準**：見積もりは、初期の声（Mac は Kyoko、Windows は Microsoft Haruka Desktop、AivisSpeech はまお（ノーマル）、VOICEVOX はずんだもん（ノーマル））で測った速さを基にしています
 
+### 声を選ぶ画面のライセンスの画面
+
+- **一番下まで読むまで入れない**（2026-12-12 に持ち主と決めた。ウェブの同意画面で、最後まで読むまで「次へ」が押せない作りと同じ）：ターミナルで全文が窓に収まらないときは、一番下まで読むまで Enter で入れない。読む前の Enter は何もしない（1画面進めることもしない）。下の案内は、読む前が `↓ Read to the end · Esc to go back`、読んだあと（と収まっているとき）が `Enter to agree and install · Esc to go back`
+- **一番下に来たかの決め方**：`ui.scroll` イベントで決める（キー、マウスのホイール、トラックパッドのどれで動かしても起きる）。`await next(e)` が止められずに答えたあとに、`offset + bodyRows >= contentRows` なら「読んだ」の印（`PaneState` の `licenseRead`）を立てる（`reachedEnd()`、`markLicenseRead()`）。キーの回数を数える作りにはしない（ホイールとトラックパッドで動かした分は `ui.key` に来ないため）。人が動かしたとき（`origin` が `person`）だけ見る。一覧を切り替えたときに mod が一番上を見せる `$.ui.scroll` は、切り替える前の中身で測られる可能性があるため
+- **収まっているとき**：mod が折り返した全文の行数が、窓の行数（本文に使える行数 `e.props.scroll.bodyRows` から、見出しと空行、知らせ、キーの説明、その下の状態の行を引いたもの）以下なら、はじめから入れられる（`licenseFits()`。全文のないライセンスも、ふつうは収まる）。描くたびに決め直すので、窓が広がって収まったときも入れられる
+- **印の持ち方**：そのライセンスの画面にいる間は消さない（取り消しや失敗でライセンスの画面に戻ったときも残す）。ほかの画面から入り直したら消す（`enterView()`）。`licenseRead` はなくてもよい欄にし、ないときは読んでいないことにする（atom の shape の札を変えずに、読み込み直せる）
+- **判断は純粋な関数**：一番下か（`reachedEnd()`）、収まっているか（`licenseFits()`）、読んだことにできるか（`hasReadLicense()`）、入れられるか（`canStartInstall()`）は、`hooks/voice-pane-logic.ts` に置く（`ui.scroll` と `ui.key` は `claude plugin test` から本物の行数で起こせないため、node:test で確かめる）
+- **Desktop と VS Code は変えない**：「Agree and install」のボタンが全文の一番下にあり、押すには一番下までスクロールするので、もう同じ形になっている
+- **Claude Code の版**：`ui.scroll` は変更履歴に書かれておらず、v2.1.339 が書いた型の定義で確かめた（v2.1.337 と v2.1.338 は確かめられない）。そのため、画面に要る版（`PANE_MIN_VERSION`）を v2.1.339 にした
+
 ## 画面に出す文
 
 使う人が目にする文（声を選ぶ画面、ターミナルに出す1行、README）の決まり。2026-12-11 と 2026-12-12 に持ち主と決めた（#78、#81）。同じ指摘を繰り返さないために書く。
 
 - **声を選ぶ画面の文は、英語の短い形にする**（2026-12-12 に、持ち主が画面の文を1つずつ見て決めた）
-  - 対象：画面の作りの文（欄の見出しの名前、見出しの下の案内、絞り込みの欄とボタン、声の情報の「Size:」「License:」、下の案内、一覧の上の知らせ、状態の行、失敗の行、ボタン）と、画面の外に出る文（ペインの題名、声を決めたあとの知らせ、開けないときの1行。`scripts/voice-fallback.js` の1行は、`TOO_OLD_LINE` と同じ文にそろえる）
+  - 対象：画面の作りの文（欄の見出しの名前、見出しの下の案内、絞り込みの欄とボタン、声の情報の「Size:」「License:」、下の案内、一覧の上の知らせ、状態の行、失敗の行、ボタン）と、画面の外に出る文（ペインの題名、声を決めたあとの知らせ、開けないときの1行。`scripts/voice-fallback.js` の1行は、`TOO_OLD_LINE` と同じ文にそろえる。`skills/voice/SKILL.md` と `skills/fullvoice/SKILL.md` の、フックの結果が届かないときに見せる1行も同じ形にする）
   - 例：`AivisHub voices`、`Run /voice-reply:setup status`、`Filter by name`、`↑↓ to select · Enter to open · Esc to close`、`Loading…`、`Voice: まお (ノーマル)`。Desktop と VS Code では、Esc の所を `‹ Back` にし、ボタンの言葉と案内の言葉を重ねない（`Agree and install · ‹ Back to go back`）
   - 失敗の文は「何が起きたか - 詳しく. 次にすること.」の形にする（例：`✖ Download failed - HTTP 429. Retry in 30s.`、`Voice list: helper stopped. Close and reopen.`）。やり直しは、もう一度 Enter を押せばできるので `try again` と書き、行の中に Enter とは書かない。エンジンが返した理由やネットワークの失敗の理由など、外から来た文はそのまま入れる。声を入れる失敗の「何が起きたか」は画面の `INSTALL_FAILURE_LABELS` が出すので、係（`scripts/hub/installer.js` の message、`scripts/voice-picker.js` の install の error）は「詳しく. 次にすること.」だけを書く
   - AivisHub が 429 を返したら、答えの Retry-After（秒数か HTTP の日付。`scripts/lib/download.js` の `retryAfterSeconds()`）から待つ秒数を出す（`Retry in 30s.`）。分からなければ `Try again later.`
@@ -150,7 +160,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - ファイルの指定なしの `node --test` は使わない。Node は、場所の指定がないと `test/` の下の `.js` をすべて拾い、`test/fixtures/` の偽物のスクリプトまでテストとして流して失敗する。
 - `npm run test:coverage` は、Node.js 26.7 以上で流す。テストが一度も読み込まないファイルも表に出すオプション（`--test-coverage-include-all`）が、26.7.0 で入ったため。
 - PR では、GitHub Actions（`.github/workflows/test.yml`）が Mac（`macos-latest`）と Windows（`windows-latest`）で `npm run test:coverage` を流す。Node の版は開発用の PC と同じ 26.13.1 に固定しているので、PC の Node を上げるときは、ワークフローの `node-version` も合わせて上げる。
-- `npm run test:mod` は、同じワークフローの「plugin-test」のジョブが Linux で流す。Claude Code の版は、声を選ぶ画面に要る一番下の版（`hooks/voice-pane-logic.ts` の `PANE_MIN_VERSION`。今は v2.1.337）に固定し、その版で動くことを確かめる（mod の API とテストの道具が版で変わるため）。`PANE_MIN_VERSION` を上げるときは、手元でその版の `npm run test:mod` が通ることを確かめてから、ワークフローの版も合わせて上げる。手元の新しい版でも `npm run test:mod` を流す。
+- `npm run test:mod` は、同じワークフローの「plugin-test」のジョブが Linux で流す。Claude Code の版は、声を選ぶ画面に要る一番下の版（`hooks/voice-pane-logic.ts` の `PANE_MIN_VERSION`。今は v2.1.339）に固定し、その版で動くことを確かめる（mod の API とテストの道具が版で変わるため）。`PANE_MIN_VERSION` を上げるときは、手元でその版の `npm run test:mod` が通ることを確かめてから、ワークフローの版も合わせて上げる。手元の新しい版でも `npm run test:mod` を流す。
 - プラグイン本体は Node.js 18 以上で動くが、古い版でテストを動かす仕組み（テストのファイルを自分で探して並べ、Node に渡すスクリプトなど）は足さない。テストを流すのは開発する人だけなので、新しい版で流せば足りる。`test/run.js` はオプションの順番を並べ直すだけで、ファイルは Node に探させる。
 - Windows の PowerShell から流すときも、`npm test` と `npm run test:coverage` のままで動く。`--` も、引用符で囲まずにそのまま書いてよい（PowerShell 7 で確かめた）。
 - 名前で絞ると、当たるテストがないファイルも、ファイルごとに1件と数えられる（たとえば1件に絞ると、テストは1件だけ流れ、件数は `tests 18` と出る）。
