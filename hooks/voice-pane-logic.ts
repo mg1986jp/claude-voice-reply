@@ -253,8 +253,13 @@ type Parsed = { spans: LicenseSpan[]; isHeading: boolean }
 function inlineSpans(text: string, bold: boolean): LicenseSpan[] {
   let mark = LITERAL_MARK
   while (text.includes(mark)) mark += LITERAL_MARK
+  const token = new RegExp(`${mark}(\\d+)${mark}`, 'g')
   const literals: string[] = []
-  const keep = (literal: string) => `${mark}${literals.push(literal) - 1}${mark}`
+  // 印は、守った文字の数だけ作り、行にほかの印はないので、番号の文字はいつもある
+  const restore = (part: string) => part.replace(token, (_, index: string) => String(literals[Number(index)]))
+  // 守る文字に、先に作った印が入っていれば（<URL> をリンク先にした [文字](<URL>)、コードを含む URL など）、元の文字に戻してから守る。
+  // 印を入れ子にすると、最後に 1 回戻すだけでは、中の印が画面に残るため
+  const keep = (literal: string) => `${mark}${literals.push(restore(literal)) - 1}${mark}`
   const plain = text
     .replace(CODE, (_, code: string) => keep(code))
     .replace(AUTOLINK, (_, url: string) => keep(url))
@@ -264,9 +269,7 @@ function inlineSpans(text: string, bold: boolean): LicenseSpan[] {
       return `${keep(core)}${url.slice(core.length)}`
     })
     .replace(STRIKE, '$1')
-  const token = new RegExp(`${mark}(\\d+)${mark}`, 'g')
-  // 印は、守った文字の数だけ作り、行にほかの印はないので、番号の文字はいつもある
-  return spansOf(plain, bold).map(span => ({ ...span, text: span.text.replace(token, (_, index: string) => String(literals[Number(index)])) }))
+  return spansOf(plain, bold).map(span => ({ ...span, text: restore(span.text) }))
 }
 
 /** ** と __ で区切って、太字とそうでない所に分ける。対になっていない記号は消す。空の切れ端は除く */
