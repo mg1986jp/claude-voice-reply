@@ -15,7 +15,8 @@
  *   plan      path ごとに「何回目の要求に、どう応えるか」の表。表にない回は、ふつうに応える
  *               { '/synthesis': { 2: fail(500) } }   2 回目だけ失敗を返す
  *               { '/version': { other: hold } }       いつも応えずに止めておく
- *   enginePorts  待ち受けないポート（has(port) を持つもの。初期値は ENGINE_PORTS）。表のポートを引いた場合を起こすテストだけが渡す
+ *   enginePorts  待ち受けないポート（has(port) を持つもの。初期値は engine-ports.js の ENGINE_PORTS）。表のポートを引いた場合を
+ *                起こすテストだけが渡す
  *
  * ふつうの応え:
  *   GET  /version      version
@@ -29,9 +30,8 @@
  *
  *   closedUrl(enginePorts)  何も待ち受けていない URL（エンジンが動いていないとき。エンジンの表のポートは使わない）
  *
- * 待ち受けるポートは OS に選ばせるが、エンジンの表のポート（ENGINE_PORTS）を引いたら、閉じて選び直す。OS が選ぶポートの範囲
- * （Mac では 49152〜65535）には、表のポート（VOICEVOX ENGINE のポート）が入り、そこで待ち受けると、test/fixtures/no-real-engine.js が、
- * 偽のエンジンへのつなぎまで、本物へのつなぎとして止めてしまうため
+ * 待ち受けるポートは OS に選ばせるが、エンジンの表のポートを引いたら、閉じて選び直す（engine-ports.js の listenOutsideEnginePorts()。
+ * わけは、engine-ports.js の頭に書いた）
  */
 'use strict';
 
@@ -39,29 +39,9 @@ const http = require('node:http');
 const { once } = require('node:events');
 const { lookup, olderVersion } = require('../helpers');
 const { ENGINES } = require('../../scripts/engines/catalog');
+const { ENGINE_PORTS, listenOutsideEnginePorts } = require('./engine-ports');
 
 const [AIVISSPEECH] = ENGINES;
-/** エンジンの表のポート（本物のエンジンのポート）。偽のエンジンは、ここでは待ち受けない */
-const ENGINE_PORTS = new Set(ENGINES.map((engine) => engine.port));
-
-/**
- * server を、127.0.0.1 の、OS が選んだ空いているポートで待ち受けさせ、そのポートを返す。
- * 選ばれたポートが enginePorts に入っていれば、閉じて選び直す（入っていなければ、そのまま使う）
- */
-async function listenOutsideEnginePorts(server, enginePorts) {
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const { port } = server.address();
-  const next = {
-    true: async () => {
-      server.close();
-      await once(server, 'close');
-      return listenOutsideEnginePorts(server, enginePorts);
-    },
-    false: async () => port,
-  };
-  return next[String(enginePorts.has(port))]();
-}
 
 const DEFAULT_SPEAKERS = [{ name: 'まお', speaker_uuid: 'fake-mao', styles: [{ name: 'ノーマル', id: 888753760, type: 'talk' }] }];
 /** AivisSpeech Engine の /engine_manifest の uuid（scripts/engines/catalog.js と同じ値） */
@@ -163,4 +143,4 @@ async function closedUrl(enginePorts = ENGINE_PORTS) {
   return `http://127.0.0.1:${port}`;
 }
 
-module.exports = { startFakeEngine, closedUrl, fail, hold, DEFAULT_SPEAKERS, AIVISSPEECH_UUID, ENGINE_PORTS };
+module.exports = { startFakeEngine, closedUrl, fail, hold, DEFAULT_SPEAKERS, AIVISSPEECH_UUID };

@@ -30,8 +30,10 @@ jobs:
   real-engine:
     name: real-engine (${{ matrix.os }}, ${{ matrix.engine }})
     runs-on: ${{ matrix.runner }}
-    # 2026-12-05 に測ったときは、一番長いジョブ（Rosetta の AivisSpeech Engine）で 3 分 45 秒だった
-    timeout-minutes: 20
+    # 2026-12-05 に測ったときは、一番長いジョブ（Rosetta の AivisSpeech Engine）で 3 分 45 秒だった。
+    # 入れる処理の起動を待つ上限が 10 分（scripts/engines/installer.js の START_TIMEOUT_MS。issue #74）なので、入れる処理を待つ上限
+    # （check.js の INSTALL_TIMEOUT_MS。起動の 10 分 ＋ 7 分）と、3 の段の起動（10 分）を、どちらも上限まで待っても、ログを出し終えられる長さにする
+    timeout-minutes: 35
     strategy:
       # どれかが落ちても、ほかは最後まで流す（どの OS のどのエンジンで落ちたかを 1 回で分かるようにする）
       fail-fast: false

@@ -397,18 +397,26 @@ test('起動に失敗したときの文は、engine.log と、エンジンが自
   }
 });
 
-test('install は、起動したエンジンが 5 分たっても応答しなければ止めて、展開したエンジンのフォルダを消す', async (t) => {
+test('install は、起動したエンジンが 10 分たっても応答しなければ止めて、展開したエンジンのフォルダを消す（5 分では止めない）', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const ctx = await setUp(t, { spawns: { run: () => {} } });
   const running = h.track(ctx.run());
   await waitWithMockedTimers(() => ctx.engineChild() !== undefined, 'エンジンを起動する');
-  for (let i = 0; i < 1000 && !running.settled; i += 1) {
-    t.mock.timers.tick(1000);
-    await new Promise((resolve) => setImmediate(resolve));
-  }
+  /** 1 秒ずつ、seconds 秒まで進める（入れる処理が終われば、そこでやめる） */
+  const tick = async (seconds) => {
+    for (let i = 0; i < seconds && !running.settled; i += 1) {
+      t.mock.timers.tick(1000);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  await tick(5 * 60 + 10);
+  assert.equal(running.settled, false, '5 分では止めない');
+  await tick(1000);
   await running.promise;
-  const error = `AivisSpeech Engine が5 分たっても応答しなかった。${logsToCheck(ctx)}を確かめてから、もう一度入れる。`;
+  const error = `AivisSpeech Engine が10 分たっても応答しなかった。${logsToCheck(ctx)}を確かめてから、もう一度入れる。`;
   assert.deepEqual(stateWithoutTimes(ctx.paths), failedState(ctx, 'start', error));
+  const { startedAt, finishedAt } = readState(ctx.paths);
+  assert.ok(Date.parse(finishedAt) - Date.parse(startedAt) >= 10 * 60 * 1000, `10 分は待った（${startedAt} 〜 ${finishedAt}）`);
   assert.deepEqual(ctx.engineChild().kills, ['SIGTERM']);
   assert.deepEqual(leftovers(ctx), ['engine.log', 'state.json']);
 });

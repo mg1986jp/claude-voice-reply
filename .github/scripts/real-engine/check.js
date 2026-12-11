@@ -27,7 +27,12 @@
  * （preload() と speak() は、失敗の理由を返さないため）。
  * データフォルダ（CLAUDE_PLUGIN_DATA）は、実行環境の一時フォルダ（RUNNER_TEMP）の下にする。
  * 段ごとにかかった時間と、測った値（展開後の大きさ、入れている途中に要る空き、一番長いパス、人数とスタイル数）は、ログの終わりと、ジョブの概要（GITHUB_STEP_SUMMARY）に出す。通らなかったときは、state.json、engine.log
- * （エンジンの標準エラー出力）、エンジンが自分で書くログ（表の logFiles）もログに出す。
+ * （エンジンの標準エラー出力）、エンジンが自分で書くログ（表の logFiles）もログに出す（エンジンの標準出力は、読んだ文章の入ったアクセスログが
+ * 出るので、launched-engine.js が捨てている）。
+ * 起動を待つ上限は、入れる処理と同じ値（installer.js の START_TIMEOUT_MS。10 分）。入れる処理が起動したエンジン（1-3）と、3 で起動したエンジンの、
+ * 起動から /version が応答するまでの秒数（応答を観測できなかったときは、段の終わりまでの秒数）は、通っても落ちても、待ち終えたところと、ログの終わりと、
+ * 概要に出す
+ * （2026-12-11 に、Windows の AivisSpeech Engine で、初めての起動の BERT の読み込みに約 4 分かかり、前の上限の 5 分を超えて落ちた。issue #74）。
  *
  * このファイルは scripts/ の外に置くので、カバレッジ（npm run test:coverage は scripts/ の下だけを数える）には入らない。
  */
@@ -58,19 +63,21 @@ wavPlayer.createWavPlayer = () => ({
 
 const { findEngine } = require('../../../scripts/engines/catalog');
 const { enginePaths, readState } = require('../../../scripts/engines/engine-files');
-const { assetFor, formatGb } = require('../../../scripts/engines/installer');
+const { assetFor, formatGb, START_TIMEOUT_MS } = require('../../../scripts/engines/installer');
 const { LaunchedEngine } = require('../../../scripts/engines/launched-engine');
 const { PortState, engineUrl, probeEngine } = require('../../../scripts/engines/probe');
 const engineVoice = require('../../../scripts/voices/engine-voice');
 
-/** 入れる処理（フックから、入れ終わるまで）を待つ上限。ジョブの上限（20 分）より短くし、段の名前を付けて失敗にする */
-const INSTALL_TIMEOUT_MS = 12 * 60 * 1000;
+/**
+ * 入れる処理（フックから、入れ終わるまで）を待つ上限。起動を待つ上限（installer.js の START_TIMEOUT_MS）に、ほかの段（落とす、照らす、
+ * 展開する、確かめる、止める）の分として、起動の上限が 5 分だったときと同じ 7 分を足す。ジョブの上限（real-engine.yml の timeout-minutes）より
+ * 短くし、段の名前を付けて失敗にする
+ */
+const INSTALL_TIMEOUT_MS = START_TIMEOUT_MS + 7 * 60 * 1000;
 /** フックが入れる処理を起動してから、state.json ができるまでを待つ上限 */
 const STATE_APPEAR_TIMEOUT_MS = 30 * 1000;
 /** state.json を読む間隔 */
 const STATE_POLL_MS = 250;
-/** 起動してから /version が応答するまで待つ上限（installer.js と同じ） */
-const START_TIMEOUT_MS = 5 * 60 * 1000;
 /** 起動を待つ間に /version を問い合わせる間隔 */
 const START_POLL_MS = 250;
 /** エンジンへの 1 つの要求を待つ上限 */
@@ -201,6 +208,46 @@ globalThis.fetch = async (url, init = {}) => {
   }
 };
 
+/** /version が応答するか（包む前の fetch で問い合わせる。ログには出さない） */
+async function answersVersion(engine) {
+  try {
+    return (await realFetch(`${engineUrl(engine)}/version`, { signal: AbortSignal.timeout(2000) })).ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 起動を待った結果を startup[key]（{ ms, responded }）に書き、ログに出す（通っても落ちても）。
+ * startedAt が undefined か null なら（起動まで進まなかった）何もしない。respondedAt が null なら、endedAt まで応答を観測できなかったとする
+ * （本当に応答しなかったときと、1-3 で、こちらの問い合わせの合間に応答して止まったのを見逃したときの、どちらもある。入れる処理が応答を確かめた
+ * あと、/speakers の確かめで落ちると、state は failed になり、見逃していればこちらになる）。
+ * unseen が true なら、応答はした（入れる処理が確かめ終えた）が、こちらの問い合わせの合間に止まり、応答した時刻は分からないとする
+ * （responded は null。ms は、段の始まりから endedAt まで）
+ */
+function recordStartup(startup, key, label, startedAt, respondedAt, endedAt, unseen = false) {
+  if (startedAt === undefined || startedAt === null) return;
+  const responded = unseen ? null : respondedAt !== null;
+  const ms = (respondedAt ?? endedAt) - startedAt;
+  startup[key] = { ms, responded };
+  const what = {
+    true: `/version が応答するまで ${seconds(ms)} 秒`,
+    false: `${seconds(ms)} 秒の監視中に、/version の応答を観測できなかった`,
+    null: `応答した時刻は分からない（入れる処理は応答を確かめたが、こちらが問い合わせる合間に止めた。段の始まりから終わりまで ${seconds(ms)} 秒）`,
+  }[String(responded)];
+  log(`${label}：${what}（待つ上限 ${START_TIMEOUT_MS / 1000} 秒）`);
+}
+
+/** 起動を待った結果（startup）を、1 行の文にする */
+function startupText(startup) {
+  const part = (key, name) => {
+    const value = startup[key];
+    const result = { true: '応答した', false: '応答を観測できなかった', null: '応答した時刻は分からない。段の始まりから終わりまで' };
+    return `${name} ${value === undefined ? '-' : `${seconds(value.ms)}（${result[String(value.responded)]}）`}`;
+  };
+  return `${part('install', '入れる処理が起動したエンジン（1-3）')}、${part('launch', '3 で起動したエンジン')}。待つ上限 ${START_TIMEOUT_MS / 1000} 秒`;
+}
+
 /** エンジンの endpoint の JSON（包む前の fetch で取る）。取れなければ、段の名前を付けて失敗にする */
 async function getJson(engine, endpoint, phase) {
   let response;
@@ -289,8 +336,11 @@ async function waitUntilStopped(engine, dataDir, phase) {
   throw new CheckError(phase, `${STOPPED_TIMEOUT_MS / 1000} 秒たっても残っている。エンジンのプロセス：${left}。ポート ${engine.port}：${open ? '待ち受けている' : '空いている'}`);
 }
 
-/** 1. 入れる（フックから、入れる処理が終わるまで）。段ごとの時間を返す */
-async function install(engine, dataDir, paths) {
+/**
+ * 1. 入れる（フックから、入れる処理が終わるまで）。段ごとの時間を返す。
+ * 1-3 の段の間は、/version を問い合わせ、入れる処理が起動したエンジンが初めて応答した時刻を見て、起動を待った結果を startup.install に書く
+ */
+async function install(engine, dataDir, paths, startup) {
   const started = Date.now();
   const hook = await runNode(path.join(REPO, 'scripts', 'setup.js'), JSON.stringify({ command_args: `${engine.name} install` }), {
     ...process.env,
@@ -307,21 +357,34 @@ async function install(engine, dataDir, paths) {
 
   const stepAt = {};
   let state = null;
-  for (;;) {
-    state = readState(paths);
-    if (state === null && Date.now() - started > STATE_APPEAR_TIMEOUT_MS) {
-      throw new CheckError(PHASES.hook, `入れる処理が始まらなかった（state.json ができない）。フックの答え：${hookText}`);
+  let respondedAt = null;
+  try {
+    for (;;) {
+      state = readState(paths);
+      if (state === null && Date.now() - started > STATE_APPEAR_TIMEOUT_MS) {
+        throw new CheckError(PHASES.hook, `入れる処理が始まらなかった（state.json ができない）。フックの答え：${hookText}`);
+      }
+      if (state?.step !== undefined && stepAt[state.step] === undefined) {
+        stepAt[state.step] = Date.now();
+        log(`${new Date().toISOString()} ${PHASES[state.step] ?? state.step} を始めた`);
+      }
+      // 入れる処理が起動したエンジンが、初めて応答した時刻（入れる処理は、応答を確かめたあと、エンジンを止めて終わる）
+      if (stepAt.start !== undefined && respondedAt === null && state?.status === 'installing' && (await answersVersion(engine))) {
+        respondedAt = Date.now();
+      }
+      // 入れる処理は、state.json に結果を書いたあと、初期の声を書いてから install.lock を消して終わる
+      if ((state?.status === 'done' || state?.status === 'failed') && !fs.existsSync(paths.lock)) break;
+      if (Date.now() - started > INSTALL_TIMEOUT_MS) {
+        throw new CheckError(PHASES[state?.step] ?? PHASES.hook, `${INSTALL_TIMEOUT_MS / 60000} 分たっても入れ終わらなかった`);
+      }
+      await sleep(STATE_POLL_MS);
     }
-    if (state?.step !== undefined && stepAt[state.step] === undefined) {
-      stepAt[state.step] = Date.now();
-      log(`${new Date().toISOString()} ${PHASES[state.step] ?? state.step} を始めた`);
-    }
-    // 入れる処理は、state.json に結果を書いたあと、初期の声を書いてから install.lock を消して終わる
-    if ((state?.status === 'done' || state?.status === 'failed') && !fs.existsSync(paths.lock)) break;
-    if (Date.now() - started > INSTALL_TIMEOUT_MS) {
-      throw new CheckError(PHASES[state?.step] ?? PHASES.hook, `${INSTALL_TIMEOUT_MS / 60000} 分たっても入れ終わらなかった`);
-    }
-    await sleep(STATE_POLL_MS);
+  } finally {
+    // 応答を観測できなかったときは、1-3 の段が終わった時刻（state.json の finishedAt。なければ今）までの秒数を出す。
+    // 入れ終えた（done）のに応答を見ていなければ、こちらの問い合わせの合間に、入れる処理が確かめて止めた
+    const endedAt = state?.finishedAt === undefined ? Date.now() : Date.parse(state.finishedAt);
+    const unseen = respondedAt === null && state?.status === 'done';
+    recordStartup(startup, 'install', '入れる処理が起動したエンジン（1-3）', stepAt.start, respondedAt, endedAt, unseen);
   }
   // 結果を読んだあと、install.lock が消えるまでに、初期の声（state.json の voice）が書き足されていることがあるので、読み直す
   state = readState(paths) ?? state;
@@ -415,22 +478,25 @@ function measure(engine, paths, measured) {
   if (over.length > 0) throw new CheckError(PHASES.measure, `展開したものが表の値を超える：${over.join('。')}`);
 }
 
-/** 3. 起動して、/version が応答するまで待つ */
-async function launch(engine, paths) {
+/** 3. 起動して、/version が応答するまで待つ。起動を待った結果を startup.launch に書く */
+async function launch(engine, paths, startup) {
   const launched = new LaunchedEngine(engine, paths);
   const started = Date.now();
-  while (Date.now() - started < START_TIMEOUT_MS) {
-    try {
-      const response = await realFetch(`${engineUrl(engine)}/version`, { signal: AbortSignal.timeout(2000) });
-      if (response.ok) return launched;
-    } catch {
-      // まだ待ち受けていない
+  let respondedAt = null;
+  try {
+    while (Date.now() - started < START_TIMEOUT_MS) {
+      if (await answersVersion(engine)) {
+        respondedAt = Date.now();
+        return launched;
+      }
+      if (launched.ended !== null) throw new CheckError(PHASES.launch, `${engine.displayName} が${launched.ended}`);
+      await sleep(START_POLL_MS);
     }
-    if (launched.ended !== null) throw new CheckError(PHASES.launch, `${engine.displayName} が${launched.ended}`);
-    await sleep(START_POLL_MS);
+    launched.killNow();
+    throw new CheckError(PHASES.launch, `${START_TIMEOUT_MS / 60000} 分たっても /version が応答しなかった`);
+  } finally {
+    recordStartup(startup, 'launch', '3 で起動したエンジン', started, respondedAt, Date.now());
   }
-  launched.killNow();
-  throw new CheckError(PHASES.launch, `${START_TIMEOUT_MS / 60000} 分たっても /version が応答しなかった`);
 }
 
 /**
@@ -531,7 +597,7 @@ function measuredRows(engine, measured) {
 }
 
 /** 段ごとにかかった時間と、測った値を、ジョブの概要（GITHUB_STEP_SUMMARY）に書く */
-function writeSummary(title, failure, times, engine, measured) {
+function writeSummary(title, failure, times, engine, measured, startup) {
   const file = process.env.GITHUB_STEP_SUMMARY;
   if (!file) return;
   const rows = Object.entries(PHASES).map(([key, name]) => `| ${name} | ${seconds(times[key]) ?? ''} |`);
@@ -542,6 +608,8 @@ function writeSummary(title, failure, times, engine, measured) {
     '| 段 | 秒 |',
     '| :- | -: |',
     ...rows,
+    '',
+    `起動にかかった秒数：${startupText(startup)}`,
     '',
     '| 測ったもの | 測った値 | 表の値 | 比べた結果 |',
     '| :- | :- | :- | :- |',
@@ -578,6 +646,8 @@ async function main() {
 
   const times = {};
   const measured = {};
+  /** 起動を待った結果（recordStartup()） */
+  const startup = {};
   let failure = null;
   let launched = null;
   try {
@@ -586,7 +656,7 @@ async function main() {
     }
 
     // 1. 入れる
-    Object.assign(times, await group(`${PHASES.hook}〜${PHASES.start}`, () => install(engine, dataDir, paths)));
+    Object.assign(times, await group(`${PHASES.hook}〜${PHASES.start}`, () => install(engine, dataDir, paths, startup)));
 
     // 2-1. 入れる処理が止めたエンジンの、プロセスとポートが残っていないか
     await timed(times, 'installed', async () => {
@@ -599,7 +669,7 @@ async function main() {
 
     // 3. 起動する
     launched = await timed(times, 'launch', async () => {
-      const value = await launch(engine, paths);
+      const value = await launch(engine, paths, startup);
       log(`/version が応答した（pid ${value.pid}）`);
       return value;
     });
@@ -644,8 +714,9 @@ async function main() {
     if (ownLog !== null) await group(`エンジンが自分で書くログ（${ownLog}）`, () => log(tailOf(ownLog, LOG_LINES)));
   }
   log(`段ごとにかかった時間（秒）：${Object.entries(PHASES).map(([key, name]) => `${name} ${seconds(times[key]) ?? '-'}`).join('、')}`);
+  log(`起動にかかった秒数：${startupText(startup)}`);
   log(`測った値：${measuredRows(engine, measured).map(([name, value, table, result]) => `${name} ${value}（表 ${table}${result === '' ? '' : `。${result}`}）`).join('、')}`);
-  writeSummary(title, failure, times, engine, measured);
+  writeSummary(title, failure, times, engine, measured, startup);
 }
 
 main();

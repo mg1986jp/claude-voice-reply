@@ -2,7 +2,7 @@
  * テストの中で動く偽の AivisHub（声のモデルの一覧の API と、試し聞きの音声を返すだけ。node:http）
  *
  *   const hub = await startFakeAivisHub(t, { models, samples, plan })
- *     hub.url          つなぐ URL（http://127.0.0.1:<空いているポート>）。テストが終わると閉じる
+ *     hub.url          つなぐ URL（http://127.0.0.1:<空いているポート。エンジンの表のポートは使わない。engine-ports.js>）。テストが終わると閉じる
  *     hub.apiUrl       一覧の API の場所（hub.url の /v1。catalog.js の hub.apiUrl と同じ形）
  *     hub.requests     届いた要求の path と、一覧の要求ならページ（{ path, page }。届いた順）
  *
@@ -23,8 +23,8 @@
 'use strict';
 
 const http = require('node:http');
-const { once } = require('node:events');
 const { lookup } = require('../helpers');
+const { listenOutsideEnginePorts } = require('./engine-ports');
 
 /** 一覧の API の path */
 const SEARCH_PATH = '/v1/aivm-models/search';
@@ -82,9 +82,8 @@ async function startFakeAivisHub(t, { models = [], samples = {}, plan = {} } = {
     const answer = lookup(plan, pathname, lookup({ [SEARCH_PATH]: searchAnswer }, pathname, sampleAnswer));
     answer({ res, query: searchParams, models, content: lookup(samples, pathname, null) });
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  hub.url = `http://127.0.0.1:${server.address().port}`;
+  // エンジンの表のポートの外で待ち受ける（engine-ports.js）
+  hub.url = `http://127.0.0.1:${await listenOutsideEnginePorts(server)}`;
   hub.apiUrl = `${hub.url}/v1`;
   t.after(() => {
     server.closeAllConnections();

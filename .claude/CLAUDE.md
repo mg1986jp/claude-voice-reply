@@ -140,9 +140,10 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
   - `node --test` を直に流すと、道具は入らない。1つのテストだけ流すときも、`npm test -- --test-name-pattern=…` で流す。
   - CI の real-engine のジョブ（`.github/scripts/real-engine/check.js` を直に動かす）は、`test/run.js` を通らないので、本物のエンジンにつなぐ。
   - 道具が止めること（と、止めない行き先は止めないこと）は、`test/no-real-engine.test.js` で確かめる。子の node に、どこにもつながせない偽物（`test/fixtures/connect-stub.js`）を先に読み込ませるので、道具が止め損なっても、外にはつながない。
+  - 偽のサーバー（偽のエンジン、偽の GitHub、偽の GitHub の API、偽の AivisHub）は、`test/fixtures/engine-ports.js` の `listenOutsideEnginePorts()` で待ち受ける（`listen(0)` を直に書かない）。OS が選ぶポートの範囲（Mac と Windows では 49152〜65535）に表のポート（VOICEVOX ENGINE の 50021）が入り、そこで待ち受けると、道具が偽物へのつなぎまで止めるため（2026-12-11 に CI で2回落ちた。issue #74）。避けるポートは、道具が止めるポートと同じ一覧（`engine-ports.js` の `ENGINE_PORTS`）。`test/engine-ports.test.js` が、`test` と `.github` の下に、この道具のほかの `listen(0)` がないことを確かめる。
 - `/voice-reply:fullvoice` のテストは、本物の AivisHub に何も送らない。AivisHub の一覧と試し聞きの音声は、偽の AivisHub（`test/fixtures/fake-aivishub.js`）から取る。`scripts/hub/` のテストは、偽の AivisHub の URL を直に渡す。係（`voice-picker.js`）を起動するテストは、fetch の行き先を差し替え（`test/fixtures/route-fetch.js`）、一覧の API（`https://api.aivis-project.com`）と試し聞きの音声（`https://assets.aivis-project.com`）への要求を、偽の AivisHub に届ける。
 - `/voice-reply:setup` のテストは、本物の GitHub やエンジンにつながず、何も落とさない。fetch の行き先を差し替え（`test/fixtures/route-fetch.js`）、GitHub への要求は偽の GitHub（`test/fixtures/fake-github.js`）に、エンジンのポートへの要求は偽のエンジンに届け、それ以外の行き先は、何も待ち受けていないポートに送る。tar とエンジンは偽の子プロセスにする。フック（`setup.js`）と入れる処理（`setup-worker.js`）は、偽の PC（`test/fixtures/fake-setup.js`。OS、CPU、ディスクの空き、メモリ、tar --version を決める）の上で起動する。
-- 入れる処理の待ち時間の上限（落とす途中で何も届かない60秒、展開の30分、起動の5分、止めるときの15秒）は、`t.mock.timers` で進める。
+- 入れる処理の待ち時間の上限（落とす途中で何も届かない60秒、展開の30分、起動の10分、止めるときの15秒）は、`t.mock.timers` で進める。
 - PC に `VOICE_REPLY_*` や `AI_NAME` の環境変数を設定していても、テストはそれを受け継がない（テストに要る値だけを使う）。
 - 作業の場所のテストのうち、本物の PC の決め方で確かめるもの（`speak.js` と `touched-files.js` のテストの一部）は、ホームの下の、ないパス（`~/voice-reply-test-place/notes/a.md`）を触ったことにする。ファイルは作らない。ホームそのものが git のリポジトリの PC では、場所がホームになって数えないため、これらのテストは落ちる。
 
@@ -175,8 +176,10 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - **必須のチェックに入れていない理由**：`catalog.js` を変えた PR でだけ動くので、必須のチェックにすると、`catalog.js` を変えない PR が、このチェックを待ったまま（Expected のまま）merge できなくなるため。エンジンの版を上げる PR では、このチェックの6つのジョブが通ったことを確かめてから merge する（engine-update の自動の PR は、engine-update-merge のワークフローが確かめて merge する。「自動の PR の merge」を参照）
 - **外に送るもの**：AivisSpeech Engine は、起動のたびに AivisHub へ起動の知らせ（インストールの番号と、OS・CPU・GPU・メモリなどの実行環境の情報）を送り、初めての起動で、初期の声（約 0.51 GB）を AivisHub から、文章の解析に使うモデル（約 0.8 GB）を Hugging Face から落とす。1つのジョブで2回起動する（入れる処理の確かめと、3の段）。実行環境からこれらを送り、落としてよいことは、2026-12-05 に持ち主と決めた
 - **cache は使わない**：エンジンの版を上げる PR では、配布物もモデルも新しいので、cache は当たらないため（2026-12-05 に持ち主と決めた）
-- **かかる時間**：2026-12-05 に測ったときは、ジョブ1つが1分〜4分だった（一番長いのは、Rosetta の AivisSpeech Engine で3分45秒。時間の多くは、VOICEVOX ENGINE の約 1.9 GB を落とすところ）。ジョブの上限は20分
-- **通らなかったとき**：ログの `::error` の見出しに、通らなかった段の名前が出る。ログの終わりに、`state.json`、`engine.log`、エンジンが自分で書くログ（表の `logFiles`）も出す。段ごとにかかった時間と、測った値（展開後の大きさ、入れている途中に要る空き、一番長いパス、人数とスタイル数）は、ログの終わりとジョブの概要に出る
+- **かかる時間**：2026-12-05 に測ったときは、ジョブ1つが1分〜4分だった（一番長いのは、Rosetta の AivisSpeech Engine で3分45秒。時間の多くは、VOICEVOX ENGINE の約 1.9 GB を落とすところ）。ジョブの上限は35分
+- **起動を待つ上限**：入れる処理（1）と3の段は、どちらも `installer.js` の `START_TIMEOUT_MS`（10分）まで、エンジンが `/version` に応答するのを待つ（`check.js` は、この値を読み込んで使う）。利用者が入れるときも同じ10分。上限なので、早く応答すればそこで先に進む。2026-12-11 に、Windows の AivisSpeech Engine で、初めての起動の BERT の読み込みに約4分かかって、前の上限の5分を超えて落ち、流し直しても292秒かかったため、5分から10分にした（issue #74。環境変数で CI だけ延ばすことはしない。プラグインのコードが環境変数を読むと、利用者が `settings.json` の `env` に書いたときにも効いてしまい、不要な設定が増えるため）
+- **通らなかったとき**：ログの `::error` の見出しに、通らなかった段の名前が出る。ログの終わりに、`state.json`、`engine.log`（エンジンの標準エラー出力。標準出力は、読んだ文章の入ったアクセスログが出るので、`launched-engine.js` が捨てている）、エンジンが自分で書くログ（表の `logFiles`）も出す。段ごとにかかった時間と、測った値（展開後の大きさ、入れている途中に要る空き、一番長いパス、人数とスタイル数）は、ログの終わりとジョブの概要に出る
+- **起動にかかった秒数**：入れる処理が起動したエンジン（1-3）と、3の段で起動したエンジンの、起動から `/version` が応答するまでの秒数（応答を観測できなかったときは、段の終わりまでの秒数）を、通っても落ちても、待ち終えたところと、ログの終わりと、ジョブの概要に出す。1-3 は、`check.js` が入れる処理とは別に `/version` を問い合わせて測るので、問い合わせの合間に応答して止まったのを見逃すことがある。見逃したまま入れ終えた（done）ときは「応答した時刻は分からない」と出す。入れる処理が応答を確かめたあとに落ちた（`/speakers` の確かめなど）ときは見分けられないので、「応答しなかった」とは言い切らず、「応答を観測できなかった」と出す。この表示で、通ったか落ちたかは決めない
 - **スクリプトの場所**：`.github/scripts/real-engine/` に置く。`npm run test:coverage` は `scripts/` の下だけを数えるので、カバレッジ100%の決まりには入らない（プラグインのコードを読み込んで使うだけで、フックからは呼ばないため）
 
 ## エンジンの新しい版の見つけ方（`.github/workflows/engine-update.yml`）

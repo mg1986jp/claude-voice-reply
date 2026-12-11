@@ -8,7 +8,7 @@
  *   2. 前提を確かめる（findProblems()）。足りなければ、何が足りないかと、どうすればよいかを出して止める。   … setup.js（フック）が行う
  *   3. 表の版の配布物を GitHub のリリースから落とし、表の sha256 と比べる。                                 … install()（setup-worker.js が、フックから切り離したプロセスで動かす）
  *   4. tar -xf で（版）.partial に展開し、終わったら（版）に名前を変える（install()）。配布物は消す。
- *   5. 表の引数で起動し、/version が応答するまで待つ（上限 5 分）。/engine_manifest の uuid、/version の版が表の版か、
+ *   5. 表の引数で起動し、/version が応答するまで待つ（上限 10 分）。/engine_manifest の uuid、/version の版が表の版か、
  *      /speakers に声が出るかを確かめ、確かめたらエンジンを止める。
  *   6. 結果を state.json に書く。
  *
@@ -43,8 +43,12 @@ const { LaunchedEngine } = require('./launched-engine');
 const STALL_TIMEOUT_MS = 60 * 1000;
 /** 展開を待つ上限 */
 const EXTRACT_TIMEOUT_MS = 30 * 60 * 1000;
-/** 起動してから /version が応答するまで待つ上限 */
-const START_TIMEOUT_MS = 5 * 60 * 1000;
+/**
+ * 起動してから /version が応答するまで待つ上限（上限なので、早く応答すればそこで先に進む）。初めての起動では、エンジンが声や文章の解析に
+ * 使うモデルを落として読み込むので、時間がかかることがある（2026-12-11 に、CI の Windows で、AivisSpeech Engine の BERT の読み込みに
+ * 約 4 分かかり、5 分の上限を超えて落ちた。issue #74）。CI の real-engine（.github/scripts/real-engine/check.js）も、この値を使う
+ */
+const START_TIMEOUT_MS = 10 * 60 * 1000;
 /** /version を問い合わせる間隔 */
 const POLL_INTERVAL_MS = 1000;
 /** 起動の確かめの問い合わせ（/version、/engine_manifest、/speakers）を待つ上限 */
@@ -471,4 +475,4 @@ async function install(engine, paths, { platform, arch }, { beforeStart, mustLau
   }
 }
 
-module.exports = { findProblems, install, assetFor, formatGb, logsToCheck };
+module.exports = { findProblems, install, assetFor, formatGb, logsToCheck, START_TIMEOUT_MS };

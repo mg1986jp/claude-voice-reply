@@ -3,32 +3,20 @@
  * そのまま使うこと（表のポートで待ち受けると、test/fixtures/no-real-engine.js が、偽のエンジンへのつなぎまで止めるため）
  *   node --test test/*.test.js
  *
- * OS が表のポートを選ぶのは、まれにしか起きないので、enginePorts を差し替えて、表のポートを引いた場合を起こす。
+ * OS が表のポートを選ぶのは、まれにしか起きないので、enginePorts を差し替えて、表のポートを引いた場合を起こす（engine-ports.js の
+ * firstPickIsEnginePort() と noPickIsEnginePort()）。選び直す処理そのもののテストは、test/engine-ports.test.js。
+ * noPickIsEnginePort() を渡したときは、OS が表のポートを選んでもそのまま使うので、偽のエンジンにはつながない。
  */
 'use strict';
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { ENGINES } = require('../scripts/engines/catalog');
-const { startFakeEngine, closedUrl, ENGINE_PORTS } = require('./fixtures/fake-engine');
+const { startFakeEngine, closedUrl } = require('./fixtures/fake-engine');
+const { ENGINE_PORTS, firstPickIsEnginePort, noPickIsEnginePort } = require('./fixtures/engine-ports');
 
 /** URL のポート（数） */
 const portOf = (url) => Number(new URL(url).port);
-
-/**
- * 1 回目に OS が選んだポートを、表のポートだったことにする enginePorts（2 回目からは、本物の表で決める）。
- * 聞かれたポートを、聞かれた順に seen に入れる
- */
-function firstPickIsEnginePort() {
-  const seen = [];
-  return { seen, has: (port) => seen.push(port) === 1 || ENGINE_PORTS.has(port) };
-}
-
-/** どのポートも、表の外だったことにする enginePorts。聞かれたポートを、聞かれた順に seen に入れる */
-function noPickIsEnginePort() {
-  const seen = [];
-  return { seen, has: (port) => seen.push(port) === 0 };
-}
 
 test('偽のエンジンが待ち受けないポート（ENGINE_PORTS）は、エンジンの表のポートで、何も渡さないときは、そこで待ち受けない', async (t) => {
   assert.deepEqual([...ENGINE_PORTS], ENGINES.map((engine) => engine.port));
@@ -55,7 +43,6 @@ test('偽のエンジンは、OS が選んだポートが表の外なら、選�
   const enginePorts = noPickIsEnginePort();
   const engine = await startFakeEngine(t, { enginePorts });
   assert.deepEqual(enginePorts.seen, [portOf(engine.url)]);
-  assert.equal((await fetch(`${engine.url}/version`)).status, 200);
 });
 
 test('closedUrl も、表のポートを引いたら選び直し、表の外の、何も待ち受けていない URL を返す', async () => {
