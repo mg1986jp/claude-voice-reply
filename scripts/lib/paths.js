@@ -28,9 +28,17 @@ function getPreviewCacheDir(dataDir) {
   return path.join(dataDir, 'preview-cache');
 }
 
+/**
+ * AivisHub の声（/voice-reply:fullvoice）のものを置くフォルダ。取っておいた一覧（models.json。hub/models.js）と、
+ * 試し聞きの音声（samples/。hub/sample-audio.js）
+ */
+function getHubDir(dataDir) {
+  return path.join(dataDir, 'hub');
+}
+
 /** 選んだ声（lib/voice-settings.js） */
 function getVoiceFile(dataDir) {
   return path.join(dataDir, 'current-voice.json');
 }
 
-module.exports = { getDataDir, getWorkDir, getAudioDir, getPreviewCacheDir, getVoiceFile };
+module.exports = { getDataDir, getWorkDir, getAudioDir, getPreviewCacheDir, getHubDir, getVoiceFile };

@@ -49,6 +49,12 @@
  *                     間を長くすると 1 文あたり（間 − 0.1）÷ speedScale 秒長くなる（初期の 0.4 で、速さ 1.4 なら約 0.21 秒、
  *                     一番遅い 0.5 なら 0.6 秒。間 1.5・速さ 0.5 でも 2.8 秒）。時間の上限は 1 文ごとに「見積もり × 2.5 ＋ 30 秒」で、
  *                     見積もりより 30 秒以上長いので、この値のまま見積もる
+ *   hub           声のモデルを配っている所（AivisSpeech Engine の AivisHub）。/voice-reply:fullvoice が、まだ入っていない声を
+ *                 声を選ぶ画面に並べるときに使う（scripts/hub/）。声のモデルを配っている所がないエンジンには、この項目を書かない
+ *     apiUrl          API の場所（末尾の / を付けない）。一覧（/aivm-models/search）は認証が要らない
+ *     pageSize        一覧を 1 回に取る件数（API の上限）
+ *     pageUrl         モデルのページの URL の頭（末尾の / を付けない。後ろに「/（モデルの UUID）」を付ける）。全文のないライセンス
+ *                     （ACML など）は、画面に、このページで読めると出す
  */
 'use strict';
 
@@ -153,6 +159,12 @@ const ENGINES = [
         [1.2, 7.08],
         [1.5, 8.5],
       ],
+    },
+    // 2026-12-11 に、条件なしの一覧を 1 回に 30 件で取れることを確かめた（78 件を 3 回）
+    hub: {
+      apiUrl: 'https://api.aivis-project.com/v1',
+      pageSize: 30,
+      pageUrl: 'https://hub.aivis-project.com/aivm-models',
     },
   },
   {

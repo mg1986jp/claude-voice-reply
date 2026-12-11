@@ -355,7 +355,7 @@ test('close を送ったあとは nearby を送らない。開き直したら、
 for (const surface of SURFACES) {
   // [焦点を持っているか（false は入力欄にキーがあるとき）]
   for (const isFocused of [true, false]) {
-    test(`キャラクターの行をクリックすると、スタイルの一覧を開き、試し聞きはしない。スタイルの行をクリックすると、その声を決める（${surface}、ペインの焦点 ${isFocused}）`, async ($, on) => {
+    test(`キャラクターの行をクリックすると、スタイルの一覧（スタイルの検索欄つき）を開き、鳴っている試し聞きを止める。スタイルの行をクリックすると、その声を決める（${surface}、ペインの焦点 ${isFocused}）`, async ($, on) => {
       const world = setUp(on)
       await openPane($, world)
       await world.answer(list())
@@ -364,11 +364,11 @@ for (const surface of SURFACES) {
       const styles = { terminal: ['style:aivisspeech:11@0', 'style:aivisspeech:12@1'], desktop: ['back@0', 'style:aivisspeech:11@1', 'style:aivisspeech:12@2'] }[surface]
       expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(styles)
       expect((await ui.find({ type: 'Text', text: 'まお' }))?.props.bold).toBe(true)
-      expect(await ui.find({ type: 'Input' })).toBeUndefined()
+      expect((await ui.find({ type: 'Input', key: 'search' }))?.props.placeholder).toBe('スタイルで絞り込む')
       const back = { terminal: 'Esc', desktop: '‹ 戻る' }[surface]
       expect((await ui.find({ type: 'Text', text: /^↑↓/ }))?.text).toBe(`↑↓ で選ぶ · Enter で決める · ${back} で戻る`)
       expect((await ui.findAll({ type: 'Button' })).map(button => button.text).slice(-2), '選んでいるスタイルの右の端に ✓').toEqual(['ノーマル', 'あまあま ✓'])
-      expect(world.commands()).toEqual([{ type: 'list' }])
+      expect(world.commands(), '切り替えたら stop（焦点を置いた行の試し聞きは、mod が焦点を置いてから。テストの道具では置かれない）').toEqual([{ type: 'list' }, { type: 'stop' }])
       await ui.press({ key: styles.at(-2) ?? '' })
       expect(world.commands().at(-1)).toEqual({ type: 'save', voice: { engine: 'aivisspeech', styleId: 11 } })
       expect((await ui.find({ type: 'Text', text: /保存/ }))?.text).toBe(FOOTER.saving)
@@ -387,8 +387,8 @@ test('スタイルの一覧の「‹ 戻る」（Desktop と VS Code。Esc で�
   await ui.press({ key: KEY.anna })
   await ui.press({ key: 'back@0' })
   expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([KEY.mao, KEY.anna, KEY.kyoko])
-  expect(await ui.find({ type: 'Input', key: 'search' })).toBeDefined()
-  expect(world.commands()).toEqual([{ type: 'list' }])
+  expect((await ui.find({ type: 'Input', key: 'search' }))?.props.placeholder).toBe('名前で絞り込む')
+  expect(world.commands(), '開いたときと戻ったときに stop').toEqual([{ type: 'list' }, { type: 'stop' }, { type: 'stop' }])
   await ui.unmount()
 })
 
@@ -593,3 +593,145 @@ test('名前で絞り込むと、当てはまる行だけを描き、何もな�
   }
   expect(world.commands()).toEqual([{ type: 'list' }])
 })
+
+test('スタイルの一覧では、スタイルで絞り込む（キャラクターの名前と同じ比べ方。カタカナで打っても、ひらがなのスタイルに当たる）', async ($, on) => {
+  const world = setUp(on)
+  await openPane($, world)
+  await world.answer(list())
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: PANE, props: PANE_PROPS })
+  await ui.press({ key: KEY.mao })
+  await ui.input({ key: 'search', text: 'アマ', kind: 'change' })
+  expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(['style:aivisspeech:12@0'])
+  await ui.input({ key: 'search', text: 'ない', kind: 'change' })
+  expect((await ui.find({ type: 'Text', text: '見つからない' }))?.text).toBe('見つからない')
+  await ui.unmount()
+})
+
+/** AivisHub の声（係の hub/models.js の hubVoices() の形） */
+const hubVoice = (uuid: string, name: string, overrides: Message = {}): Message => ({
+  uuid,
+  name,
+  pageUrl: `https://hub.aivis-project.com/aivm-models/${uuid}`,
+  size: 251_400_000,
+  version: '1.0.0',
+  licenseType: 'ACML 1.0',
+  licenseText: null,
+  nonCommercial: false,
+  points: [],
+  unknownCustom: false,
+  styles: [{ id: 0, name: 'ノーマル', hasSample: true }],
+  ...overrides,
+})
+const KOHAKU = hubVoice('h-kohaku', 'コハク', { styles: [{ id: 0, name: 'ノーマル', hasSample: true }, { id: 1, name: 'ひそひそ', hasSample: false }] })
+const NC = hubVoice('h-nc', '営利なし', { licenseType: 'ACML-NC 1.0', nonCommercial: true, styles: [{ id: 0, name: 'ノーマル', hasSample: false }] })
+/** 全文のある Custom の声（見出しの前の空の行と、本文の幅を超える行） */
+const CUSTOM = hubVoice('h-custom', 'カスタム', { licenseType: 'Custom', licenseText: `まえがき\n# 見出し\n${'あ'.repeat(40)}`, points: ['クレジットを書く'] })
+/** fullvoice の形の一覧。行は [見出し AivisSpeech, まお, Anna, 見出し AivisHub の声, コハク, 営利なし, カスタム, 見出し OS の声, Kyoko] */
+const hubList = (overrides: Message = {}): Message =>
+  list({ hub: { engine: 'aivisspeech', state: 'ready', line: null, voices: [KOHAKU, NC, CUSTOM], ...overrides } })
+const HUB_KEY = { kohaku: 'hub:h-kohaku@4', nc: 'hub:h-nc@5', custom: 'hub:h-custom@6' }
+
+/** /voice-reply:fullvoice を打ち、mod が待たずに始めた係の起動が終わるまで進める */
+async function openFullvoice($: Engine, world: { clock: { settle: () => Promise<void> } }) {
+  const result = await $.command.run({ command: 'voice-reply:fullvoice', ...TYPED })
+  await world.clock.settle()
+  return result
+}
+
+test('/voice-reply:fullvoice を受けて、係を fullvoice の形で起動し、AivisHub の声を、見出し「AivisHub の声 (DL された回数の多い順)」の下に、右の印（試し聞きなし、営利目的では使えない、条件あり）と › を付けて描く', async ($, on) => {
+  const world = setUp(on)
+  expect(await openFullvoice($, world)).toEqual({})
+  expect(world.spawned.map(child => child.argv)).toEqual([['node', `${ROOT}/scripts/voice-picker.js`, SESSION, 'fullvoice']])
+  await world.answer(hubList({ line: 'AivisHub の一覧: 取れなかったので、前に取った一覧を出す (2026-12-10 に取ったもの)' }))
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: PANE, props: PANE_PROPS })
+    expect((await ui.find({ type: 'Text', text: /^AivisHub の声/ }))?.text, surface).toBe('AivisHub の声 (DL された回数の多い順)')
+    expect((await ui.find({ type: 'Text', text: /^AivisHub の一覧/ }))?.text, surface).toBe('AivisHub の一覧: 取れなかったので、前に取った一覧を出す (2026-12-10 に取ったもの)')
+    const buttons = await ui.findAll({ type: 'Button' })
+    expect(buttons.map(button => button.key), surface).toEqual([KEY.mao, KEY.anna, HUB_KEY.kohaku, HUB_KEY.nc, HUB_KEY.custom, 'os:Kyoko@8'])
+    expect(buttons.slice(2, 5).map(button => [button.props.label, button.text]), surface).toEqual([
+      ['コハク', '  コハク ›'],
+      ['営利なし', '  営利なし 試し聞きなし 営利目的では使えない ›'],
+      ['カスタム', '  カスタム 条件あり ›'],
+    ])
+    expect((await ui.findAll({ type: 'Text', text: /^営利目的では使えない/ })).map(text => text.props.color), surface).toEqual(['warning'])
+    await ui.unmount()
+  }
+})
+
+test('/voice-reply:voice の形（一覧の hub が null）では、AivisHub の声の見出しも行も描かない', async ($, on) => {
+  const world = setUp(on)
+  await openPane($, world)
+  await world.answer(list({ hub: null }))
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: PANE, props: PANE_PROPS })
+  expect(await ui.find({ type: 'Text', text: /AivisHub/ })).toBeUndefined()
+  expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([KEY.mao, KEY.anna, 'os:Kyoko@4'])
+  await ui.unmount()
+})
+
+for (const surface of SURFACES) {
+  test(`AivisHub の声を押すと、その声のスタイルの一覧（スタイル、空の行、声の情報）を開き、スタイルを押すとライセンスの画面を開く。切り替えるたびに stop を送る（${surface}）`, async ($, on) => {
+    const world = setUp(on)
+    await openFullvoice($, world)
+    await world.answer(hubList())
+    const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: PANE, props: PANE_PROPS })
+    await ui.press({ key: HUB_KEY.kohaku })
+    const back = { terminal: { keys: [], word: 'Esc' }, desktop: { keys: ['back@0'], word: '‹ 戻る' } }[surface]
+    const offset = back.keys.length
+    expect((await ui.findAll({ type: 'Button' })).map(button => [button.key, button.text])).toEqual([
+      ...back.keys.map(key => [key, '‹ 戻る']),
+      [`hubstyle:h-kohaku:0@${offset}`, 'ノーマル'],
+      [`hubstyle:h-kohaku:1@${offset + 1}`, 'ひそひそ 試し聞きなし'],
+    ])
+    expect((await ui.find({ type: 'Text', text: 'コハク' }))?.props.bold).toBe(true)
+    expect((await ui.find({ type: 'Input', key: 'search' }))?.props.placeholder).toBe('スタイルで絞り込む')
+    expect((await ui.find({ type: 'Text', text: ' ' }))?.text, '空の行は、幅 1 の見えない文字で描く').toBe(' ')
+    expect((await ui.find({ type: 'Text', text: /^大きさ/ }))?.text).toBe('大きさ: 約 251 MB (版 1.0.0)')
+    expect((await ui.find({ type: 'Text', text: /^ライセンス/ }))?.text).toBe('ライセンス: ACML 1.0')
+    expect((await ui.find({ type: 'Text', text: /^↑↓/ }))?.text).toBe(`↑↓ で試し聞き · Enter でライセンスを読む · ${back.word} で戻る`)
+    expect(world.commands()).toEqual([{ type: 'list' }, { type: 'stop' }])
+
+    await ui.press({ key: `hubstyle:h-kohaku:0@${offset}` })
+    expect((await ui.find({ type: 'Text', text: 'コハク／ノーマル' }))?.props.bold).toBe(true)
+    expect(await ui.find({ type: 'Input' }), 'ライセンスの画面には検索欄がない').toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: '入れる処理は、まだない' }))?.text).toBe('入れる処理は、まだない')
+    expect((await ui.find({ type: 'Text', text: /^全文は/ }))?.text).toBe('全文は、AivisHub のこのモデルのページで読める')
+    expect((await ui.find({ type: 'Text', text: /^https:/ }))?.text).toBe('https://hub.aivis-project.com/aivm-models/h-kohaku')
+    expect((await ui.find({ type: 'Text', text: /^Enter/ }))?.text).toBe(`Enter で同意して入れる · ${back.word} で戻る`)
+    expect(world.commands()).toEqual([{ type: 'list' }, { type: 'stop' }, { type: 'stop' }])
+    await ui.unmount()
+  })
+}
+
+test('ライセンスの画面の「‹ 戻る」はスタイルの一覧に、スタイルの一覧の「‹ 戻る」はキャラクターの一覧に戻る（Desktop と VS Code）。戻るたびに stop を送る', async ($, on) => {
+  const world = setUp(on)
+  await openFullvoice($, world)
+  await world.answer(hubList())
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'Pane', requestId: PANE, props: PANE_PROPS })
+  await ui.press({ key: HUB_KEY.kohaku })
+  await ui.press({ key: 'hubstyle:h-kohaku:1@2' })
+  await ui.press({ key: 'back@0' })
+  expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(['back@0', 'hubstyle:h-kohaku:0@1', 'hubstyle:h-kohaku:1@2'])
+  await ui.press({ key: 'back@0' })
+  expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toContain(HUB_KEY.kohaku)
+  expect(world.commands()).toEqual([{ type: 'list' }, ...Array(4).fill({ type: 'stop' })])
+  await ui.unmount()
+})
+
+for (const surface of SURFACES) {
+  test(`ライセンスの全文は、Markdown を読める形に直して描く（見出しは太字で、前に空の行）。ターミナルでは本文の幅で mod が折り返し、ほかの画面は画面に任せる（${surface}）`, async ($, on) => {
+    const world = setUp(on)
+    await openFullvoice($, world)
+    await world.answer(hubList())
+    const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: PANE, props: { ...PANE_PROPS, bodyColumns: 60 } })
+    await ui.press({ key: HUB_KEY.custom })
+    const firstStyle = { terminal: 'hubstyle:h-custom:0@0', desktop: 'hubstyle:h-custom:0@1' }[surface]
+    await ui.press({ key: firstStyle })
+    const texts = (await ui.findAll({ type: 'Text' })).map(text => text.text)
+    const start = texts.indexOf('まえがき')
+    expect(texts.slice(start, start + 3)).toEqual(['まえがき', ' ', '見出し'])
+    expect((await ui.findAll({ type: 'Text', text: '見出し' })).map(text => text.props.bold)).toContain(true)
+    expect(texts.filter(text => /^あ+$/.test(text)).map(text => text.length), '本文の幅 60 桁（30 文字）で折り返すか').toEqual({ terminal: [30, 10], desktop: [40] }[surface])
+    await ui.unmount()
+  })
+}

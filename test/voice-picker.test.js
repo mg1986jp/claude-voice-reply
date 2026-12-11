@@ -21,6 +21,7 @@ const readline = require('node:readline');
 const { performance } = require('node:perf_hooks');
 const h = require('./helpers');
 const { startFakeEngine, closedUrl, fail, hold } = require('./fixtures/fake-engine');
+const { startFakeAivisHub, hubModel, fail: hubFail, SEARCH_PATH } = require('./fixtures/fake-aivishub');
 const { findEngine } = require('../scripts/engines/catalog');
 const { SpeechQueue } = require('../scripts/lib/speech-queue');
 const { readVoice } = require('../scripts/lib/voice-settings');
@@ -233,7 +234,8 @@ test('list は、声の一覧を返す。1 回目に表のエンジンを表の�
       { engine: 'voicevox', displayName: 'VOICEVOX ENGINE', state: 'starting', speakers: [] },
     ],
     os: { state: 'loading', voices: [] },
-  }, '1 回目は、すぐに答える（起動している途中、一覧を取っている途中）');
+    hub: null,
+  }, '1 回目は、すぐに答える（起動している途中、一覧を取っている途中）。voice の形では、AivisHub の声は null');
   assert.deepEqual(list, {
     type: 'list',
     enabled: false,
@@ -243,6 +245,7 @@ test('list は、声の一覧を返す。1 回目に表のエンジンを表の�
       { engine: 'voicevox', displayName: 'VOICEVOX ENGINE', state: 'not-installed', speakers: [] },
     ],
     os: { state: 'ready', voices: OS_LISTED },
+    hub: null,
   });
   assert.equal(picker.ofType('list').length, 4, '1 回目と、2 つのエンジンと、OS の声の一覧が取れたとき');
   // OS の声の試し聞きを、先に WAV に書いておく
@@ -765,4 +768,183 @@ test('標準出力に error が起きても（画面が先に閉じた）落ち�
   const failed = startPicker(t, throwing, { env: { CLAUDE_PLUGIN_DATA: '' }, requires: [PICKER_ENV, STDOUT_THROWS] });
   assert.equal(await failed.exited, 0);
   assert.deepEqual([failed.answers, failed.stderr], [[], '']);
+});
+
+/** AivisHub の本物の場所（catalog.js の hub。試し聞きの音声は assets） */
+const HUB_API = 'https://api.aivis-project.com';
+const HUB_ASSETS = 'https://assets.aivis-project.com';
+const HUB_PAGE = 'https://hub.aivis-project.com/aivm-models';
+
+/**
+ * 偽の AivisHub（test/fixtures/fake-aivishub.js）を立て、係の AivisHub への要求（一覧の API と、試し聞きの音声）を、そこに届ける
+ * （test/fixtures/picker-env.js の FAKE_ROUTES。startPicker() の前に呼ぶ）
+ */
+async function withFakeHub(t, ctx, options) {
+  const hub = await startFakeAivisHub(t, options);
+  Object.assign(ctx.routes, { [HUB_API]: hub.url, [HUB_ASSETS]: hub.url });
+  return hub;
+}
+
+/** AivisHub の答えのモデル（話者 1 人。styles は [名前, 試し聞きの音声の path か null]） */
+const hubVoiceModel = (uuid, name, downloads, speakerUuid, styles) =>
+  hubModel({ uuid, name, downloads, speakers: [{ uuid: speakerUuid, name, styles: styles.map(([style, sample]) => ({ name: style, audio: h.lookup({ null: null }, String(sample), `${HUB_ASSETS}${sample}`) })) }] });
+
+/** 偽の AivisHub の声。まおは、偽の AivisSpeech Engine に入っている声（話者の UUID が fake-mao） */
+const HUB_MODELS = [
+  hubVoiceModel('model-mao', 'まお', 999, 'fake-mao', [['ノーマル', '/samples/mao.wav']]),
+  hubVoiceModel('model-aoi', 'あおい', 5, 'spk-aoi', [['ノーマル', '/samples/aoi.wav'], ['ささやき', null], ['こわれた', '/samples/broken.wav']]),
+  hubVoiceModel('model-beni', 'べに', 50, 'spk-beni', [['ノーマル', '/samples/beni.m4a']]),
+];
+const HUB_SAMPLES = { '/samples/aoi.wav': Buffer.from('SAMPLE:aoi'), '/samples/beni.m4a': Buffer.from('SAMPLE:beni') };
+/** 一覧の答えの hub の voices（入っているまおを除き、DL された回数の多い順） */
+const hubListed = (uuid, name, styles) => ({
+  uuid,
+  name,
+  pageUrl: `${HUB_PAGE}/${uuid}`,
+  size: 250_000_000,
+  version: '1.0.0',
+  licenseType: 'ACML 1.0',
+  licenseText: null,
+  nonCommercial: false,
+  points: [],
+  unknownCustom: false,
+  styles: styles.map(([style, hasSample], id) => ({ id, name: style, hasSample })),
+});
+const HUB_LISTED = [
+  hubListed('model-beni', 'べに', [['ノーマル', true]]),
+  hubListed('model-aoi', 'あおい', [['ノーマル', true], ['ささやき', false], ['こわれた', true]]),
+];
+const HUB_AOI = { engine: 'hub', model: 'model-aoi', style: 0 };
+const HUB_BENI = { engine: 'hub', model: 'model-beni', style: 0 };
+const HUB_NOT_LISTED = '一覧にない声 (AivisHub の一覧にない、試し聞きの音声がない)';
+
+/** 一覧の答えで、エンジンと OS の声に加えて、AivisHub の声も取り終えた（loading でない）もの */
+const hubSettled = (answer) => settled(answer) && answer.hub.state !== 'loading';
+/** 取っておいた AivisHub の一覧（hub/models.js の models.json）を置く */
+const placeHubCache = (ctx, models, fetchedAt) => {
+  fs.mkdirSync(path.join(ctx.dataDir, 'hub'), { recursive: true });
+  fs.writeFileSync(path.join(ctx.dataDir, 'hub', 'models.json'), JSON.stringify({ format: 2, fetchedAt: new Date(fetchedAt).toISOString(), models }));
+};
+/** 取っておく形のモデル（hub/models.js の「モデルの形」） */
+const keptModel = (uuid, name, speakerUuid) => ({
+  uuid,
+  name,
+  category: 'voice',
+  downloads: 1,
+  size: 250_000_000,
+  version: '1.0.0',
+  licenseType: 'ACML 1.0',
+  licenseText: null,
+  speakerUuids: [speakerUuid],
+  styles: [{ name: 'ノーマル', sampleUrl: `${HUB_ASSETS}/samples/aoi.wav` }],
+});
+const searchesOf = (hub) => hub.requests.filter((request) => request.path === SEARCH_PATH).length;
+
+test('fullvoice の形の list は、まだ入っていない AivisHub の声（hub）も返す。1 回目は取っている途中（loading）で、取れたら送り直す。入っている声は除き、DL された回数の多い順に並べ、取った一覧は取っておく', async (t) => {
+  const ctx = await setUp(t);
+  const hub = await withFakeHub(t, ctx, { models: HUB_MODELS, samples: HUB_SAMPLES });
+  const picker = startPicker(t, ctx, { args: ['S1', 'fullvoice'] });
+  picker.send({ type: 'list' });
+  const list = await picker.answer(hubSettled, 'AivisHub の一覧');
+  assert.deepEqual(picker.answers[0].hub, { engine: 'aivisspeech', state: 'loading', line: null, voices: [] }, '1 回目は、取っている途中');
+  assert.deepEqual(list.hub, { engine: 'aivisspeech', state: 'ready', line: null, voices: HUB_LISTED });
+  assert.deepEqual(engineStates(list)[0], ['aivisspeech', 'ready', AIVIS_LISTED], 'エンジンの欄は、voice の形と同じ');
+  assert.deepEqual(hub.requests, [{ path: SEARCH_PATH, page: 1 }], '一覧を 1 ページ（30 件ずつ）だけ問い合わせ、試し聞きの音声は落とさない');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(ctx.dataDir, 'hub', 'models.json'), 'utf8')).models.length, 3, '取った一覧は、データフォルダの hub/models.json に取っておく');
+  assert.equal(await closePicker(picker), 0);
+});
+
+test('fullvoice の形の hub の state: エンジンの起動を待つ間は loading。取っておいた一覧が新しければ問い合わせない。取れなければ failed（古い一覧があれば、それと 1 行）。エンジンが動いていなければ unavailable', async (t) => {
+  const gate = speakersGate();
+  const ctx = await setUp(t, { aivisPlan: { '/speakers': { 1: gate.answer } } });
+  const hub = await withFakeHub(t, ctx, { models: HUB_MODELS });
+  placeHubCache(ctx, [keptModel('model-cached', '取っておいた声', 'spk-cached')], Date.now());
+  const picker = startPicker(t, ctx, { args: ['S1', 'fullvoice'] });
+  picker.send({ type: 'list' });
+  // 1 回目、AivisHub の一覧、OS の声の一覧、VOICEVOX ENGINE の 4 回。AivisSpeech Engine は声の一覧を待っている
+  await until(() => picker.ofType('list').length === 4, 'AivisSpeech Engine のほかを取り終える');
+  assert.deepEqual(picker.ofType('list').map((answer) => [answer.engines[0].state, answer.hub.state]), Array(4).fill(['starting', 'loading']), 'AivisHub の一覧を取り終えても、エンジンの起動を待つ');
+  gate.open();
+  const cached = await picker.answer(hubSettled, '取っておいた一覧');
+  assert.deepEqual(cached.hub.voices.map(({ name }) => name), ['取っておいた声']);
+  assert.equal(searchesOf(hub), 0, '取っておいた一覧が新しいので、問い合わせない');
+  assert.equal(await closePicker(picker), 0);
+
+  // [説明, 一覧の API の応え, 取っておいた一覧を取った時刻, 起動の結果, hub の state, line, 声の名前, あおいの試し聞きの答え]
+  // 試し聞きの答え: 一覧を取れなかったときは、一覧にない声なので error。ほかは、音声を落とそうとして（偽の AivisHub に音声がないので）failed
+  const stale = Date.now() - 2 * 24 * 60 * 60 * 1000;
+  const cases = [
+    ['取れない', hubFail(500), null, {}, 'failed', 'AivisHub の一覧: 取れなかった (HTTP 500。ネットワークを確かめて、開き直す)', [], 'error'],
+    [
+      '取れないが、古い一覧がある',
+      hubFail(500),
+      stale,
+      {},
+      'ready',
+      `AivisHub の一覧: 取れなかったので、前に取った一覧を出す (${new Date(stale).toLocaleDateString('sv-SE')} に取ったもの)`,
+      ['あおい'],
+      'preview',
+    ],
+    ['エンジンが入っていない', null, null, { aivisspeech: 'not-installed' }, 'unavailable', null, [], 'preview'],
+  ];
+  for (const [label, answer, fetchedAt, starts, state, line, names, previewReply] of cases) {
+    const each = await setUp(t);
+    await withFakeHub(t, each, { models: HUB_MODELS, plan: h.lookup({ null: {} }, String(answer), { [SEARCH_PATH]: answer }) });
+    h.lookup({ null: () => {} }, String(fetchedAt), () => placeHubCache(each, [keptModel('model-aoi', 'あおい', 'spk-aoi')], fetchedAt))();
+    const run = startPicker(t, each, { args: ['S1', 'fullvoice'], env: { FAKE_STARTS: JSON.stringify(starts) } });
+    run.send({ type: 'list' });
+    const { hub: result } = await run.answer(hubSettled, label);
+    assert.deepEqual([result.state, result.line, result.voices.map(({ name }) => name)], [state, line, names], label);
+    run.send({ type: 'preview', voice: HUB_AOI });
+    const reply = await run.answer((message) => message.type === 'preview' || message.type === 'error', `${label}: 試し聞き`);
+    assert.deepEqual([reply.type, reply.result ?? reply.message], [previewReply, h.lookup({ error: HUB_NOT_LISTED }, previewReply, 'failed')], `${label}: 試し聞き`);
+    assert.equal(await closePicker(run), 0, label);
+  }
+});
+
+test('AivisHub の声の preview は、AivisHub の試し聞きの音声を落として取っておき、ほかの試し聞きと同じ再生のプロセスで鳴らす（2 回目からは落とさない）。音声のない、一覧にない声は error。落とせなければ failed', async (t) => {
+  const ctx = await setUp(t);
+  const hub = await withFakeHub(t, ctx, { models: HUB_MODELS, samples: HUB_SAMPLES });
+  const picker = startPicker(t, ctx, { args: ['S1', 'fullvoice'] });
+  picker.send({ type: 'list' });
+  await picker.answer(hubSettled, 'AivisHub の一覧');
+  // [声, 答え（preview の result か、error の message）, 鳴らした音声]
+  const cases = [
+    [HUB_AOI, 'finished', 'SAMPLE:aoi'],
+    [HUB_AOI, 'finished', 'SAMPLE:aoi'],
+    [HUB_BENI, 'finished', 'SAMPLE:beni'],
+    [{ ...HUB_AOI, style: 1 }, HUB_NOT_LISTED, null],
+    [{ ...HUB_AOI, style: 9 }, HUB_NOT_LISTED, null],
+    [{ engine: 'hub', model: 'model-none', style: 0 }, HUB_NOT_LISTED, null],
+    [{ ...HUB_AOI, style: 2 }, 'failed', null],
+  ];
+  for (const [voice, expected, played] of cases) {
+    const before = picker.answers.length;
+    const plays = ctx.events('play').length;
+    picker.send({ type: 'preview', voice });
+    await until(() => picker.answers.slice(before).some((answer) => answer.type === 'preview' || answer.type === 'error'), JSON.stringify(voice));
+    const reply = picker.answers.slice(before).find((answer) => answer.type === 'preview' || answer.type === 'error');
+    assert.equal(h.lookup({ preview: reply.result }, reply.type, reply.message), expected, JSON.stringify(voice));
+    assert.deepEqual(ctx.events('play').slice(plays).map(({ wav }) => wav), h.lookup({ null: [] }, String(played), [played]), JSON.stringify(voice));
+  }
+  assert.deepEqual(
+    ['/samples/aoi.wav', '/samples/beni.m4a', '/samples/broken.wav'].map((sample) => hub.requests.filter((request) => request.path === sample).length),
+    [1, 1, 1],
+    'それぞれ 1 回だけ落とす（落とせなかった音声も、1 回の試し聞きで 1 回）',
+  );
+  assert.equal(fs.readdirSync(path.join(ctx.dataDir, 'hub', 'samples')).length, 2, '落とした音声は、データフォルダの hub/samples に取っておく');
+  assert.equal(await closePicker(picker), 0);
+});
+
+test('voice の形では、AivisHub に問い合わせず、AivisHub の声の preview は error', async (t) => {
+  const ctx = await setUp(t);
+  const hub = await withFakeHub(t, ctx, { models: HUB_MODELS, samples: HUB_SAMPLES });
+  placeHubCache(ctx, [keptModel('model-aoi', 'あおい', 'spk-aoi')], Date.now());
+  const picker = startPicker(t, ctx);
+  const list = await listSettled(picker);
+  assert.equal(list.hub, null);
+  picker.send({ type: 'preview', voice: HUB_AOI });
+  assert.deepEqual(await picker.answer((answer) => answer.type === 'error', 'error'), { type: 'error', request: 'preview', message: HUB_NOT_LISTED }, '取っておいた一覧があっても使わない');
+  assert.equal(await closePicker(picker), 0);
+  assert.deepEqual(hub.requests, [], 'AivisHub に何も送らない');
 });
