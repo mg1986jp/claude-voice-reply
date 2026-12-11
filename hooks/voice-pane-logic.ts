@@ -263,7 +263,8 @@ function inlineSpans(text: string, bold: boolean): LicenseSpan[] {
   const plain = text
     .replace(CODE, (_, code: string) => keep(code))
     .replace(AUTOLINK, (_, url: string) => keep(url))
-    .replace(LINK, (_, label: string, url: string) => (label === '' || label === url ? keep(url) : `${label} (${keep(url)})`))
+    // 文字が URL と同じかは、どちらも元の文字に戻してから比べる（[<URL>](<URL>) は、文字とリンク先が別の印になっているため）
+    .replace(LINK, (_, label: string, url: string) => (label === '' || restore(label) === restore(url) ? keep(url) : `${label} (${keep(url)})`))
     .replace(BARE_URL, url => {
       const core = url.replace(URL_TAIL, '')
       return `${keep(core)}${url.slice(core.length)}`
