@@ -792,6 +792,7 @@ test('licenseLines: URL（<URL>、リンクの URL、そのまま書いた URL�
     ['リンクの URL の中の __（文字は飾りを読む）', '[**リンク**](https://example.com/c__d)', '<b>リンク</b> (https://example.com/c__d)'],
     ['文字が URL と同じリンク', '[https://example.com/c__d](https://example.com/c__d)', 'https://example.com/c__d'],
     ['山かっこ付きのリンク先', '[参照](<https://example.com/a>)', '参照 (https://example.com/a)'],
+    ['文字とリンク先が同じ山かっこ付きの URL', '[<https://example.com/a>](<https://example.com/a>)', 'https://example.com/a'],
     ['コードを含む <URL>', '<https://example.com/`a__b`>', 'https://example.com/a__b'],
     ['コードを含む、山かっこ付きのリンク先', '[参照](<https://example.com/`a__b`>)', '参照 (https://example.com/a__b)'],
     ['そのまま書いた URL の中の __ と ~~ と *', 'https://example.com/e__f~~g~~h*i*j を見る', 'https://example.com/e__f~~g~~h*i*j を見る'],
