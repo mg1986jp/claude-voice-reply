@@ -141,16 +141,12 @@ class MacSay {
 }
 
 /**
- * 選んだ声の名前で作る。速さは環境変数の設定を使う
- * @param {string|null} savedName  選んだ OS の声の名前（current-voice.json の osVoice）。ないときは Kyoko
+ * 声の名前で作る。速さは環境変数の設定を使う
+ * @param {string|null} name  声の名前。読み上げは、選んだ OS の声の名前（current-voice.json の osVoice）。声を選ぶ画面の試し聞き
+ *                            （render()）は、一覧（listJapaneseVoices()）の name。ないときは Kyoko
  */
-function create(env, savedName = null) {
-  return createNamed(env, savedName || DEFAULT_VOICE);
-}
-
-/** 声の名前を決めて作る（声を選ぶ画面の試し聞きを書く render()）。速さは環境変数の設定を使う */
-function createNamed(env, name) {
-  return new MacSay(name, SAY_RATE_BY_SPEED.get(parseOsSpeed(env.VOICE_REPLY_OS_SPEED)));
+function create(env, name = null) {
+  return new MacSay(name || DEFAULT_VOICE, SAY_RATE_BY_SPEED.get(parseOsSpeed(env.VOICE_REPLY_OS_SPEED)));
 }
 
 /** say -v '?' の出力から、日本語の声の名前を、出てきた順に返す */
@@ -184,4 +180,4 @@ async function listJapaneseVoices() {
   return parseJapaneseVoices(output).map((name) => ({ name, displayName: displayName(name), spokenName: spokenName(name) }));
 }
 
-module.exports = { create, createNamed, listJapaneseVoices };
+module.exports = { create, listJapaneseVoices };

@@ -69,29 +69,15 @@ class EngineVoiceWithFallback {
 /**
  * 実行中の OS の声を返す。対応していない OS では null。
  * 読み上げが動く OS かどうか（エンジンの声の音を鳴らせるのも同じ OS だけ）を確かめるのにも使う。
- * @param {string|null} savedName  選んだ OS の声の名前（current-voice.json の osVoice）。ないときは、OS ごとの初期の声
+ * @param {string|null} name  声の名前。読み上げは、選んだ OS の声の名前（current-voice.json の osVoice）。声を選ぶ画面の試し聞きは、
+ *                            listOsVoices() の name。ないときは、OS ごとの初期の声
  */
-function getOsVoice(env = process.env, savedName = null) {
+function getOsVoice(env = process.env, name = null) {
   switch (process.platform) {
     case 'darwin':
-      return macSay.create(env, savedName);
+      return macSay.create(env, name);
     case 'win32':
-      return windowsSapi.create(env, savedName);
-    default:
-      return null;
-  }
-}
-
-/**
- * 名前を決めた OS の声（声を選ぶ画面の試し聞き）。対応していない OS では null
- * @param {string} name  声の名前（listOsVoices() の name）
- */
-function namedOsVoice(env, name) {
-  switch (process.platform) {
-    case 'darwin':
-      return macSay.createNamed(env, name);
-    case 'win32':
-      return windowsSapi.createNamed(env, name);
+      return windowsSapi.create(env, name);
     default:
       return null;
   }
@@ -164,4 +150,4 @@ async function chooseVoice(env = process.env, prepared = null) {
   return (await voice.isAvailable()) ? new EngineVoiceWithFallback(voice, osVoice) : osVoice;
 }
 
-module.exports = { getOsVoice, namedOsVoice, listOsVoices, chosenEngine, prepareVoice, chooseVoice };
+module.exports = { getOsVoice, listOsVoices, chosenEngine, prepareVoice, chooseVoice };
