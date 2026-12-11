@@ -13,8 +13,9 @@
  * AivisHub の声は、声の一覧 → スタイルの一覧（hubViewRows()）→ ライセンスの画面（hubLicenseRows()）の順に、同じ窓の中身を切り替える。
  * Esc で 1 つ前に戻る（backOf()）。ライセンスの画面の全文は、Markdown の記号を読める形に直し（licenseLines()）、ターミナルでは、句読点が
  * 行の頭に来ないように折り返す（wrapSpans()）。使うときに守る条件のある声には「条件あり」を出す（hasConditions()）。
- * ライセンスの画面で Enter を押すと、係に install を送り（installRequest()。送れるかは canStartInstall()）、同じ画面の上に、段ごとの
- * 状態の行を出す（installLines()。状態の行は英語の短い形と印。.claude/CLAUDE.md の「画面に出す文」）。DL している途中は Esc で
+ * ライセンスの画面で Enter を押すと、係に install を送り（installRequest()。送れるかは canStartInstall()）、見出しのすぐ下に、段ごとの
+ * 状態の行を出す（installLines()。状態の行は英語の短い形と印。.claude/CLAUDE.md の「画面に出す文」）。見出し、状態の行、中身の塊の間には
+ * 空行を 1 行入れる（headLines()）。DL している途中は Esc で
  * 取り消せる（canCancelInstall()）。入れ終えたら、エンジンの声のスタイルの一覧に移り、取り消した、失敗したときは、ライセンスの画面のまま
  * 結果の行を出す（installOutcome()）
  * mod は、描く・キー・焦点・係とのやり取りだけを持ち、ここを呼ぶ。ui.key は claude plugin test の道具から起こせないので、
@@ -804,7 +805,7 @@ function currentStep(text: string): StatusLine {
 
 /**
  * 声を入れる処理の、一覧の上に出す状態の行（英語の短い形と印。かっこの中と notes は日本語）。入れている途中は、段ごとに 1 行ずつ出し、
- * 終わった段に ✔、今の段に回る印を付ける。終わったら、結果の 1 行（入れ終えたら緑、取り消したら薄い字、失敗したら赤）と、その下に notes
+ * 終わった段に ✔、今の段に回る印を付ける。終わったら、結果の 1 行（入れ終えたら緑、取り消したときと失敗したときは赤）と、その下に notes
  *   ⠋ Downloading 120 MB / 251 MB
  *   ✔ Downloaded 251 MB
  *   ✔ Verified checksum
@@ -824,7 +825,7 @@ export function installLines(install: PaneInstall): StatusLine[] {
     case 'installed':
       return [{ mark: DONE_MARK, text: `Installed ${install.name} (Enter to select)`, tone: 'success' }, ...install.notes.map(plainLine)]
     case 'cancelled':
-      return [{ mark: FAIL_MARK, text: 'Cancelled', tone: 'dim' }, ...install.notes.map(plainLine)]
+      return [{ mark: FAIL_MARK, text: 'Cancelled', tone: 'error' }, ...install.notes.map(plainLine)]
     case 'failed': {
       const label = INSTALL_FAILURE_LABELS[install.reason] ?? INSTALL_FAILED_LABEL
       return [{ mark: FAIL_MARK, text: `${label} (${install.message})`, tone: 'error' }, ...install.notes.map(plainLine)]
@@ -1200,7 +1201,7 @@ function focusTarget(rows: readonly Row[], view: PaneView, focused: string | nul
 
 /**
  * 一覧の上に出す 1 行。mark は行の頭の印（spinner は回る印で、描くときに spinnerFrame() のコマにする。null は印なし）。
- * tone は色（dim は薄い字。ふだんの知らせと、入れている途中の段と、取り消したとき。success は緑、error は赤）
+ * tone は色（dim は薄い字。ふだんの知らせと、入れている途中の段。success は緑で、入れ終えたとき。error は赤で、取り消したときと失敗したとき）
  */
 export type StatusLine = { mark: typeof DONE_MARK | typeof FAIL_MARK | 'spinner' | null; text: string; tone: 'dim' | 'success' | 'error' }
 
@@ -1215,13 +1216,38 @@ export function statusLineText(line: StatusLine, tick: number): string {
   return `${line.mark === 'spinner' ? spinnerFrame(tick) : line.mark} ${line.text}`
 }
 
+/**
+ * 一覧より上に描く 1 行（上から順に描く）。title は見出し（太字）、status は状態の行、blank は塊の間の空行
+ */
+export type HeadLine = { kind: 'title'; text: string } | { kind: 'status'; line: StatusLine } | { kind: 'blank' }
+
+/**
+ * 一覧より上の行。見出しの塊と、状態の行の塊（声を入れる段ごとの行と結果。塊の中には空行を入れない）を、この順に並べ、塊と塊の間と、
+ * 最後の塊と中身（検索欄と一覧の行）の間に、空行を 1 行入れる。見出しも状態の行もなければ空（キャラクターの一覧は、検索欄から始まる）。
+ * 見出しのない一覧（キャラクターの一覧）に状態の行があるときは、状態の行の塊から始める
+ */
+export function headLines(title: string | null, status: readonly StatusLine[]): HeadLine[] {
+  const blocks: HeadLine[][] = [
+    ...(title === null ? [] : [[{ kind: 'title' as const, text: title }]]),
+    ...(status.length === 0 ? [] : [status.map(line => ({ kind: 'status' as const, line }))]),
+  ]
+  return blocks.flatMap((block): HeadLine[] => [...block, { kind: 'blank' }])
+}
+
+/** 声を入れる処理の状態の行（見出しのすぐ下の塊に出す。入れていない、結果を消したあとは空） */
+function installStatus(state: PaneState): StatusLine[] {
+  return state.install === null ? [] : installLines(state.install)
+}
+
 /** 描く形（ui.render がそのまま描く） */
 export type PaneLayout = {
-  /** 一番上の見出し（viewTitle()。検索欄より上に描く）。キャラクターの一覧では null */
+  /** 一番上の見出し（viewTitle()）。キャラクターの一覧では null。描くのは head の title */
   title: string | null
+  /** 一覧より上に描く行（見出し、状態の行、塊の間の空行。headLines()）。検索欄より上に描く */
+  head: HeadLine[]
   /** 一覧の上の検索欄（searchOf()。キャラクターの一覧では一番上、スタイルの一覧では見出しの下に描く）。ない一覧（ライセンスの画面）では null */
   search: SearchField | null
-  /** 一覧の上に出す 1 行ずつの知らせ（印と色。statusLineText() で描く） */
+  /** 検索欄と一覧の行の間に出す 1 行ずつの知らせ（読み込み中、係のエラー、オフ、見つからないなど。声を入れる処理の状態の行は head に出す） */
   lines: StatusLine[]
   /** 一覧の全部の行（全部を描く。ターミナルでは、Claude Code がスクロールする Box に入れる） */
   rows: Row[]
@@ -1241,8 +1267,10 @@ export function paneLayout(state: PaneState, list: PickerList | null, terminal: 
   const search = searchOf(state)
   const rows = viewRows(state, list, terminal)
   const focusKeys = rows.filter(isFocusRow).map(row => row.key)
+  const title = viewTitle(view)
   return {
-    title: viewTitle(view),
+    title,
+    head: headLines(title, installStatus(state)),
     search,
     lines: statusLines(state, list, rows),
     rows,
@@ -1286,7 +1314,8 @@ export function viewRows(state: PaneState, list: PickerList | null, terminal: bo
 }
 
 /**
- * 一覧の上に出す知らせ（読み込み中、オフ、係のエラー、絞り込んで何もない、AivisHub の一覧のこと、声を入れている途中の進み具合）
+ * 検索欄と一覧の行の間に出す知らせ（読み込み中、オフ、係のエラー、絞り込んで何もない、AivisHub の一覧のこと）。声を入れる処理の状態の行は、
+ * ここでなく、見出しのすぐ下の塊に出す（installStatus()、headLines()）
  */
 function statusLines(state: PaneState, list: PickerList | null, rows: readonly Row[]): StatusLine[] {
   const lines: StatusLine[] = []
@@ -1303,7 +1332,6 @@ function statusLines(state: PaneState, list: PickerList | null, rows: readonly R
   // 絞り込んで、当てはまる行（声かスタイル。‹ 戻る は数えない）が 1 つもない
   const search = searchOf(state)
   if (search !== null && search.value.trim() !== '' && !rows.some(row => isFocusRow(row) && row.kind !== 'back')) lines.push(plainLine('見つからない'))
-  if (state.install !== null) lines.push(...installLines(state.install))
   return lines
 }
 
@@ -1404,6 +1432,8 @@ export function contentColumns(state: PaneState, list: PickerList | null): numbe
     SEARCH_PLACEHOLDER,
     STYLE_SEARCH_PLACEHOLDER,
     ...statusLines({ ...state, view: { kind: 'characters' }, query: '' }, list, characters).map(line => statusLineText(line, 0)),
+    // 声を入れる処理の状態の行（見出しのすぐ下に出す。どの一覧でも同じ行）
+    ...installStatus(state).map(line => statusLineText(line, 0)),
     footer({ kind: 'characters' }, 'speaker', false, true, 'open'),
     footer({ kind: 'characters' }, 'os', false, true, 'open'),
     footer({ kind: 'styles', engine: '', speakerKey: '', speakerName: '' }, 'style', false, true, 'open'),

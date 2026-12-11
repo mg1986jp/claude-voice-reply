@@ -122,7 +122,7 @@ import {
   withSearch,
   wrapSpans,
 } from './voice-pane-logic'
-import type { Answer, FocusRow, LicenseSpan, NearbyRequest, PreviewRequest, Row, SearchEdit, SearchField } from './voice-pane-logic'
+import type { Answer, FocusRow, HeadLine, LicenseSpan, NearbyRequest, PreviewRequest, Row, SearchEdit, SearchField, StatusLine } from './voice-pane-logic'
 
 /**
  * 受けるコマンド（プラグインのスキル。mod が足すコマンドの名前には「:」を使えないため、スキルの名前を先に受ける）。
@@ -435,14 +435,33 @@ export const register: Register = on => {
       }
     }
 
+    // 知らせと状態の行。色は、入れ終えたら緑、取り消したときと失敗したときは赤、ほかは薄い字（色の出ない画面でも、行の頭の ✔ と ✖ で分かる）
+    const statusText = (line: StatusLine) => (
+      <Text dimColor={line.tone === 'dim'} color={line.tone === 'dim' ? undefined : line.tone} wrap="truncate-end">
+        {statusLineText(line, tick)}
+      </Text>
+    )
+    // 一覧より上の行（見出し、状態の行、塊の間の空行。headLines()）
+    const headLine = (line: HeadLine) => {
+      switch (line.kind) {
+        case 'title':
+          return (
+            <Text bold wrap="truncate-end">
+              {line.text}
+            </Text>
+          )
+        case 'status':
+          return statusText(line.line)
+        case 'blank':
+          return <Text>{BLANK_LINE}</Text>
+      }
+    }
+
     return (
       <Box flexDirection="column">
-        {/* 見出し（名前）、検索欄の順。スタイルの一覧では、どの声でも、この 2 つが同じ位置に来る（キャラクターの一覧は見出しがない） */}
-        {layout.title !== null ? (
-          <Text bold wrap="truncate-end">
-            {layout.title}
-          </Text>
-        ) : null}
+        {/* 見出し（名前）、状態の行、検索欄の順に、塊の間に空行を入れて描く。スタイルの一覧では、どの声でも同じ作りになる
+            （キャラクターの一覧は見出しがない） */}
+        {layout.head.map(headLine)}
         {layout.search !== null ? (
           <Input
             key={SEARCH_KEY}
@@ -453,12 +472,7 @@ export const register: Register = on => {
             onSubmit={value => submitQuery($, value)}
           />
         ) : null}
-        {/* 知らせと状態の行。色は、入れ終えたら緑、失敗したら赤、ほかは薄い字（色の出ない画面でも、行の頭の ✔ と ✖ で分かる） */}
-        {layout.lines.map(line => (
-          <Text dimColor={line.tone === 'dim'} color={line.tone === 'dim' ? undefined : line.tone} wrap="truncate-end">
-            {statusLineText(line, tick)}
-          </Text>
-        ))}
+        {layout.lines.map(statusText)}
         {/* 一覧だけをスクロールさせる（ターミナルだけ。ほかの画面は木の全体をスクロールする）。高さは付けない（ほかの行が残した分を使う） */}
         <Box overflowY="scroll" flexDirection="column">
           {layout.rows.map(drawRow)}
