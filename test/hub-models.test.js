@@ -149,6 +149,25 @@ test('loadHubModels: models.json を書けなくても、取った一覧を使�
   assert.deepEqual(fs.readdirSync(hubDir), [], 'models.json も、別の名前のファイルも残らない');
 });
 
+test('loadHubModels: models.json を書けず、書くときの別の名前のファイルも消せない（hubDir の親が普通のファイルのときなど）ときも、取った一覧を使う（取れなかったことにしない）', async (t) => {
+  const hub = await startFakeAivisHub(t, { models: [raw(1)] });
+  const hubDir = path.join(h.makeWorkDir(t), 'hub');
+  const temp = `${cacheFile(hubDir)}.${process.pid}.tmp`;
+  const restoreRename = h.hookFs('renameSync', { [temp]: { other: h.throws('EACCES') } });
+  const restoreRm = h.hookFs('rmSync', { [temp]: { other: h.throws('ENOTDIR') } });
+  t.after(restoreRename);
+  t.after(restoreRm);
+  assert.deepEqual(await loadHubModels(hubDir, { apiUrl: hub.apiUrl, pageSize: 30 }, FETCHED_AT), { models: [kept(1)], line: null });
+  assert.equal(restoreRm.counts[temp], 1, '消そうとした');
+  restoreRename();
+  restoreRm();
+
+  // 本当に、hubDir の親が普通のファイルのとき
+  const dir = h.makeWorkDir(t);
+  fs.writeFileSync(path.join(dir, 'file'), '');
+  assert.deepEqual(await loadHubModels(path.join(dir, 'file', 'hub'), { apiUrl: hub.apiUrl, pageSize: 30 }, FETCHED_AT), { models: [kept(1)], line: null });
+});
+
 test('loadHubModels: AivisHub の答えを、取っておく形にする（AIVMX のファイルがないモデルは除く。話者が 2 人以上なら「話者／スタイル」。試し聞きの音声は https の最初のものだけ。DL された回数は 0 以上の整数だけ）', async (t) => {
   const aivmx = { model_type: 'AIVMX', file_size: 123, version: '2.0.0', license_type: 'Custom', license_text: '# 全文' };
   const models = [

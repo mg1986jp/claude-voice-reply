@@ -784,6 +784,24 @@ test('licenseLines と lineText: ライセンスの全文の Markdown の記号�
   assert.equal(L.lineText({ spans: [{ text: '太字', bold: true }, { text: 'ふつう', bold: false }] }), '太字ふつう');
 });
 
+test('licenseLines: URL（<URL>、リンクの URL、そのまま書いた URL）とコードの中の文字は、太字などの記号として読まない（全文の言葉を変えない）', () => {
+  // [説明, 全文の 1 行, 直した行]
+  const cases = [
+    ['<URL> の中の __', '<https://example.com/a__b>', 'https://example.com/a__b'],
+    ['コードの中の __ と **', '`a__b` と `**c**`', 'a__b と **c**'],
+    ['リンクの URL の中の __（文字は飾りを読む）', '[**リンク**](https://example.com/c__d)', '<b>リンク</b> (https://example.com/c__d)'],
+    ['文字が URL と同じリンク', '[https://example.com/c__d](https://example.com/c__d)', 'https://example.com/c__d'],
+    ['そのまま書いた URL の中の __ と ~~ と *', 'https://example.com/e__f~~g~~h*i*j を見る', 'https://example.com/e__f~~g~~h*i*j を見る'],
+    ['太字の URL（終わりの ** は URL に含めない）', '**https://example.com/x__y**', '<b>https://example.com/x__y</b>'],
+    ['かっこと句読点は URL に含めない', '(https://example.com/g__h)。__太字__', '(https://example.com/g__h)。<b>太字</b>'],
+    ['コードの中のリンクは、リンクとして読まない', '`[x](https://example.com/a__b)`', '[x](https://example.com/a__b)'],
+    ['見出しの中の URL', '# 見出し https://example.com/a__b', '<b>見出し https://example.com/a__b</b>'],
+    ['URL の外の飾りは、今までどおり読む', 'https://example.com/a と __太字__ と ~~消し~~', 'https://example.com/a と <b>太字</b> と 消し'],
+    ['行に印の文字（私用領域の文字）があっても、取り違えない', '\ue0000\ue000 `a__b` \ue000\ue0001\ue000\ue000', '\ue0000\ue000 a__b \ue000\ue0001\ue000\ue000'],
+  ];
+  for (const [label, line, expected] of cases) assert.deepEqual(marked(L.licenseLines(line)), [expected], label);
+});
+
 /** 折り返した行の文字（太字かどうかを除く） */
 const wrapped = (text, columns) => L.wrapSpans([{ text, bold: false }], columns).map((line) => line.map((span) => span.text).join(''));
 

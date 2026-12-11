@@ -13,7 +13,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
-const { startFakeAivisHub, fail } = require('./fixtures/fake-aivishub');
+const { startFakeAivisHub, fail, trickle } = require('./fixtures/fake-aivishub');
 const { closedUrl } = require('./fixtures/fake-engine');
 const { isPlayableSample, SampleAudio } = require('../scripts/hub/sample-audio');
 
@@ -91,4 +91,40 @@ test('SampleAudio: 落とせない（2xx でない、つながらない）、空
   restore();
   assert.equal(fs.existsSync(temp), false, '書くときの別の名前のファイルは消す');
   assert.equal(audio.has(url), false);
+});
+
+test('SampleAudio: 大きさは受け取りながら数え、上限（20 MiB）を超えたら、そこで受け取りをやめて null を返す（全部を受け取ってから捨てない）', async (t) => {
+  const MiB = 1024 * 1024;
+  const stats = { sent: 0, closed: false };
+  const total = 64 * MiB;
+  const hub = await startFakeAivisHub(t, { plan: { '/samples/huge.wav': trickle({ chunk: MiB, total, stats }) } });
+  const hubDir = path.join(h.makeWorkDir(t), 'hub');
+  const audio = new SampleAudio(hubDir);
+  const url = `${hub.url}/samples/huge.wav`;
+  assert.equal(await audio.file(url), null);
+  assert.equal(audio.has(url), false, '取っておかない');
+  // 偽の AivisHub は、受け手が読むのに合わせて書くので、受け手がつなぎを切ったら、そこで書くのをやめる
+  await h.waitFor(() => stats.closed, 10 * 1000, '受け手がつなぎを切る');
+  assert.ok(stats.sent > MAX_BYTES && stats.sent < total, `上限を超えたところで切った（偽の AivisHub が書いたのは ${stats.sent} バイト。全部は ${total} バイト）`);
+  assert.equal(fs.existsSync(path.join(hubDir, 'samples')), false, '書くフォルダも作らない');
+});
+
+test('SampleAudio: 書けず、書くときの別の名前のファイルも消せない（取っておくフォルダの親が普通のファイルのときなど）ときも、reject せずに null を返す', async (t) => {
+  const hub = await startFakeAivisHub(t, { samples: { '/samples/a.wav': Buffer.from('SAMPLE:a') } });
+  const url = `${hub.url}/samples/a.wav`;
+  const hubDir = path.join(h.makeWorkDir(t), 'hub');
+  const temp = `${keptPath(hubDir, url, '.wav')}.${process.pid}.tmp`;
+  const restoreRename = h.hookFs('renameSync', { [temp]: { other: h.throws('EACCES') } });
+  const restoreRm = h.hookFs('rmSync', { [temp]: { other: h.throws('ENOTDIR') } });
+  t.after(restoreRename);
+  t.after(restoreRm);
+  assert.equal(await new SampleAudio(hubDir).file(url), null, '消すのに失敗しても null');
+  assert.equal(restoreRm.counts[temp], 1, '消そうとした');
+  restoreRename();
+  restoreRm();
+
+  // 本当に、取っておくフォルダの親が普通のファイルのとき
+  const dir = h.makeWorkDir(t);
+  fs.writeFileSync(path.join(dir, 'file'), '');
+  assert.equal(await new SampleAudio(path.join(dir, 'file', 'hub')).file(url), null);
 });

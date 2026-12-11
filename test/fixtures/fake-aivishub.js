@@ -12,6 +12,10 @@
  *   plan     path ごとの応え方。表にない path は、上のとおりに返す
  *            { [path]: fail(500) }   その status で失敗を返す
  *            { [path]: body(value) } 200 で、value を JSON にして返す（答えの形が違うとき）
+ *            { [path]: trickle({ chunk, total, stats }) }  200 で、中身を chunk バイトずつ、受け手が読むのに合わせて（受け手の読みが
+ *                                    追いつくのを待ってから次を書く）、合わせて total バイトまで返す（Content-Length は付けない）。
+ *                                    受け手が途中でつなぎを切ったら、そこで返すのをやめる。返した大きさを stats.sent に、つなぎが
+ *                                    閉じたら stats.closed に true を書く
  *
  * テストでは、AivisHub の本物の場所（https://api.aivis-project.com、https://assets.aivis-project.com）への要求を、fetch の行き先を
  * 差し替えて、ここに届ける（test/fixtures/route-fetch.js）。本物の AivisHub にはつながない（test/fixtures/no-real-engine.js が止める）。
@@ -31,6 +35,24 @@ const fail = (status) => ({ res }) => res.writeHead(status).end('injected failur
 const body = (value) => ({ res }) => {
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(value));
+};
+
+/** plan に入れる応え: 中身を少しずつ返す（上の説明） */
+const trickle = ({ chunk, total, stats }) => async ({ res }) => {
+  res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+  const piece = Buffer.alloc(chunk, 1);
+  // events.once() は 'error' で reject するので、使わない（待っていない間の reject を残さない）
+  const eventOf = (name) => new Promise((resolve) => res.once(name, resolve));
+  const closed = eventOf('close');
+  closed.then(() => {
+    stats.closed = true;
+  });
+  while (stats.sent < total && !res.destroyed) {
+    stats.sent += chunk;
+    // 書いた分を受け手が読みきるか、つなぎが切れるまで待つ
+    await lookup({ false: () => Promise.race([eventOf('drain'), closed]) }, String(res.write(piece)), () => Promise.resolve())();
+  }
+  res.end();
 };
 
 /** 一覧の API の応え: limit 件ずつに分けたうちの page ページ目 */
@@ -94,4 +116,4 @@ function hubModel({ uuid, name, downloads = 0, speakers = [], file = {}, categor
   };
 }
 
-module.exports = { startFakeAivisHub, hubModel, fail, body, SEARCH_PATH };
+module.exports = { startFakeAivisHub, hubModel, fail, body, trickle, SEARCH_PATH };
