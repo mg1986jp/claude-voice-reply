@@ -215,17 +215,17 @@ test('listJapaneseVoices() は、一覧を取れなかったとき（PowerShell 
   assert.equal(await windowsSapi.listJapaneseVoices(), null);
 });
 
-test('createNamed() は、渡した名前の声にする（外した VOICE_REPLY_WIN_VOICE を書いても見ない）。速さは VOICE_REPLY_OS_SPEED の倍率で決める', async () => {
+test('create() に名前を渡すと（声を選ぶ画面の試し聞き）、その名前の声にする（外した VOICE_REPLY_WIN_VOICE を書いても見ない）。速さは VOICE_REPLY_OS_SPEED の倍率で決める', async () => {
   finishOnInput();
   const env = { VOICE_REPLY_WIN_VOICE: 'Microsoft Ayumi Desktop', VOICE_REPLY_OS_SPEED: '1.0' };
-  assert.deepEqual(await sapiSettings(windowsSapi.createNamed(env, 'Microsoft Haruka Desktop')), ['Microsoft Haruka Desktop', '1']);
+  assert.deepEqual(await sapiSettings(windowsSapi.create(env, 'Microsoft Haruka Desktop')), ['Microsoft Haruka Desktop', '1']);
 });
 
 test('render() は、読み上げと同じスクリプトを、WAV のパス（VOICE_REPLY_SAPI_OUTPUT）を付けて起動し、鳴らさずに書く。speak() は VOICE_REPLY_SAPI_OUTPUT を空にして鳴らす', async () => {
   finishOnInput();
   fake.spawned.length = 0;
   const signal = new AbortController().signal;
-  const voice = windowsSapi.createNamed({ VOICE_REPLY_OS_SPEED: '1.0' }, 'Microsoft Haruka Desktop');
+  const voice = windowsSapi.create({ VOICE_REPLY_OS_SPEED: '1.0' }, 'Microsoft Haruka Desktop');
   assert.equal(await voice.render('こんにちは、Harukaです。', 'C:\\preview\\0.wav', signal), true);
   await voice.speak('読みます。');
   const [rendering, speaking] = fake.spawned;
@@ -261,7 +261,7 @@ test('render() は、書けなかったとき（0 以外で終わった）、起
     const controller = new AbortController();
     fake.spawned.length = 0;
     fake.onSpawn = (child) => behavior(child, controller);
-    assert.equal(await windowsSapi.createNamed({}, 'Microsoft Haruka Desktop').render('読みます。', 'C:\\preview\\0.wav', controller.signal), false, label);
+    assert.equal(await windowsSapi.create({}, 'Microsoft Haruka Desktop').render('読みます。', 'C:\\preview\\0.wav', controller.signal), false, label);
     assert.deepEqual(fake.spawned[0].kills, kills, label);
   }
 });

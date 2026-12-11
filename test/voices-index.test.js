@@ -24,7 +24,7 @@ setPlatform('darwin');
 const fake = require('./fixtures/fake-spawn').install();
 const osascript = require('./fixtures/fake-osascript');
 // spawn を差し替えたあとに読み込む（声と再生のモジュールは、読み込んだ時点で spawn を受け取る）
-const { getOsVoice, namedOsVoice, listOsVoices, chooseVoice, prepareVoice } = require('../scripts/voices');
+const { getOsVoice, listOsVoices, chooseVoice, prepareVoice } = require('../scripts/voices');
 const { WIN_POWERSHELL } = require('../scripts/lib/windows');
 const { makeDataDir, startFakeKeeper, ANSWER, macRoutes, routeSockets } = require('./fixtures/keeper-env');
 const { findEngine } = require('../scripts/engines/catalog');
@@ -334,9 +334,9 @@ test('prepareVoice() は、使う声のエンジンでない見張り役に rele
   }
 });
 
-test('namedOsVoice() と listOsVoices() は、OS ごとの声を使う（Mac は say、Windows は SAPI の声）。読み上げが動かない OS では null', async (t) => {
+test('名前を渡した getOsVoice()（声を選ぶ画面の試し聞き）と listOsVoices() は、OS ごとの声を使う（Mac は say、Windows は SAPI の声）。読み上げが動かない OS では null', async (t) => {
   t.after(() => setPlatform('darwin'));
-  // [OS, namedOsVoice() の声の種類, 声の一覧を出すコマンド, そのコマンドの出力, listOsVoices() が返す声]
+  // [OS, 名前を渡した getOsVoice() の声の種類, 声の一覧を出すコマンド, そのコマンドの出力, listOsVoices() が返す声]
   const cases = [
     ['darwin', 'MacSay', 'say', 'Kyoko               ja_JP    # こんにちは\n', { name: 'Kyoko', displayName: 'Kyoko', spokenName: 'Kyoko' }],
     [
@@ -355,13 +355,28 @@ test('namedOsVoice() と listOsVoices() は、OS ごとの声を使う（Mac は
         setImmediate(() => child.finish(0));
       }),
     });
-    assert.equal(nameOf(namedOsVoice({}, listed.name)), voiceName, platform);
+    assert.equal(nameOf(getOsVoice({}, listed.name)), voiceName, platform);
     assert.deepEqual(await listOsVoices(), [listed], platform);
     assert.deepEqual(spawnedBy(command).length, 1, platform);
   }
   setPlatform('linux');
   resetSpawn({});
-  assert.equal(namedOsVoice({}, 'Kyoko'), null);
+  assert.equal(getOsVoice({}, 'Kyoko'), null);
   assert.equal(await listOsVoices(), null);
   assert.deepEqual(fake.spawned, [], 'コマンドを起動しない');
+});
+
+test('声を選ぶ画面の試し聞き（getOsVoice() に名前を渡して render() で書く）で、名前が空なら、OS ごとの初期の声で書く', async (t) => {
+  t.after(() => setPlatform('darwin'));
+  // [OS, 書くコマンド, 書いた声（say は -v の次の引数、SAPI は環境変数 VOICE_REPLY_SAPI_VOICE）, 初期の声]
+  const cases = [
+    ['darwin', 'say', (child) => child.args[1], 'Kyoko'],
+    ['win32', WIN_POWERSHELL, (child) => child.options.env.VOICE_REPLY_SAPI_VOICE, 'Microsoft Haruka Desktop'],
+  ];
+  for (const [platform, command, writtenVoice, defaultVoice] of cases) {
+    setPlatform(platform);
+    resetSpawn({ [command]: (child) => child.once('input-end', () => finishSoon(child)) });
+    assert.equal(await getOsVoice({}, '').render('こんにちは。', 'preview/0.wav'), true, platform);
+    assert.deepEqual(spawnedBy(command).map(writtenVoice), [defaultVoice], platform);
+  }
 });

@@ -187,17 +187,17 @@ test('listJapaneseVoices() は、一覧を取れなかったとき（say が 0 �
   assert.equal(await macSay.listJapaneseVoices(), null);
 });
 
-test('createNamed() は、渡した名前の声にする（外した VOICE_REPLY_MAC_VOICE を書いても見ない）。速さは VOICE_REPLY_OS_SPEED の倍率で決める', async () => {
+test('create() に名前を渡すと（声を選ぶ画面の試し聞き）、その名前の声にする（外した VOICE_REPLY_MAC_VOICE を書いても見ない）。速さは VOICE_REPLY_OS_SPEED の倍率で決める', async () => {
   finishOnInput();
   const env = { VOICE_REPLY_MAC_VOICE: 'Otoya', VOICE_REPLY_OS_SPEED: '1.0' };
-  assert.deepEqual(await sayArgs(macSay.createNamed(env, 'Kyoko (Enhanced)')), ['-v', 'Kyoko (Enhanced)', '-r', '185']);
+  assert.deepEqual(await sayArgs(macSay.create(env, 'Kyoko (Enhanced)')), ['-v', 'Kyoko (Enhanced)', '-r', '185']);
 });
 
 test('render() は、鳴らさずに、読み上げと同じ声と速さで say -o で WAV に書く（データの形は LEI16）。文は標準入力で渡し、signal を say に渡す', async () => {
   finishOnInput();
   fake.spawned.length = 0;
   const signal = new AbortController().signal;
-  const voice = macSay.createNamed({ VOICE_REPLY_OS_SPEED: '1.0' }, 'Kyoko');
+  const voice = macSay.create({ VOICE_REPLY_OS_SPEED: '1.0' }, 'Kyoko');
   assert.equal(await voice.render('こんにちは、Kyokoです。', '/tmp/preview/0.wav', signal), true);
   const [child] = fake.spawned;
   assert.deepEqual([child.command, child.args], ['say', ['-v', 'Kyoko', '-r', '185', '-o', '/tmp/preview/0.wav', '--data-format=LEI16']]);
@@ -224,7 +224,7 @@ test('render() は、書けなかったとき（0 以外で終わった）、起
     const controller = new AbortController();
     fake.spawned.length = 0;
     fake.onSpawn = (child) => behavior(child, controller);
-    assert.equal(await macSay.createNamed({}, 'Kyoko').render('読みます。', '/tmp/preview/0.wav', controller.signal), false, label);
+    assert.equal(await macSay.create({}, 'Kyoko').render('読みます。', '/tmp/preview/0.wav', controller.signal), false, label);
     assert.deepEqual(fake.spawned[0].kills, kills, label);
   }
 });
