@@ -193,6 +193,8 @@ const LICENSE_KEY_ACTIONS: Readonly<Record<string, string>> = {
  *   <URL>、`コード`、*斜体*、~~消し線~~  記号を消す（斜体と消し線は、太字にしない）
  *   \\* などのエスケープ             記号の文字そのものに戻してから読む（\\*\\* を ** として読む。全文の中で、太字の記号が
  *                                    エスケープされたまま書かれていることがあるため。2026-12-11 の kuroike ai）
+ * URL（<URL>、リンクの URL、そのまま書いた URL）とコードの中の文字は、飾りの記号として読まない（a__b の __ を太字の記号として消さない。
+ * 全文の言葉を変えないため。inlineSpans()）。
  * 記号を消して空になった行は詰め、空の行が続くときは 1 つにまとめ、頭と終わりの空の行は消す。行の頭の見えない文字（ゼロ幅の空白）も消す。
  * HTML のタグと表（| で区切った行）は、AivisHub の全文（2026-12-11 の 28 件）になかったので、そのまま出す
  */
@@ -227,6 +229,15 @@ const STRIKE = /~~([^~]+)~~/g
 const ITALIC = /\*(?=\S)([^*]*?\S)\*/g
 /** 太字の記号 */
 const BOLD_MARK = /\*\*|__/
+/**
+ * そのまま書いた URL（英数字と記号の続き。かなや漢字、空白、< > で終わる）。終わりの句読点、閉じかっこ、飾りの記号（URL_TAIL）は、
+ * 文の続きか飾りとして読み、URL に含めない（「(https://…)」の閉じかっこ、「**https://…**」の太字の記号）
+ */
+const BARE_URL = /(?:https?|mailto):[!#-;=?-~]+/g
+/** URL の終わりに続く、URL に含めない文字（上の説明） */
+const URL_TAIL = /[?!.,:;*_~'")\]]+$/
+/** URL とコードを守る間、その文字の代わりに置く印の文字（私用領域の文字。行にこの文字があれば、行に出てこない長さまで重ねる） */
+const LITERAL_MARK = '\ue000'
 /** 箇条書きの記号の代わり */
 const BULLET_MARK = '・'
 /** 引用の記号の代わり */
@@ -234,13 +245,28 @@ const QUOTE_INDENT = '  '
 
 type Parsed = { spans: LicenseSpan[]; isHeading: boolean }
 
-/** リンクなどの記号を消す（太字の記号は残す。spansOf() で読む） */
-function plainInline(text: string): string {
-  return text
-    .replace(LINK, (_, label: string, url: string) => (label === '' || label === url ? url : `${label} (${url})`))
-    .replace(AUTOLINK, '$1')
-    .replace(CODE, '$1')
+/**
+ * 1 行の中の飾り（`コード`、<URL>、リンク、~~消し線~~、太字、斜体）を読んで、太字とそうでない所に分ける。URL とコードの中の文字は、
+ * 飾りの記号として読まないよう、先に印（LITERAL_MARK と番号）に置き換えてから飾りを読み、あとで元の文字に戻す。
+ * 印は記号（* と _ と ~）を含まないので、飾りを読む間に切られたり消されたりしない
+ */
+function inlineSpans(text: string, bold: boolean): LicenseSpan[] {
+  let mark = LITERAL_MARK
+  while (text.includes(mark)) mark += LITERAL_MARK
+  const literals: string[] = []
+  const keep = (literal: string) => `${mark}${literals.push(literal) - 1}${mark}`
+  const plain = text
+    .replace(CODE, (_, code: string) => keep(code))
+    .replace(AUTOLINK, (_, url: string) => keep(url))
+    .replace(LINK, (_, label: string, url: string) => (label === '' || label === url ? keep(url) : `${label} (${keep(url)})`))
+    .replace(BARE_URL, url => {
+      const core = url.replace(URL_TAIL, '')
+      return `${keep(core)}${url.slice(core.length)}`
+    })
     .replace(STRIKE, '$1')
+  const token = new RegExp(`${mark}(\\d+)${mark}`, 'g')
+  // 印は、守った文字の数だけ作り、行にほかの印はないので、番号の文字はいつもある
+  return spansOf(plain, bold).map(span => ({ ...span, text: span.text.replace(token, (_, index: string) => String(literals[Number(index)])) }))
 }
 
 /** ** と __ で区切って、太字とそうでない所に分ける。対になっていない記号は消す。空の切れ端は除く */
@@ -259,7 +285,7 @@ function parseLine(raw: string): Parsed | null {
   if (RULE.test(line)) return null
   const heading = HEADING.exec(line)
   if (heading !== null) {
-    const spans = spansOf(plainInline(heading[1] ?? ''), true)
+    const spans = inlineSpans(heading[1] ?? '', true)
     return spans.length === 0 ? null : { spans, isHeading: true }
   }
   let rest = line
@@ -273,7 +299,7 @@ function parseLine(raw: string): Parsed | null {
     indent += `${bullet[1]}${BULLET_MARK}`
     rest = rest.slice(bullet[0].length)
   }
-  const spans = spansOf(plainInline(rest), false)
+  const spans = inlineSpans(rest, false)
   // 記号を消して空になった行（引用の > だけ、箇条書きの記号だけ、太字の記号だけ）は詰める
   if (spans.every(span => span.text.trim() === '')) return line.trim() === '' ? { spans: [], isHeading: false } : null
   return { spans: indent === '' ? spans : [{ text: indent, bold: false }, ...spans], isHeading: false }
@@ -388,8 +414,8 @@ export function wrapSpans(spans: readonly LicenseSpan[], columns: number): Licen
   let atBreak = false
   for (const unit of wrapUnits(spans, columns)) {
     if (unit.isSpace) {
-      // 折り返した行の頭の空白は捨てる（1 行目の頭の空白は、字下げなので残す）
-      if (line.length === 0 && lines.length > 1) continue
+      // 折り返した行の頭に空白は来ない（折り返した所の空白は carryOver() が捨て、折り返した行は字で始まる）。1 行目の頭の空白は、
+      // 字下げなので残す
       if (widthOf(line) + unit.width > columns) atBreak = true
       line.push(unit)
       continue
@@ -1175,7 +1201,8 @@ function viewColumns(state: PaneState, list: PickerList | null): number[] {
   const whole = { ...state, styleQuery: '' }
   const rows = viewRows(whole, list, true)
   const measured = view.kind === 'hub' ? rows.filter(row => row.kind !== 'text') : rows
-  const texts = [viewTitle(view) ?? '', ...statusLines(whole, list, rows), footer(view, 'hubStyle', false, true, 'open')]
+  // 見出し（この 2 つの画面では、いつも声の名前がある。型の上で null を除く）、知らせ、キーの説明
+  const texts = [viewTitle(view), ...statusLines(whole, list, rows), footer(view, 'hubStyle', false, true, 'open')].filter((text): text is string => text !== null)
   return [...texts.map(displayWidth), ...measured.map(rowColumns)]
 }
 

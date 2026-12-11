@@ -12,7 +12,8 @@
  *   new SampleAudio(hubDir)  hubDir（lib/paths.js の getHubDir()）の下の samples/ に取っておく
  *     has(url)   落として取ってあるか（すぐに鳴らせるか）
  *     file(url)  取ってある音声のパス。なければ落として取っておく（同じ URL を落としている途中なら、それを待つ）。
- *                落とせなかったときは null で resolve する（reject しない）
+ *                落とせなかったとき（大きさが上限を超えたときを含む）は null で resolve する（reject しない）
+ * 大きさの上限（MAX_BYTES）は、受け取りながら数え、超えたら、そこで受け取りをやめる（全部を受け取ってから捨てない）。
  */
 'use strict';
 
@@ -39,6 +40,21 @@ function extensionOf(url) {
   } catch {
     return '';
   }
+}
+
+/**
+ * 応答の中身を、受け取りながら合計の大きさを数えて読む。上限（MAX_BYTES）を超えたら、そこで受け取りをやめて（for await を抜けると、
+ * 中身の流れが止められ、つなぎも切れる）null を返す
+ */
+async function readLimited(response) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of response.body) {
+    bytes += chunk.byteLength;
+    if (bytes > MAX_BYTES) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, bytes);
 }
 
 /** その OS で鳴らせる音声か（ファイルの頭の説明） */
@@ -74,21 +90,25 @@ class SampleAudio {
     return download;
   }
 
-  /** 落として、別の名前で書いてから置き換える。落とせない、大きすぎる、書けないときは null */
+  /** 落として、別の名前で書いてから置き換える。落とせない、大きすぎる、空、書けないときは null（後片付けに失敗しても null） */
   async #download(url) {
     const file = this.#pathOf(url);
     const temp = `${file}.${process.pid}.tmp`;
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
       if (!response.ok) return null;
-      const body = Buffer.from(await response.arrayBuffer());
-      if (body.length === 0 || body.length > MAX_BYTES) return null;
+      const body = await readLimited(response);
+      if (body === null || body.length === 0) return null;
       fs.mkdirSync(this.#dir, { recursive: true });
       fs.writeFileSync(temp, body);
       fs.renameSync(temp, file);
       return file;
     } catch {
-      fs.rmSync(temp, { force: true });
+      try {
+        fs.rmSync(temp, { force: true });
+      } catch {
+        // 書くときの別の名前のファイルを消せなくても（取っておくフォルダの親が普通のファイルのときなど）、null で答える
+      }
       return null;
     }
   }

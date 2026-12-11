@@ -114,7 +114,7 @@ function readCache(file) {
   }
 }
 
-/** 一覧を取っておく（別の名前で書いてから置き換える。書けなくても、取った一覧は使う） */
+/** 一覧を取っておく（別の名前で書いてから置き換える。書けなくても、書くときの別の名前のファイルを消せなくても、取った一覧は使う） */
 function writeCache(file, models, now) {
   const temp = `${file}.${process.pid}.tmp`;
   try {
@@ -122,7 +122,11 @@ function writeCache(file, models, now) {
     fs.writeFileSync(temp, JSON.stringify({ format: CACHE_FORMAT, fetchedAt: new Date(now).toISOString(), models }));
     fs.renameSync(temp, file);
   } catch {
-    fs.rmSync(temp, { force: true });
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      // 消せなくても（hubDir の親が普通のファイルのときなど）、取った一覧を使う（例外を loadHubModels() に返すと、取れなかったことになる）
+    }
   }
 }
 
