@@ -1,5 +1,5 @@
 /**
- * 声を選ぶ画面（hooks/voice-pane.tsx）の型の決まり。係（scripts/voice-picker.js）の答えの形と、画面が $.state に持つ値。
+ * 声を選ぶ画面（hooks/voice-pane.ts）の型の決まり。係（scripts/voice-picker.js）の答えの形と、画面が $.state に持つ値。
  * 係の命令と答えの形は、scripts/voice-picker.js の頭の説明が正本。形を変えたときは、ここと atom の shape の札も合わせて変える
  */
 
@@ -137,7 +137,7 @@ export type PaneState = {
 
 declare module 'claude-code' {
   interface PluginState {
-    /** spin は、見出しと状態の行の頭で回す印の何コマ目か（hooks/voice-pane.tsx の回すタイマーが書く） */
+    /** spin は、見出しと状態の行の頭で回す印の何コマ目か（hooks/voice-pane.ts の回すタイマーが書く） */
     'voice-reply': { pane: Shaped<PaneState>; list: Shaped<PickerList | null>; spin: number }
   }
 }

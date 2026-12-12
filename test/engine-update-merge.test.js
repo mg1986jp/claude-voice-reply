@@ -3,7 +3,7 @@
  *
  * 本物の GitHub にはつながない。API は偽の GitHub の API（fixtures/fake-github-api.js）が返す。
  * プラグインの版は、本物の .claude-plugin/plugin.json の版から作る（テストに版を書くと、版を上げたときに落ちるため。issue #54 と同じ考え）。
- * .github/scripts/ は scripts/ の外なので、カバレッジ（npm run test:coverage）の数には入らない。
+ * .github/scripts/ は、カバレッジ（npm run test:coverage）では測らない（わけは test/measured-files.test.js）。
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く。test/helpers.js）。
  */
 'use strict';
@@ -56,7 +56,7 @@ const botPull = (overrides = {}) => ({
 const jobUrl = (id) => `https://github.com/${REPO}/actions/runs/1/job/${id}`;
 
 /**
- * 8 つのチェック（GitHub Actions のもの）。conclusions と statuses は名前ごとの結果と状態（書かなければ success と completed）、
+ * REQUIRED_CHECKS のチェック（GitHub Actions のもの）。conclusions と statuses は名前ごとの結果と状態（書かなければ success と completed）、
  * omit は除くチェックの名前
  */
 function checksFor({ conclusions = {}, statuses = {}, omit = [] } = {}) {
@@ -82,7 +82,7 @@ const runFor = (overrides = {}) => ({
 });
 
 /**
- * 偽の GitHub の API を立てる。書かなければ、自動の PR が 1 つあり、8 つのチェックがすべて通り、PR のプラグインの版が main より新しい
+ * 偽の GitHub の API を立てる。書かなければ、自動の PR が 1 つあり、チェックがすべて通り、PR のプラグインの版が main より新しい
  */
 async function startApi(t, { pulls = [botPull()], checks = checksFor(), headPlugin = NEXT_PLUGIN_VERSION, basePlugin = PLUGIN_VERSION, refs = [BRANCH], comments = [], failures = {} } = {}) {
   const api = await startFakeGitHubApi(t, {
@@ -111,10 +111,10 @@ const collect = () => {
 };
 
 describe('merge するかの決め方（decideMerge）', () => {
-  test('8 つのチェックが今の先頭ですべて通り、プラグインの版が main より新しければ、merge すると決める。GitHub には何も書かない', async (t) => {
+  test('待つチェックが今の先頭ですべて通り、プラグインの版が main より新しければ、merge すると決める。GitHub には何も書かない', async (t) => {
     const { api, github } = await startApi(t);
     const decision = await decideFor(github);
-    assert.deepEqual(decision, { verdict: VERDICT.merge, reason: `PR #7：8 つのチェックがすべて通り、プラグインの版は ${PLUGIN_VERSION} から ${NEXT_PLUGIN_VERSION} に上がる`, pull: PULL });
+    assert.deepEqual(decision, { verdict: VERDICT.merge, reason: `PR #7：${REQUIRED_CHECKS.length} つのチェックがすべて通り、プラグインの版は ${PLUGIN_VERSION} から ${NEXT_PLUGIN_VERSION} に上がる`, pull: PULL });
     assert.deepEqual(writes(api), []);
     // PR はブランチの名前で探し、チェックは GitHub Actions のものの新しいものだけを読み、plugin.json は PR の先頭と main で読む
     const reads = api.requests.map((request) => [request.path, request.query]);
@@ -183,7 +183,7 @@ describe('merge するかの決め方（decideMerge）', () => {
     assert.equal(api.requests.length, 1);
   });
 
-  test('8 つのうち、終わっていないチェックか、まだないチェックがあれば、何もせずに待つ（落ちたチェックがあっても、すべて終わるまで書かない）', async (t) => {
+  test('待つチェックのうち、終わっていないチェックか、まだないチェックがあれば、何もせずに待つ（落ちたチェックがあっても、すべて終わるまで書かない）', async (t) => {
     const [first, , third] = REQUIRED_CHECKS;
     const last = REQUIRED_CHECKS.at(-1);
     const otherApp = { ...checksFor().at(-1), id: 999, app: { id: ACTIONS_APP_ID + 1 } };
@@ -215,18 +215,19 @@ describe('merge するかの決め方（decideMerge）', () => {
     assert.deepEqual(classifyChecks([passed, rerunning, ...rest]), { pending: [name], failed: [] });
   });
 
-  test('8 つがすべて終わって、成功でないものがあれば、merge せず、落ちたチェックの表をコメントにする（GitHub には書かない）', async (t) => {
-    const conclusions = Object.fromEntries(
-      [['failure', 0], ['timed_out', 1], ['cancelled', 2], ['neutral', 3], ['skipped', 4], ['action_required', 5], ['stale', 6], ['startup_failure', 7]].map(([c, i]) => [REQUIRED_CHECKS[i], c]),
-    );
+  test('待つチェックがすべて終わって、成功でないものがあれば、merge せず、落ちたチェックの表をコメントにする（通ったチェックは載せない。GitHub には書かない）', async (t) => {
+    const unsuccessful = ['failure', 'timed_out', 'cancelled', 'neutral', 'skipped', 'action_required', 'stale', 'startup_failure'];
+    const checks = REQUIRED_CHECKS.slice(0, unsuccessful.length);
+    assert.ok(checks.length < REQUIRED_CHECKS.length, '通ったチェックもある');
+    const conclusions = Object.fromEntries(unsuccessful.map((conclusion, i) => [checks[i], conclusion]));
     const { api, github } = await startApi(t, { checks: checksFor({ conclusions }) });
     const decision = await decideFor(github);
     assert.equal(decision.verdict, VERDICT.failed);
-    assert.equal(decision.reason, `PR #7：通らなかったチェックがある（${REQUIRED_CHECKS.map((name) => `${name}（${conclusions[name]}）`).join('、')}）`);
+    assert.equal(decision.reason, `PR #7：通らなかったチェックがある（${checks.map((name) => `${name}（${conclusions[name]}）`).join('、')}）`);
     assert.deepEqual(decision.pull, PULL);
     const names = ['失敗', '時間切れ', '止められた', '成功でも失敗でもない', '飛ばされた', '承認待ち', '古くなった', 'startup_failure'];
-    const rows = REQUIRED_CHECKS.map((name, i) => `| [${name}](${jobUrl(100 + i)}) | ${names[i]} |`);
-    const failed = REQUIRED_CHECKS.map((name, i) => ({ name, conclusion: conclusions[name], url: jobUrl(100 + i) }));
+    const rows = checks.map((name, i) => `| [${name}](${jobUrl(100 + i)}) | ${names[i]} |`);
+    const failed = checks.map((name, i) => ({ name, conclusion: conclusions[name], url: jobUrl(100 + i) }));
     assert.equal(decision.comment, text.checksFailedComment(HEAD_SHA, failed));
     assert.ok(decision.comment.startsWith(`先頭のコミット ${HEAD_SHA.slice(0, 7)} で、次の確かめが通らなかったので、自動では merge しない。\n\n| 確かめ | 結果 |\n| :- | :- |\n${rows.join('\n')}\n\n`));
     assert.ok(decision.comment.includes('落ちたジョブを動かし直す（Actions の画面の「Re-run failed jobs」）'));
@@ -367,7 +368,7 @@ describe('入り口（auto-merge.js の main）', () => {
     const { api } = await startApi(t);
     const log = collect();
     assert.equal(await main(['check'], envFor(api, dir), log), 0);
-    assert.deepEqual(log.lines, [startLine, `PR #7：8 つのチェックがすべて通り、プラグインの版は ${PLUGIN_VERSION} から ${NEXT_PLUGIN_VERSION} に上がる`]);
+    assert.deepEqual(log.lines, [startLine, `PR #7：${REQUIRED_CHECKS.length} つのチェックがすべて通り、プラグインの版は ${PLUGIN_VERSION} から ${NEXT_PLUGIN_VERSION} に上がる`]);
     assert.equal(fs.readFileSync(path.join(dir, 'output'), 'utf8'), `merge=true\nnumber=7\nsha=${HEAD_SHA}\nbranch=${BRANCH}\n`);
     assert.deepEqual(writes(api), []);
     // 出力の環境変数がなければ、書かない
@@ -470,17 +471,25 @@ describe('確かめのワークフローとの合わせ', () => {
   /** ファイルの頭の「name: （名前）」 */
   const nameOf = (source) => /^name: (\S+)$/m.exec(source)[1];
 
-  test('REQUIRED_CHECKS は、test.yml と real-engine.yml のジョブの名前と matrix から作った 8 つの名前と同じ', () => {
+  /** ジョブの「name: （名前）」（すべて。書いてある順） */
+  const jobNamesOf = (source) => [...source.matchAll(/^ {4}name: (.+)$/gm)].map(([, name]) => name);
+
+  test('REQUIRED_CHECKS は、test.yml と real-engine.yml の、すべてのジョブの名前と matrix から作った名前と同じ', () => {
     const tests = workflow('test.yml');
-    assert.ok(tests.includes('    name: test-coverage (${{ matrix.os }})\n'));
-    const testChecks = includeOf(tests).map((entry) => `test-coverage (${entry.os})`);
+    assert.deepEqual(jobNamesOf(tests), ['test-coverage (${{ matrix.os }})', 'plugin-test']);
+    const testChecks = [...includeOf(tests).map((entry) => `test-coverage (${entry.os})`), 'plugin-test'];
     const real = workflow('real-engine.yml');
-    assert.ok(real.includes('    name: real-engine (${{ matrix.os }}, ${{ matrix.engine }})\n'));
+    assert.deepEqual(jobNamesOf(real), ['real-engine (${{ matrix.os }}, ${{ matrix.engine }})']);
     const crossed = listOf(real, 'os').flatMap((os) => listOf(real, 'engine').map((engine) => `real-engine (${os}, ${engine})`));
     const added = includeOf(real).filter((entry) => Object.hasOwn(entry, 'engine')).map((entry) => `real-engine (${entry.os}, ${entry.engine})`);
     const expected = [...testChecks, ...crossed, ...added];
-    assert.equal(expected.length, 8);
+    assert.equal(expected.length, 9);
     assert.deepEqual([...REQUIRED_CHECKS].sort(), expected.sort());
+
+    // PR の本文とコメントに出す数も合っている
+    const count = (job) => REQUIRED_CHECKS.filter((name) => name.startsWith(`${job} (`)).length;
+    const summary = `確かめ（test-coverage の ${count('test-coverage')} つ、plugin-test、real-engine の ${count('real-engine')} つ）がすべて通ると、`;
+    assert.ok(text.checksFailedComment(HEAD_SHA, []).includes(summary));
   });
 
   test('engine-update-merge.yml は、test と real-engine のワークフロー（name:）が終わったときに、engine-update/ のブランチでだけ動く', () => {

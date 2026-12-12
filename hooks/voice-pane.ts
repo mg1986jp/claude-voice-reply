@@ -59,8 +59,13 @@
  * - mod が自分で $.ui.close を呼んでも、自分の ui.close のフックは呼ばれない。mod が閉じるとき（声を決めた、ペインを置けない）は、
  *   閉じる前に、閉じた印を自分で付ける（closeOwnPane()）
  *
+ * 描く木は、JSX も h() も使わず、要素の関数（$.ui.resolve(e) の Box、Text、Button、Input）を直接呼んで作る。JSX は Node で読めず、
+ * h() は、渡す props の型を claude plugin validate が確かめられないため。
+ *
  * mod が持つのは、描く・キー・焦点・係とのやり取りと、回す印のタイマーだけ。次の焦点、Esc で何をするか、描く行の組み立て、印を回すか、
- * 一覧が届いたあとの焦点、ペインの幅などの判断は、voice-pane-logic.ts の純粋な関数に任せる（ui.key は claude plugin test から起こせないので、判断は node:test で確かめる）
+ * 一覧が届いたあとの焦点、ペインの幅などの判断は、voice-pane-logic.ts の純粋な関数に任せる。
+ * このファイルの動きは、偽の Claude Code の中で node:test で確かめ（test/voice-pane.test.js。カバレッジもここで測る）、要素の使い方は、
+ * 本物の Claude Code のテストの道具（claude plugin test。voice-pane.test.tsx）で確かめる
  */
 import { atom, read, update } from 'claude-code'
 import type { Child, EngineInterface, Register, Timer } from 'claude-code'
@@ -329,7 +334,7 @@ export const register: Register = on => {
     if (e.origin.kind === 'person') moved = true
     focused = element
     await update($, pane, (state): PaneState => ({ ...state, focusKey: element }))
-    if (shouldPreview(e.origin.kind, element)) void sendPreview($, element ?? '')
+    if (shouldPreview(e.origin.kind, element)) void sendPreview($, element)
     return result
   })
 
@@ -358,88 +363,91 @@ export const register: Register = on => {
     const keyOf = (row: FocusRow, index: number) => positionKey(row.key, index)
 
     // スタイルの一覧と ‹ Back。右の端に、選んでいるスタイルの ✓（ターミナルの「成功」と同じ緑）を描く
-    const button = (row: FocusRow, index: number, label: string, right: string) => (
-      <Button key={keyOf(row, index)} label={label} onPress={() => press($, row)}>
-        <Box flexDirection="row" justifyContent="space-between" width="100%">
-          <Text wrap="truncate-end">{label}</Text>
-          {right === CHECK ? <Text color="success">{right}</Text> : <Text dimColor>{right}</Text>}
-        </Box>
-      </Button>
-    )
+    const button = (row: FocusRow, index: number, label: string, right: string) =>
+      Button({
+        key: keyOf(row, index),
+        label,
+        onPress: () => press($, row),
+        children: Box({
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          width: '100%',
+          children: [
+            Text({ wrap: 'truncate-end', children: label }),
+            right === CHECK ? Text({ color: 'success', children: right }) : Text({ dimColor: true, children: right }),
+          ],
+        }),
+      })
     // キャラクターの一覧（キャラクターと OS の声）。選んでいる声の行は、名前の前に緑の ✓、名前のすぐ後ろに (スタイル) を描く。
     // 右の端は、スタイルの一覧を開くキャラクターだけ › を描く
     const voiceButton = (row: Extract<Row, { kind: 'speaker' | 'os' }>, index: number, right: string) => {
       const { name, isCurrent } = voiceRowName(row)
-      return (
-        <Button key={keyOf(row, index)} label={name} onPress={() => press($, row)}>
-          <Box flexDirection="row" justifyContent="space-between" width="100%">
-            <Text wrap="truncate-end">
-              {isCurrent ? <Text color="success">{`${CHECK} `}</Text> : NO_CHECK}
-              {name}
-            </Text>
-            <Text dimColor>{right}</Text>
-          </Box>
-        </Button>
-      )
+      return Button({
+        key: keyOf(row, index),
+        label: name,
+        onPress: () => press($, row),
+        children: Box({
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          width: '100%',
+          children: [
+            Text({ wrap: 'truncate-end', children: [isCurrent ? Text({ color: 'success', children: `${CHECK} ` }) : NO_CHECK, name] }),
+            Text({ dimColor: true, children: right }),
+          ],
+        }),
+      })
     }
     // AivisHub の声（まだ入っていない）。右に寄せて、印（試し聞きなしは薄い字、営利目的では使えないは黄色）と ›（スタイルの一覧を開く）を
     // 描く。名前が長くて印とぶつかるときは、名前のほうを切り詰める（右の Box は縮めない）
-    const hubButton = (row: Extract<Row, { kind: 'hub' }>, index: number) => (
-      <Button key={keyOf(row, index)} label={row.voice.name} onPress={() => press($, row)}>
-        <Box flexDirection="row" justifyContent="space-between" width="100%" gap={2}>
-          <Box flexShrink={1}>
-            <Text wrap="truncate-end">
-              {NO_CHECK}
-              {row.voice.name}
-            </Text>
-          </Box>
-          <Box flexShrink={0}>
-            <Text>
-              {hubRowMarks(row).map(mark =>
-                mark.tone === 'warning' ? <Text color="warning">{`${mark.text}${MARK_GAP}`}</Text> : <Text dimColor>{`${mark.text}${MARK_GAP}`}</Text>,
-              )}
-              <Text dimColor>{MORE}</Text>
-            </Text>
-          </Box>
-        </Box>
-      </Button>
-    )
+    const hubButton = (row: Extract<Row, { kind: 'hub' }>, index: number) => {
+      const marks = hubRowMarks(row).map(mark => {
+        const text = `${mark.text}${MARK_GAP}`
+        return mark.tone === 'warning' ? Text({ color: 'warning', children: text }) : Text({ dimColor: true, children: text })
+      })
+      return Button({
+        key: keyOf(row, index),
+        label: row.voice.name,
+        onPress: () => press($, row),
+        children: Box({
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          width: '100%',
+          gap: 2,
+          children: [
+            Box({ flexShrink: 1, children: Text({ wrap: 'truncate-end', children: [NO_CHECK, row.voice.name] }) }),
+            Box({ flexShrink: 0, children: Text({ children: [marks, Text({ dimColor: true, children: MORE })] }) }),
+          ],
+        }),
+      })
+    }
     // 文の 1 行（太字の所は太字。emphasis なら黄色）。幅が足りないときは、画面が折り返す
     const textLine = (spans: readonly LicenseSpan[], emphasis: boolean) => {
-      const parts = spans.map(span => (span.bold ? <Text bold>{span.text}</Text> : span.text))
-      return emphasis ? (
-        <Text color="warning" wrap="wrap">
-          {parts}
-        </Text>
-      ) : (
-        <Text wrap="wrap">{parts}</Text>
-      )
+      const parts = spans.map(span => (span.bold ? Text({ bold: true, children: span.text }) : span.text))
+      return emphasis ? Text({ color: 'warning', wrap: 'wrap', children: parts }) : Text({ wrap: 'wrap', children: parts })
     }
     const drawRow = (row: Row, index: number) => {
       switch (row.kind) {
         case 'heading':
-          return (
-            <Text bold wrap="truncate-end">
-              {/* 読み込みの途中だけ、頭に回す印と空白（loadingPrefix()）。終わったら描かず、名前を左に詰める */}
-              {row.isLoading ? <Text dimColor>{loadingPrefix(row, tick)}</Text> : null}
-              {row.text}
-              {row.note !== null ? <Text dimColor>{` (${row.note})`}</Text> : null}
-            </Text>
-          )
+          return Text({
+            bold: true,
+            wrap: 'truncate-end',
+            children: [
+              // 読み込みの途中だけ、頭に回す印と空白（loadingPrefix()）。終わったら描かず、名前を左に詰める
+              row.isLoading ? Text({ dimColor: true, children: loadingPrefix(row, tick) }) : null,
+              row.text,
+              row.note !== null ? Text({ dimColor: true, children: ` (${row.note})` }) : null,
+            ],
+          })
         case 'hint':
           // 名前の書き出し（焦点の印の 1 文字と、✓ の 2 文字のあと）にそろえる
-          return (
-            <Text dimColor wrap="truncate-end">
-              {`${HINT_INDENT}${row.text}`}
-            </Text>
-          )
+          return Text({ dimColor: true, wrap: 'truncate-end', children: `${HINT_INDENT}${row.text}` })
         case 'text': {
           // スタイルの一覧の大きさや要点と、ライセンスの全文。長い行は折り返す（ターミナルは、句読点が行の頭に来ないよう、mod が本文の幅で
           // 折り返す。ほかの画面は、画面が折り返す）。太字の所は太字で、営利目的では使えないことは黄色で描く
-          if (row.spans.length === 0) return <Text>{BLANK_LINE}</Text>
+          if (row.spans.length === 0) return Text({ children: BLANK_LINE })
           const lines = terminal ? wrapSpans(row.spans, e.props.bodyColumns) : [row.spans]
           const texts = lines.map(line => textLine(line, row.emphasis))
-          return texts.length === 1 ? texts[0] : <Box flexDirection="column">{texts}</Box>
+          return texts.length === 1 ? texts[0] : Box({ flexDirection: 'column', children: texts })
         }
         case 'hub':
           return hubButton(row, index)
@@ -461,54 +469,49 @@ export const register: Register = on => {
     }
 
     // 知らせと状態の行。色は、入れ終えたら緑、取り消したときと失敗したときは赤、ほかは薄い字（色の出ない画面でも、行の頭の ✔ と ✖ で分かる）
-    const statusText = (line: StatusLine) => (
-      <Text dimColor={line.tone === 'dim'} color={line.tone === 'dim' ? undefined : line.tone} wrap="truncate-end">
-        {statusLineText(line, tick)}
-      </Text>
-    )
+    const statusText = (line: StatusLine) =>
+      Text({
+        dimColor: line.tone === 'dim',
+        color: line.tone === 'dim' ? undefined : line.tone,
+        wrap: 'truncate-end',
+        children: statusLineText(line, tick),
+      })
     // 一覧より上の行（見出し、状態の行、塊の間の空行。headLines()）
     const headLine = (line: HeadLine) => {
       switch (line.kind) {
         case 'title':
-          return (
-            <Text bold wrap="truncate-end">
-              {line.text}
-            </Text>
-          )
+          return Text({ bold: true, wrap: 'truncate-end', children: line.text })
         case 'status':
           return statusText(line.line)
         case 'blank':
-          return <Text>{BLANK_LINE}</Text>
+          return Text({ children: BLANK_LINE })
       }
     }
 
-    return (
-      <Box flexDirection="column">
-        {/* 見出し（名前）、状態の行、検索欄の順に、塊の間に空行を入れて描く。スタイルの一覧では、どの声でも同じ作りになる
-            （キャラクターの一覧は見出しがない） */}
-        {layout.head.map(headLine)}
-        {layout.search !== null ? (
-          <Input
-            key={SEARCH_KEY}
-            placeholder={layout.search.placeholder}
-            value={layout.search.value}
-            submitLabel={SEARCH_SUBMIT_LABEL}
-            onInput={value => setQuery($, value)}
-            onSubmit={value => submitQuery($, value)}
-          />
-        ) : null}
-        {layout.lines.map(statusText)}
-        {/* 一覧だけをスクロールさせる（ターミナルだけ。ほかの画面は木の全体をスクロールする）。高さは付けない（ほかの行が残した分を使う） */}
-        <Box overflowY="scroll" flexDirection="column">
-          {layout.rows.map(drawRow)}
-        </Box>
-        <Text dimColor wrap="truncate-end">
-          {layout.footer}
-        </Text>
-        {/* ライセンスの画面の、声を入れる状態の行（キーの説明のすぐ下。空行は挟まない。ほかの画面では空） */}
-        {layout.foot.map(statusText)}
-      </Box>
-    )
+    return Box({
+      flexDirection: 'column',
+      children: [
+        // 見出し（名前）、状態の行、検索欄の順に、塊の間に空行を入れて描く。スタイルの一覧では、どの声でも同じ作りになる
+        // （キャラクターの一覧は見出しがない）
+        layout.head.map(headLine),
+        layout.search !== null
+          ? Input({
+              key: SEARCH_KEY,
+              placeholder: layout.search.placeholder,
+              value: layout.search.value,
+              submitLabel: SEARCH_SUBMIT_LABEL,
+              onInput: value => setQuery($, value),
+              onSubmit: value => submitQuery($, value),
+            })
+          : null,
+        layout.lines.map(statusText),
+        // 一覧だけをスクロールさせる（ターミナルだけ。ほかの画面は木の全体をスクロールする）。高さは付けない（ほかの行が残した分を使う）
+        Box({ overflowY: 'scroll', flexDirection: 'column', children: layout.rows.map(drawRow) }),
+        Text({ dimColor: true, wrap: 'truncate-end', children: layout.footer }),
+        // ライセンスの画面の、声を入れる状態の行（キーの説明のすぐ下。空行は挟まない。ほかの画面では空）
+        layout.foot.map(statusText),
+      ],
+    })
   })
 }
 
@@ -522,7 +525,7 @@ async function startHelper($: EngineInterface, id: number, mode: 'voice' | 'full
   await lastExit
   // 待っている間に画面を閉じたか、開き直した（新しい開き方の係が起動する）
   if (!paneOpen || id !== paneId) return
-  let exited = () => {}
+  let exited!: () => void
   lastExit = new Promise<void>(resolve => {
     exited = resolve
   })
@@ -608,6 +611,11 @@ async function onAnswer($: EngineInterface, h: Helper, answer: Answer | null): P
   }
 }
 
+/** 今の画面の行（まだ描いていなければ、ターミナルの行にする） */
+function rowsOf(state: PaneState, list: PickerList | null): Row[] {
+  return viewRows(state, list, drawn?.terminal ?? true)
+}
+
 /**
  * 一覧が届いたあとに、焦点を置き直す（focusAfterList() が決めた行に）。人がまだ動かしていなければ、選んでいる声の行に置く。
  * 行が増えたり減ったりして、覚えている行の位置が変わったときは、その行に置き直す（Claude Code は焦点を同じ番目に残し、別の行に移るため）。
@@ -616,7 +624,7 @@ async function onAnswer($: EngineInterface, h: Helper, answer: Answer | null): P
 async function realignFocus($: EngineInterface, h: Helper, before: readonly Row[]): Promise<void> {
   if (!paneOpen || h.paneId !== paneId) return
   const state = await read($, pane)
-  const rows = viewRows(state, await read($, voices), drawn?.terminal ?? true)
+  const rows = rowsOf(state, await read($, voices))
   const key = focusAfterList(rows, before, state.view, requested ?? focused, moved)
   if (key !== null) {
     await update($, pane, (now): PaneState => ({ ...now, focusKey: key }))
@@ -762,7 +770,7 @@ async function sendTo(
 }
 
 /** 焦点が key に移ったことを係に知らせる。声の行なら試し聞きし、声のない所（検索欄、‹ Back）なら、読んでいる試し聞きを止める */
-async function sendPreview($: EngineInterface, key: string): Promise<void> {
+async function sendPreview($: EngineInterface, key: string | null): Promise<void> {
   const h = helper
   const now = drawn
   if (h === null || h.finishing || now === null) return
@@ -800,7 +808,7 @@ async function moveFocus($: EngineInterface, key: string): Promise<void> {
  * 渡す key は、次に描く一覧の中の位置を付けたもの（drawnKey()）。まだ描かれていなければ、$.ui.focus が描かれるまで待つ
  */
 async function placeFocus($: EngineInterface, key: string): Promise<boolean> {
-  const element = drawnKey(viewRows(await read($, pane), await read($, voices), drawn?.terminal ?? true), key)
+  const element = drawnKey(rowsOf(await read($, pane), await read($, voices)), key)
   if (element === null) return false
   try {
     const result = await $.ui.focus({ requestId: PANE, key: element })
@@ -856,7 +864,7 @@ async function previewOnArrival($: EngineInterface, key: string, switches: numbe
   const placed = await placeFocus($, key)
   const h = helper
   if (!placed || switches !== viewSwitches || h === null || h.finishing) return
-  const rows = viewRows(await read($, pane), await read($, voices), drawn?.terminal ?? true)
+  const rows = rowsOf(await read($, pane), await read($, voices))
   const voice = previewVoice(rows[indexOfKey(rows, key)])
   if (voice !== null) await sendTo($, h, { type: 'preview', voice })
   await sendNearby($, rows, key)
@@ -894,7 +902,7 @@ async function startInstall($: EngineInterface): Promise<void> {
   const state = await read($, pane)
   const list = await read($, voices)
   // 全文が窓に収まるかは、最後に描いたときのもの（描いていなければ、収まっていないことにする）
-  if (h === null || h.finishing || state.view.kind !== 'hubLicense' || !canStartInstall(state, list, drawn?.licenseFits ?? false)) return
+  if (h === null || h.finishing || state.view.kind !== 'hubLicense' || !canStartInstall(state, list, drawn?.licenseFits === true)) return
   const request = installRequest(state.view)
   await update($, pane, (now): PaneState => stateAfterInstallStart(now, list))
   await sendTo($, h, request)

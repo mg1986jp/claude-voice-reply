@@ -4,7 +4,7 @@
  * 本物の GitHub にはつながない。API は偽の GitHub の API（fixtures/fake-github-api.js）、.7z.txt は偽の GitHub（fixtures/fake-github.js）が返す。
  * 新しい版は、エンジンの表（scripts/engines/catalog.js）の版から作る（テストに版を書くと、表の版を上げたときに落ちるため。issue #54）。
  * プラグインの版も、本物の .claude-plugin/plugin.json の版から作る（issue #52 で、自動の PR がプラグインの版を上げるようになった）。
- * .github/scripts/ は scripts/ の外なので、カバレッジ（npm run test:coverage）の数には入らない。
+ * .github/scripts/ は、カバレッジ（npm run test:coverage）では測らない（わけは test/measured-files.test.js）。
  */
 'use strict';
 

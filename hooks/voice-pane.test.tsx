@@ -1,6 +1,9 @@
 /**
- * 声を選ぶ画面の mod（hooks/voice-pane.tsx）のテスト
+ * 声を選ぶ画面の mod（hooks/voice-pane.ts）のテスト
  *   claude plugin test .
+ *
+ * 動きの細かい確かめとカバレッジは、偽の Claude Code で動かす test/voice-pane.test.js（npm test）が受け持つ。ここは、要素の使い方（Box や
+ * Text に渡せない props、Text の中の Box など）や $ の呼び方を、本物の Claude Code が断らないことを確かめるために流す（偽物は断らないため）。
  *
  * テストの道具（claude-code/testing）が Claude Code の代わりになり、ここで書く on のフックが、mod の下で Claude Code の答えを返す。
  * 係（scripts/voice-picker.js）は起動しない。mod の $.process の呼び出しにこのテストが答え、送られた命令を書き留め、係の答えを 1 行ずつ返す。
@@ -9,12 +12,12 @@
  * - 人がペインを閉じたこと（Esc、✕）は、テストの $ から起こせないので、ほかのプラグインの $.ui.close で起こす
  *   （mod の ui.close のフックは、だれが閉じたかを見ない）
  * - テストの道具から起こせないもの:
- *   ui.key（上下の矢印、← →、Enter、Esc。キーの判断は test/voice-pane-logic.test.js で確かめる。声を入れる流れは、Desktop の
+ *   ui.key（上下の矢印、← →、Enter、Esc。test/voice-pane.test.js で確かめる。声を入れる流れは、ここでは Desktop の
  *   「Agree and install」と「‹ Back」のボタンで確かめる）
  *   マウスのホイールとトラックパッドのスクロール（Claude Code が overflowY="scroll" の Box を動かす。ここでは、一覧の行が全部その Box に
  *   入り、検索欄とキーの説明がその外にあることを確かめる）。窓が動いたときに起きる ui.scroll は、行数をテストが決めた入力を
  *   $.ui.scroll に渡して起こす
- *   mod が $.ui.focus で置く焦点（テストの道具では置かれず、フックにも届かない。置き直す先は test/voice-pane-logic.test.js の focusAfterList()）
+ *   mod が $.ui.focus で置く焦点（テストの道具では置かれず、フックにも届かない。test/voice-pane.test.js で確かめる）
  *
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く）。
  */

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * UserPromptExpansion フック: /voice-reply:voice と /voice-reply:fullvoice を、声を選ぶ画面の mod（hooks/voice-pane.tsx）が
+ * UserPromptExpansion フック: /voice-reply:voice と /voice-reply:fullvoice を、声を選ぶ画面の mod（hooks/voice-pane.ts）が
  * 受けなかったときに受けて、画面を開けない理由を 1 行で Claude に伝える（2 つのコマンドは同じ画面なので、同じ 1 行を返す）
  *
  * hooks/hooks.json で UserPromptExpansion に matcher「^voice-reply:(voice|fullvoice)$」で登録する。ふだんは mod がこのコマンドを先に受けて

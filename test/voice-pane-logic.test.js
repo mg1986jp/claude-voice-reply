@@ -3,8 +3,8 @@
  *   npm test
  *
  * voice-pane-logic.ts は、Node の型を外す機能（Node 22.18 から既定で動く）で、そのまま require する。
- * mod（hooks/voice-pane.tsx）の動きは、hooks/voice-pane.test.tsx（claude plugin test）で確かめる。
- * ui.key（上下の矢印、Esc）は claude plugin test の道具から起こせないので、キーの判断はここで確かめる。
+ * ここは、判断だけの関数の、細かい場合分けを確かめる。それを使う mod（hooks/voice-pane.ts）の動きは、test/voice-pane.test.js（偽の
+ * Claude Code）と、hooks/voice-pane.test.tsx（claude plugin test）で確かめる。
  *
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く）。
  */

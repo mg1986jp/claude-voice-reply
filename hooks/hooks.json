@@ -1,6 +1,6 @@
 {
   "description": "Claude Code の返事を声で読み上げる",
-  "modules": ["./voice-pane.tsx"],
+  "modules": ["./voice-pane.ts"],
   "hooks": {
     "SessionStart": [
       {
