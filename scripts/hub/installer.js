@@ -140,7 +140,7 @@ const InstallStep = Object.freeze({
  *   downloadTimeout  DL の途中で、何も届かなくなった
  *   size             DL したファイルの大きさが違う
  *   diskFull         DL の途中で、ディスクの空きがなくなった
- *   write            DL したファイルを書けなかった
+ *   write            DL したファイルを書けなかった（途中のファイルを作れない、閉じられないときも）
  *   checksum         DL したファイルの checksum が違う
  *   install          エンジンが入れなかった、エンジンにつながらなかった、答えが途中で切れた
  *   installTimeout   エンジンが時間内に答えなかった
@@ -325,9 +325,23 @@ const DOWNLOAD_FAILURES = {
   ],
 };
 
+/** 途中のファイルを作れない、閉じられないときの失敗（DL の途中で書けないときと同じ Write failed） */
+function writeFailure(err) {
+  return new HubInstallError(...DOWNLOAD_FAILURES[DownloadErrorKind.WRITE]({ reason: err.message }));
+}
+
+/** 途中のファイルを、hub のフォルダを作ってから、書くために開く。作れない、開けないときは HubInstallError を投げる */
+async function openPartial(partial) {
+  try {
+    fs.mkdirSync(path.dirname(partial), { recursive: true });
+    return await fs.promises.open(partial, 'w');
+  } catch (err) {
+    throw writeFailure(err);
+  }
+}
+
 /** 4 と 5. DL して、大きさと checksum を照らす。取り消したら CancelledError、失敗したら HubInstallError を投げる */
 async function downloadModel(hub, uuid, file, partial, signal, onProgress) {
-  fs.mkdirSync(path.dirname(partial), { recursive: true });
   const url = `${hub.apiUrl}/aivm-models/${encodeURIComponent(uuid)}/download?model_type=AIVMX`;
   let downloaded = 0;
   let lastProgressAt = 0;
@@ -339,15 +353,20 @@ async function downloadModel(hub, uuid, file, partial, signal, onProgress) {
     lastProgressAt = now;
     onProgress({ step: InstallStep.DOWNLOADING, downloaded, total: file.size });
   };
-  const handle = await fs.promises.open(partial, 'w');
+  const handle = await openPartial(partial);
   let sha256;
   try {
     sha256 = await downloadFile(url, file.size, handle, { onBytes, signal });
   } catch (err) {
+    // 閉じるのにも失敗したときは、DL の失敗（取り消し）のほうを知らせる
+    await handle.close().catch(() => {});
     if (err.kind === DownloadErrorKind.ABORTED) throw new CancelledError();
     throw new HubInstallError(...DOWNLOAD_FAILURES[err.kind](err));
-  } finally {
+  }
+  try {
     await handle.close();
+  } catch (err) {
+    throw writeFailure(err);
   }
   onProgress({ step: InstallStep.VERIFYING, downloaded, total: file.size });
   if (sha256 !== file.checksum) {

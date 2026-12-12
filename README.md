@@ -425,7 +425,7 @@ setup で入れられないとき（7z を展開できない tar しかない Wi
     | Disk check failed、Not enough disk space | ディスクの空きを確かめられなかった、空きが足りない |
     | Download failed、Download timed out | DL できなかった、DL の途中で60秒のあいだ何も届かなかった |
     | Size mismatch、Checksum mismatch | DL したファイルの大きさか checksum が、AivisHub の答えと違う |
-    | Disk full、Write failed | DL の途中でディスクの空きがなくなった、DL したファイルを書けなかった |
+    | Disk full、Write failed | DL の途中でディスクの空きがなくなった、DL したファイルを書けなかった（データフォルダに書き込めないときなど） |
     | Install failed、Install timed out | エンジンが入れなかった、エンジンにつながらなかった、エンジンが3分たっても答えなかった、入れ始められなかった（ほかの声を入れている途中など）、思いがけない失敗 |
     | Not found after install | エンジンは入れたと答えたが、30秒たっても声の一覧に出なかった |
 
