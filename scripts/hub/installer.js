@@ -1,7 +1,7 @@
 /**
  * AivisHub の声を DL して、自分の PC のエンジンに入れる（/voice-reply:fullvoice のライセンスの画面で Enter。#68 の案 B）
  *
- *   installHubModel({ uuid, styleIndex, engine, env, dataDir, signal, onProgress })
+ *   installHubModel({ uuid, styleIndex, engine, env, dataDir, signal, onProgress, onSend })
  *       uuid        入れる声のモデルの UUID（AivisHub の aivm_model_uuid）
  *       styleIndex  ライセンスの画面を開いたスタイル（hub/models.js の styles の中の番号）。入れたあとに焦点を置くスタイルを決める
  *       engine      声を入れるエンジン（表で hub を持つもの。AivisSpeech Engine）
@@ -9,6 +9,8 @@
  *       dataDir     データフォルダ（DL の途中のファイルと、入れた記録は、その hub の下に書く）
  *       signal      途中で取り消すための AbortSignal（画面の Esc）。エンジンに渡し始めたら、もう見ない（下の「取り消す」）
  *       onProgress  進み具合を知らせる（{ step, downloaded, total }。step は InstallStep）。DL している間は PROGRESS_INTERVAL_MS ごと
+ *       onSend      エンジンに POST を送るときに 1 回呼ぶ。渡すのは、入れた記録をすぐ書く関数 recordNow()（書き終えたら resolve する。
+ *                   書けなくても reject しない）。係が、シグナルで終わる前に呼ぶ（下の「入れた記録」）
  *     次のどれかで resolve する（reject しない）
  *       { outcome: 'done', target, name, recordError, leftover }
  *       { outcome: 'cancelled', leftover }
@@ -44,9 +46,11 @@
  * 入れた記録（hub/installed.json）: #68 の PR 3（#79）で、この記録にある声だけを、次に声を決めたときに消すために書く（ここでは読まない）。
  * エンジンに声が入ったのに記録がないと消せないので、入ったかもしれないときは書く。
  *   - 書く: エンジンの POST が 2xx を返したとき（/speakers を待つ前に書く。/speakers に出なくても、エンジンには入っているかもしれない）。
- *     POST を送ったあとに、時間切れか、つながりが切れて答えが分からなかったとき（エンジンが入れ終えたかもしれない。失敗として知らせる）
+ *     POST を送ったあとに、時間切れか、つながりが切れて答えが分からなかったとき（エンジンが入れ終えたかもしれない。失敗として知らせる）。
+ *     POST を送ったあとに、係がシグナルで終わるとき（答えを待たずに終わるので、入ったかもしれない。onSend の recordNow()）
  *   - 書かない: エンジンがはっきり失敗を返したとき（4xx、5xx）。エンジンにつながらず、送れなかったとき（ECONNREFUSED など）。POST の前の段
  *   - #79 では、記録にあってもエンジンにない声は、もう消えたもの（入らなかった、手で消した）として扱う
+ *   - 1 つの声を入れる間に書くのは 1 回だけ（recordNow() と、答えが届いたときの両方が呼ばれても、同じ書き込みを待つ）
  *   - 読んでから置き換えるまでは、hub/installed.json.lock の印（engines/engine-files.js の acquireLockFile()）を持って行う。2 つのタブの係が
  *     同時に書いて、片方の声が記録から消えないため。ほかのプロセスが印を持っていれば、RECORD_LOCK_TIMEOUT_MS まで待って取り直し、
  *     それでも取れなければ書かない（recordError で知らせる）
@@ -97,7 +101,7 @@ const RECORD_FORMAT = 1;
 const RECORD_LOCK_RETRY_MS = 100;
 /**
  * 入れた記録の印を待つ上限。印を持つのは、小さなファイルを読んで置き換える間だけ（ふつうは数ミリ秒）なので、3 秒で取れなければ、
- * 待っても取れない見込み（残った印の pid が、ほかのプロセスに使い回されたときなど）
+ * 待っても取れない見込み（残った印の pid が、ほかのプロセスに使い回されたときなど）。係がシグナルで終わるときも、ここまで待つ
  */
 const RECORD_LOCK_TIMEOUT_MS = 3 * 1000;
 /** POST を送れなかった（エンジンに届いていない）ときの、つなぎの失敗のコード。これのときは、入れた記録を書かない */
@@ -357,13 +361,15 @@ async function detailOf(response) {
  * 6. エンジンの install に、DL したファイルを file として渡す。失敗したら HubInstallError を投げる。POST を送ったあとに、時間切れか、
  * つながりが切れて答えが分からなかったときは、エンジンが入れたかもしれないので maybeInstalled にする（送れなかったとき、エンジンが
  * はっきり失敗を返したときは、そうしない）。
- * ファイルは、Node.js 19.8 からの fs.openAsBlob() で、ディスクから読みながら渡す（古い Node.js では、全部をメモリに読んでから渡す）
+ * ファイルは、Node.js 19.8 からの fs.openAsBlob() で、ディスクから読みながら渡す（古い Node.js では、全部をメモリに読んでから渡す）。
+ * onSend は、POST を送る直前に呼ぶ（これより前にやめれば、エンジンには入らない）
  */
-async function postToEngine(engineUrl, uuid, partial) {
+async function postToEngine(engineUrl, uuid, partial, onSend) {
   const blob = typeof fs.openAsBlob === 'function' ? await fs.openAsBlob(partial) : new Blob([await fs.promises.readFile(partial)]);
   const form = new FormData();
   form.append('file', blob, `${uuid}.aivmx`);
   let response;
+  onSend();
   try {
     response = await fetch(`${engineUrl}/aivm_models/install`, { method: 'POST', body: form, signal: AbortSignal.timeout(INSTALL_TIMEOUT_MS) });
   } catch (err) {
@@ -480,16 +486,16 @@ function removePartial(partial) {
 }
 
 /** AivisHub の声を DL して入れる（ファイルの頭の説明） */
-async function installHubModel({ uuid, styleIndex, engine, env, dataDir, signal, onProgress = () => {} }) {
+async function installHubModel({ uuid, styleIndex, engine, env, dataDir, signal, onProgress = () => {}, onSend = () => {} }) {
   let partial = null;
   let recordError = null;
-  // 入れた記録を書く（書けなくても続け、理由を結果に添える。ファイルの頭の「入れた記録」）
-  const record = async (file) => {
-    try {
-      await appendRecord(dataDir, { uuid, name: file.name, version: file.version, installedAt: new Date().toISOString() });
-    } catch (err) {
+  let recording = null;
+  // 入れた記録を書く（書けなくても続け、理由を結果に添える。2 回目からは、1 回目の書き込みを待つだけ。ファイルの頭の「入れた記録」）
+  const record = (file) => {
+    recording ??= appendRecord(dataDir, { uuid, name: file.name, version: file.version, installedAt: new Date().toISOString() }).catch((err) => {
       recordError = err.message;
-    }
+    });
+    return recording;
   };
   try {
     partial = partialFileOf(dataDir, uuid);
@@ -502,7 +508,7 @@ async function installHubModel({ uuid, styleIndex, engine, env, dataDir, signal,
     // ここからは取り消さない（ファイルの頭の「取り消す」）
     onProgress({ step: InstallStep.INSTALLING, downloaded: file.size, total: file.size });
     try {
-      await postToEngine(engineUrl, uuid, partial);
+      await postToEngine(engineUrl, uuid, partial, () => onSend(() => record(file)));
     } catch (err) {
       if (err.maybeInstalled) await record(file);
       throw err;

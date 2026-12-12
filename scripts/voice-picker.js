@@ -95,7 +95,10 @@
  *   install で、その声を DL して自分の PC のエンジンに入れる（hub/installer.js。ディスクの空きを確かめ、DL し、大きさと checksum を照らし、
  *   エンジンに渡し、入れた記録を書き、/speakers に出たことを確かめる）。入れ終えたら、エンジンの声の一覧を取り直して、一覧を送り直す
  *
- * シグナル（SIGTERM、SIGINT、SIGHUP）を受けたときは、試し聞きの声を止め、声を入れている途中なら、途中のファイルを消して、すぐに終わる
+ * シグナル（SIGTERM、SIGINT、SIGHUP）を受けたときは、試し聞きの声を止め、声を入れている途中なら、途中のファイルを消して、すぐに終わる。
+ * エンジンに渡し始めていた（POST を送った）ときは、終わったあとでエンジンが入れ終えるかもしれないので、入れた記録を書いてから終わる
+ * （hub/installer.js の「入れた記録」。入れ終わるのは待たない。POST の時間切れは 3 分あり、その間、係が終わらなくなるため。
+ * Windows では、外から SIGTERM で止められると、ここを通らずに終わるので書けない）
  * （エンジンを止めるのは、見張り役の時間に任せる。つながりは OS が切るので、見張り役は、そこから止めるまでの時間を数える）。
  */
 'use strict';
@@ -421,10 +424,12 @@ class VoicePicker {
 
   /**
    * シグナルを受けたとき。試し聞きの声を止め、書いておいた WAV を消し、先に起動しておいた再生のプロセスを終わらせる（待たない）。
-   * 声を入れている途中なら、取り消させて、途中のファイルを消す（すぐに終わるので、ここで消す）
+   * 声を入れている途中なら、取り消させて、途中のファイルを消す（すぐに終わるので、ここで消す）。エンジンに渡し始めていたときは、
+   * 入れた記録を書く。書き終えたら（書くものがなければ、すぐに）resolve する。呼んだ側は、そのあとで終わる
    */
-  stopPreview() {
+  async stopPreview() {
     const run = this.#install;
+    const recorded = run?.recordNow?.();
     if (run !== null) {
       run.abort.abort();
       try {
@@ -437,6 +442,7 @@ class VoicePicker {
     void this.#previewer.stop();
     void this.#osPreview.close();
     this.#players.close();
+    await recorded;
   }
 
   #list() {
@@ -634,7 +640,8 @@ class VoicePicker {
       this.#error('install', 'not in the AivisHub list, or the engine is not running. Reopen.');
       return;
     }
-    const run = { voice, abort: new AbortController(), done: null };
+    // recordNow は、エンジンに渡し始めたら、入れた記録をすぐ書く関数（シグナルで終わるときに呼ぶ。stopPreview()）
+    const run = { voice, abort: new AbortController(), done: null, recordNow: null };
     const onProgress = ({ step, downloaded, total }) => this.#write({ type: 'install', voice, state: step, downloaded, total });
     run.done = installHubModel({
       uuid: voice.model,
@@ -644,6 +651,9 @@ class VoicePicker {
       dataDir: this.#dataDir,
       signal: run.abort.signal,
       onProgress,
+      onSend: (recordNow) => {
+        run.recordNow = recordNow;
+      },
     }).then((result) => this.#afterInstall(run, result));
     this.#install = run;
   }
@@ -802,8 +812,7 @@ async function main() {
   });
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     process.on(signal, () => {
-      picker.stopPreview();
-      process.exit(0);
+      picker.stopPreview().finally(() => process.exit(0));
     });
   }
   const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
