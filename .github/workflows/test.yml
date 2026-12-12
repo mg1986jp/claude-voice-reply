@@ -1,7 +1,7 @@
 # テストとカバレッジ（npm run test:coverage）を Mac と Windows で流し（issue #22）、声を選ぶ画面の mod を本物の Claude Code で動かす
 # （npm run test:mod）
 #
-# main の保護は、このワークフローのジョブの名前「test-coverage (mac)」「test-coverage (windows)」「plugin-test」を、
+# main の保護は、このワークフローのジョブの名前「test-coverage (mac)」「test-coverage (windows)」「test-voice-pane」を、
 # 通らないと merge できないチェックとして指定する。名前を変えると、PR が「Expected」のまま merge できなくなるので、
 # ジョブの名前（jobs.*.name）と matrix の os の値は、main の保護の設定と合わせて変える。自動の PR の merge が待つチェック
 # （.github/scripts/engine-update/auto-merge.js の REQUIRED_CHECKS）も、合わせて変える。
@@ -52,8 +52,8 @@ jobs:
   # 測り（test/voice-pane.test.js）、ここでは、要素の使い方（Box や Text に渡せない props など）を本物の Claude Code が断らないことを確かめる。
   # Claude Code を入れるだけで動く。テストは Claude Code の中のテストの道具で mod を動かし、Anthropic の API も
   # ログインも使わないので、秘密の値は渡さない。mod は OS の違いを持たない（ファイル、ネットワーク、プロセスを使わない）ので、Linux だけで流す
-  plugin-test:
-    name: plugin-test
+  test-voice-pane:
+    name: test-voice-pane
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -476,8 +476,8 @@ describe('確かめのワークフローとの合わせ', () => {
 
   test('REQUIRED_CHECKS は、test.yml と real-engine.yml の、すべてのジョブの名前と matrix から作った名前と同じ', () => {
     const tests = workflow('test.yml');
-    assert.deepEqual(jobNamesOf(tests), ['test-coverage (${{ matrix.os }})', 'plugin-test']);
-    const testChecks = [...includeOf(tests).map((entry) => `test-coverage (${entry.os})`), 'plugin-test'];
+    assert.deepEqual(jobNamesOf(tests), ['test-coverage (${{ matrix.os }})', 'test-voice-pane']);
+    const testChecks = [...includeOf(tests).map((entry) => `test-coverage (${entry.os})`), 'test-voice-pane'];
     const real = workflow('real-engine.yml');
     assert.deepEqual(jobNamesOf(real), ['real-engine (${{ matrix.os }}, ${{ matrix.engine }})']);
     const crossed = listOf(real, 'os').flatMap((os) => listOf(real, 'engine').map((engine) => `real-engine (${os}, ${engine})`));
@@ -488,7 +488,7 @@ describe('確かめのワークフローとの合わせ', () => {
 
     // PR の本文とコメントに出す数も合っている
     const count = (job) => REQUIRED_CHECKS.filter((name) => name.startsWith(`${job} (`)).length;
-    const summary = `確かめ（test-coverage の ${count('test-coverage')} つ、plugin-test、real-engine の ${count('real-engine')} つ）がすべて通ると、`;
+    const summary = `確かめ（test-coverage の ${count('test-coverage')} つ、test-voice-pane、real-engine の ${count('real-engine')} つ）がすべて通ると、`;
     assert.ok(text.checksFailedComment(HEAD_SHA, []).includes(summary));
   });
 

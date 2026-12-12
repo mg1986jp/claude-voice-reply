@@ -56,13 +56,13 @@ const BOT_LOGIN = 'mg1986jp-workflow-bot[bot]';
 const ACTIONS_APP_ID = 15368;
 /**
  * merge する前に通っていなければならないチェック（ジョブの名前）。.github/workflows/test.yml の test-coverage（matrix の os が 2 つ）と
- * plugin-test（声を選ぶ画面を本物の Claude Code で動かす）、.github/workflows/real-engine.yml の real-engine（matrix の os と engine の組が
+ * test-voice-pane（声を選ぶ画面を本物の Claude Code で動かす）、.github/workflows/real-engine.yml の real-engine（matrix の os と engine の組が
  * 6 つ）。ジョブの名前か matrix を変えたら、ここも変える
  */
 const REQUIRED_CHECKS = [
   'test-coverage (mac)',
   'test-coverage (windows)',
-  'plugin-test',
+  'test-voice-pane',
   'real-engine (mac, aivisspeech)',
   'real-engine (mac, voicevox)',
   'real-engine (windows, aivisspeech)',
