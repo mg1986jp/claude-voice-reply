@@ -1,5 +1,5 @@
 /**
- * 声を選ぶ画面（hooks/voice-pane.tsx）の判断。どれも純粋な関数で、$ も画面も触らない。
+ * 声を選ぶ画面（hooks/voice-pane.ts）の判断。どれも純粋な関数で、$ も画面も触らない。
  *   描く行の組み立て（characterRows()、styleRows()、paneLayout()）、キャラクターの一覧の行に描く名前（voiceRowName()）、
  *   回す印（isLoading()、spinnerFrame()、loadingPrefix()）、次の焦点（nextFocusKey()）、Esc で何をするか（escapeAction()）、
  *   押したときに何をするか（pressAction()）、試し聞きに送る命令（previewRequest()）、裏で用意させる焦点の近くの声（nearbyRequest()）、
@@ -44,7 +44,7 @@ import type {
 } from '../types'
 
 export const PANE_TITLE = 'Voice picker'
-/** AivisHub の声も並べる形で開くコマンド（#68。voice-pane.tsx の COMMANDS にも同じ文字を書く） */
+/** AivisHub の声も並べる形で開くコマンド（#68。voice-pane.ts の COMMANDS にも同じ文字を書く） */
 export const FULLVOICE_COMMAND = 'voice-reply:fullvoice'
 /**
  * 声を選ぶ画面に要る Claude Code の版。v2.1.333 から ui.key を知り、このファイルを読み込むが、係を起動する $.process.open は v2.1.336 から、
@@ -783,7 +783,7 @@ export type PaneBody = { rows: number; columns: number }
 export type ScrollWindow = { offset: number; bodyRows: number; contentRows: number }
 
 /**
- * ライセンスの画面のスクロールする所に描く行数（ターミナル）。文の行は、本文の幅で折り返した行数（wrapSpans()。voice-pane.tsx の描き方と
+ * ライセンスの画面のスクロールする所に描く行数（ターミナル）。文の行は、本文の幅で折り返した行数（wrapSpans()。voice-pane.ts の描き方と
  * 同じ）、空の行は 1 行、ほかの行は 1 行と数える
  */
 export function licenseContentRows(rows: readonly Row[], columns: number): number {
