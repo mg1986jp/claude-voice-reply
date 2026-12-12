@@ -297,7 +297,7 @@ function takeLock(lockFile, temp) {
  * 印を作れたら、回収の途中で止まったプロセスが残した .stale を片付ける（removeAbandonedStale()）。
  * 印を作れないとき（ハードリンクを作れないディスクなど）は、例外を投げる。
  * 使うところ：入れている途中の印（install.lock。acquireLock()）、見張り役が待ち受けを始める間の印（keeper.lock。engines/keeper.js）、
- * 入れ替えている途中の印（replace.lock。engines/replacer.js）
+ * 入れ替えている途中の印（replace.lock。engines/replacer.js）、AivisHub の声を入れた記録を書く間の印（hub/installed.json.lock。hub/installer.js）
  */
 function acquireLockFile(lockFile) {
   fs.mkdirSync(path.dirname(lockFile), { recursive: true });

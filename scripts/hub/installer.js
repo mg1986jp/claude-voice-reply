@@ -47,6 +47,9 @@
  *     POST を送ったあとに、時間切れか、つながりが切れて答えが分からなかったとき（エンジンが入れ終えたかもしれない。失敗として知らせる）
  *   - 書かない: エンジンがはっきり失敗を返したとき（4xx、5xx）。エンジンにつながらず、送れなかったとき（ECONNREFUSED など）。POST の前の段
  *   - #79 では、記録にあってもエンジンにない声は、もう消えたもの（入らなかった、手で消した）として扱う
+ *   - 読んでから置き換えるまでは、hub/installed.json.lock の印（engines/engine-files.js の acquireLockFile()）を持って行う。2 つのタブの係が
+ *     同時に書いて、片方の声が記録から消えないため。ほかのプロセスが印を持っていれば、RECORD_LOCK_TIMEOUT_MS まで待って取り直し、
+ *     それでも取れなければ書かない（recordError で知らせる）
  *
  * ここに置くのは AivisHub の声のことだけ。DL の処理そのものは lib/download.js（エンジンの配布物と共通）、ディスクの空きは
  * engines/platforms.js の freeSpace() を使う。画面に出す英語の状態の言葉は、画面の側（hooks/voice-pane-logic.ts）が reason で決める。
@@ -57,6 +60,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DownloadErrorKind, STALL_TIMEOUT_MS, downloadFile, retryAfterSeconds } = require('../lib/download');
 const { getHubDir } = require('../lib/paths');
+const { acquireLockFile, releaseLockFile } = require('../engines/engine-files');
 const { freeSpace } = require('../engines/platforms');
 const { formatGb } = require('../engines/installer');
 const { isNewerVersion } = require('../engines/versions');
@@ -89,6 +93,13 @@ const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost']);
 const RECORD_FILE = 'installed.json';
 /** 入れた記録の形の版（{ format, models: [{ uuid, name, version, installedAt }] }）。形を変えたら上げる */
 const RECORD_FORMAT = 1;
+/** 入れた記録の印を、ほかのプロセスが持っているときに、取り直す間隔 */
+const RECORD_LOCK_RETRY_MS = 100;
+/**
+ * 入れた記録の印を待つ上限。印を持つのは、小さなファイルを読んで置き換える間だけ（ふつうは数ミリ秒）なので、3 秒で取れなければ、
+ * 待っても取れない見込み（残った印の pid が、ほかのプロセスに使い回されたときなど）
+ */
+const RECORD_LOCK_TIMEOUT_MS = 3 * 1000;
 /** POST を送れなかった（エンジンに届いていない）ときの、つなぎの失敗のコード。これのときは、入れた記録を書かない */
 const NOT_SENT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EADDRNOTAVAIL']);
 /** AivisHub の checksum の形（64 桁の 16 進。SHA-256） */
@@ -408,9 +419,17 @@ async function waitForSpeakers(engineUrl, speakers) {
   );
 }
 
-/** 7. 入れた記録に、その声を書き足す（同じ UUID があれば置き換える。別の名前で書いてから置き換える）。書けなければ例外を投げる */
-function appendRecord(dataDir, entry) {
-  const file = path.join(getHubDir(dataDir), RECORD_FILE);
+/** 入れた記録の印を取る（ファイルの頭の「入れた記録」）。待っても取れなければ、画面に出す英語の理由で例外を投げる */
+async function lockRecord(lockFile) {
+  const deadline = Date.now() + RECORD_LOCK_TIMEOUT_MS;
+  while (!acquireLockFile(lockFile)) {
+    if (Date.now() >= deadline) throw new Error('another process is still writing it');
+    await new Promise((resolve) => setTimeout(resolve, RECORD_LOCK_RETRY_MS));
+  }
+}
+
+/** 入れた記録を読み、その声を足したもの（同じ UUID があれば置き換える）に置き換える（別の名前で書いてから置き換える） */
+function replaceRecord(file, entry) {
   let models = [];
   try {
     const record = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -421,6 +440,22 @@ function appendRecord(dataDir, entry) {
   const temp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(temp, JSON.stringify({ format: RECORD_FORMAT, models: [...models.filter((model) => model?.uuid !== entry.uuid), entry] }, null, 2));
   fs.renameSync(temp, file);
+}
+
+/** 7. 入れた記録に、その声を書き足す（印を持っている間に、読んで置き換える）。書けなければ例外を投げる */
+async function appendRecord(dataDir, entry) {
+  const file = path.join(getHubDir(dataDir), RECORD_FILE);
+  const lockFile = `${file}.lock`;
+  await lockRecord(lockFile);
+  try {
+    replaceRecord(file, entry);
+  } finally {
+    try {
+      releaseLockFile(lockFile);
+    } catch {
+      // 印を消せなくても、印の pid のプロセス（この係）が終われば、次に書くプロセスが回収する
+    }
+  }
 }
 
 /** 入れたあとに焦点を置く話者とスタイル（styleIndex 番目のスタイル。hub/models.js と同じく、話者ごとのスタイルを並んだ順につないで数える） */
@@ -449,9 +484,9 @@ async function installHubModel({ uuid, styleIndex, engine, env, dataDir, signal,
   let partial = null;
   let recordError = null;
   // 入れた記録を書く（書けなくても続け、理由を結果に添える。ファイルの頭の「入れた記録」）
-  const record = (file) => {
+  const record = async (file) => {
     try {
-      appendRecord(dataDir, { uuid, name: file.name, version: file.version, installedAt: new Date().toISOString() });
+      await appendRecord(dataDir, { uuid, name: file.name, version: file.version, installedAt: new Date().toISOString() });
     } catch (err) {
       recordError = err.message;
     }
@@ -469,10 +504,10 @@ async function installHubModel({ uuid, styleIndex, engine, env, dataDir, signal,
     try {
       await postToEngine(engineUrl, uuid, partial);
     } catch (err) {
-      if (err.maybeInstalled) record(file);
+      if (err.maybeInstalled) await record(file);
       throw err;
     }
-    record(file);
+    await record(file);
     await waitForSpeakers(engineUrl, file.speakers);
     return { outcome: 'done', target: targetOf(file.speakers, styleIndex), name: file.name, recordError, leftover: removePartial(partial) };
   } catch (err) {
