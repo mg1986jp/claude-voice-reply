@@ -621,7 +621,6 @@ class VoicePicker {
    * 進み具合と結果は install の答えで返す
    */
   #startInstall(voice) {
-    if (this.#finishing) return;
     if (!this.#withHub) {
       this.#error('install', 'this picker cannot install voices. Open it with /voice-reply:fullvoice.');
       return;
@@ -690,7 +689,6 @@ class VoicePicker {
     const speaker = this.#engines.get(HUB_ENGINE.name).speakers.find((item) => item.uuid === target?.speakerUuid);
     if (speaker === undefined) return null;
     const style = speaker.styles.find((item) => item.name === target.styleName) ?? speaker.styles[0];
-    if (style === undefined) return null;
     return { engine: HUB_ENGINE.name, speakerUuid: speaker.uuid, speakerName: speaker.name, styleId: style.id };
   }
 
