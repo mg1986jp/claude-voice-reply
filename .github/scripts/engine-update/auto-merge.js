@@ -18,7 +18,7 @@
  *   - ブランチの名前が engine-update/ で始まり、ブランチがこのリポジトリにある（フォークの PR でない）
  *   - main（既定のブランチ）に入れる
  * merge する条件:
- *   - 確かめのワークフローの 8 つのチェック（REQUIRED_CHECKS）が、PR の今の先頭のコミットで、すべて終わって成功した
+ *   - 確かめのワークフローのチェック（REQUIRED_CHECKS）が、PR の今の先頭のコミットで、すべて終わって成功した
  *     （1 つでも終わっていなければ、何もせずに、次に確かめのワークフローが終わるのを待つ。test と real-engine は別のワークフローなので、
  *     両方が終わったあとの、2 つ目の終わりで merge する）
  *   - PR のプラグインの版（.claude-plugin/plugin.json）が、main のプラグインの版より新しい（新しくなければ、merge しても、その版を
@@ -55,12 +55,14 @@ const BOT_LOGIN = 'mg1986jp-workflow-bot[bot]';
 /** 確かめのワークフローのチェックを作る GitHub App（GitHub Actions）の番号。同じ名前のチェックをほかの App が作っても数えない */
 const ACTIONS_APP_ID = 15368;
 /**
- * merge する前に通っていなければならないチェック（ジョブの名前）。.github/workflows/test.yml の test-coverage（matrix の os が 2 つ）と、
- * .github/workflows/real-engine.yml の real-engine（matrix の os と engine の組が 6 つ）。ジョブの名前か matrix を変えたら、ここも変える
+ * merge する前に通っていなければならないチェック（ジョブの名前）。.github/workflows/test.yml の test-coverage（matrix の os が 2 つ）と
+ * plugin-test（声を選ぶ画面を本物の Claude Code で動かす）、.github/workflows/real-engine.yml の real-engine（matrix の os と engine の組が
+ * 6 つ）。ジョブの名前か matrix を変えたら、ここも変える
  */
 const REQUIRED_CHECKS = [
   'test-coverage (mac)',
   'test-coverage (windows)',
+  'plugin-test',
   'real-engine (mac, aivisspeech)',
   'real-engine (mac, voicevox)',
   'real-engine (windows, aivisspeech)',
@@ -174,7 +176,7 @@ async function decideMerge({ github, repo, defaultBranch, run }) {
       comment: text.versionNotNewerComment(pull.sha, { head, base, next: nextPatch(base) }),
     };
   }
-  return { verdict: VERDICT.merge, reason: `PR #${pull.number}：8 つのチェックがすべて通り、プラグインの版は ${base} から ${head} に上がる`, pull };
+  return { verdict: VERDICT.merge, reason: `PR #${pull.number}：${REQUIRED_CHECKS.length} つのチェックがすべて通り、プラグインの版は ${base} から ${head} に上がる`, pull };
 }
 
 /** 同じ先頭のコミットについてまだ書いていなければ、PR にコメントを書く（GITHUB_TOKEN で）。書いたら true */
