@@ -996,6 +996,11 @@ async function openInstallable(t, { hubPlan = {}, aivisPlan = {}, aivisInstalls 
 const isInstallEnd = (answer) => answer.type === 'install' && ['done', 'cancelled', 'failed'].includes(answer.state);
 /** DL の途中のファイルに、届いた分が書かれるまで待つ */
 const downloadingInto = (partial) => until(() => fs.existsSync(partial) && fs.statSync(partial).size > 0, 'DL の途中');
+/** 入れた記録（hub/installed.json）の声の UUID。なければ null */
+const recordedUuids = (ctx) => {
+  const file = path.join(ctx.dataDir, 'hub', 'installed.json');
+  return h.lookup({ false: () => null }, String(fs.existsSync(file)), () => JSON.parse(fs.readFileSync(file, 'utf8')).models.map(({ uuid }) => uuid))();
+};
 /** install の答えの state の並び（続けて同じものは 1 つにまとめる） */
 const installStates = (picker) => picker.ofType('install').map(({ state }) => state).filter((state, i, all) => state !== all[i - 1]);
 
@@ -1154,14 +1159,14 @@ test('close と、標準入力が閉じたとき: DL している途中なら取
   assert.equal(fs.existsSync(partial), false);
 });
 
-test('声を入れている途中にシグナル（SIGTERM）を受けたら、途中のファイルを消して、すぐに終わる。消せなくても終わる', async (t) => {
+test('DL している途中にシグナル（SIGTERM）を受けたら、途中のファイルを消して、すぐに終わる（入れた記録は書かない）。消せなくても終わる', async (t) => {
   // [説明, 足して読み込ませるもの, 途中のファイルが残るか]
   const cases = [
     ['消せる', [], false],
     ['消せない', [RM_FAILS], true],
   ];
   for (const [label, requires, remains] of cases) {
-    const { picker, partial } = await openInstallable(t, {
+    const { ctx, picker, partial } = await openInstallable(t, {
       hubPlan: { [CORAL_FILE_PATH]: aivishub.stall(CORAL_FILE) },
       env: { FAKE_PLAY: JSON.stringify({ まお: 'HOLD' }), FAKE_SIGTERM_ON_PLAY: '1' },
       requires,
@@ -1173,5 +1178,21 @@ test('声を入れている途中にシグナル（SIGTERM）を受けたら、�
     assert.equal(await picker.exited, 0, label);
     assert.equal(fs.existsSync(partial), remains, label);
     assert.deepEqual([picker.answers.some(isInstallEnd), picker.ofType('done')], [false, []], `${label}: 答えを待たずに終わる`);
+    assert.equal(recordedUuids(ctx), null, `${label}: エンジンに渡していないので、記録を書かない`);
   }
+});
+
+test('エンジンに渡している途中（POST を送ったあと）にシグナル（SIGTERM）を受けたら、入ったかもしれないので入れた記録を書き、途中のファイルを消して、入れ終わるのを待たずに終わる', async (t) => {
+  const { ctx, picker, partial } = await openInstallable(t, {
+    aivisPlan: { [INSTALL_PATH]: { 1: hold } },
+    env: { FAKE_PLAY: JSON.stringify({ まお: 'HOLD' }), FAKE_SIGTERM_ON_PLAY: '1' },
+  });
+  picker.send({ type: 'install', voice: CORAL });
+  await until(() => ctx.aivis.count(INSTALL_PATH) === 1, 'エンジンに渡している');
+  assert.equal(recordedUuids(ctx), null, '答えが届くまでは書かない');
+  picker.send({ type: 'preview', voice: MAO });
+  assert.equal(await picker.exited, 0);
+  assert.deepEqual(recordedUuids(ctx), [CORAL_UUID]);
+  assert.equal(fs.existsSync(partial), false);
+  assert.deepEqual([picker.answers.some(isInstallEnd), picker.ofType('done')], [false, []], '答えを待たずに終わる');
 });

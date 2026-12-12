@@ -1,6 +1,6 @@
 /**
  * AivisHub の声を DL してエンジンに入れる処理（scripts/hub/installer.js）のテスト: 手順ごとの成功、失敗の種類ごとの英語の文、
- * 入れた記録（hub/installed.json）を書くときと書かないとき、取り消し、途中のファイルの片付け
+ * 入れた記録（hub/installed.json）を書くときと書かないとき、記録の印（installed.json.lock）、取り消し、途中のファイルの片付け
  *   node --test test/*.test.js
  *
  * 本物の AivisHub にも、本物のエンジンにもつながない。fetch の行き先を差し替え（test/fixtures/route-fetch.js）、AivisHub への要求は
@@ -72,6 +72,15 @@ async function setUp(t, { details = DETAILS, hubPlan = {}, enginePlan = {}, inst
 async function waitWithMockedTimers(condition, label) {
   for (let i = 0; i < 100000 && !condition(); i += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.ok(condition(), `timed out: ${label}`);
+}
+
+/** 止めた時計（t.mock.timers）を少しずつ進めながら、running（h.track() したもの）が終わるまで待つ */
+async function finishWithMockedTimers(t, running) {
+  for (let i = 0; i < 100000 && !running.settled; i += 1) {
+    t.mock.timers.tick(10);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return running.promise;
 }
 
 /** 失敗の結果 */
@@ -365,21 +374,13 @@ test('installHubModel: 古い Node.js（fs.openAsBlob がない）でも、読�
 
 test('installHubModel: /speakers に話者が全員出るまで、1 秒おきに問い合わせる（取れない、答えの形が違うときも続ける）。30 秒たっても出なければ notListed で、記録は書いたまま', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  /** 入れる処理が終わるまで、1 秒ずつ進める */
-  const finish = async (running) => {
-    for (let i = 0; i < 100000 && !running.settled; i += 1) {
-      t.mock.timers.tick(10);
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-    return running.promise;
-  };
   const answers = { 1: fakeEngine.fail(500), 2: fakeEngine.json(200, { speakers: [] }), 3: fakeEngine.json(200, [null, ENGINE_SPEAKERS[0]]), 4: fakeEngine.cut };
   const late = await setUp(t, { enginePlan: { '/speakers': answers } });
-  assert.equal((await finish(h.track(late.run()))).outcome, 'done');
+  assert.equal((await finishWithMockedTimers(t, h.track(late.run()))).outcome, 'done');
   assert.equal(late.engine.count('/speakers'), 5, '4 回は、出ていないか、取れなかった');
 
   const never = await setUp(t, { installs: [ENGINE_SPEAKERS[0]] });
-  assert.deepEqual(await finish(h.track(never.run())), failed('notListed', 'not in the voice list after 30s. Restart the engine and reopen.'), '2 人目の話者が出ない');
+  assert.deepEqual(await finishWithMockedTimers(t, h.track(never.run())), failed('notListed', 'not in the voice list after 30s. Restart the engine and reopen.'), '2 人目の話者が出ない');
   assert.deepEqual([never.record().length, never.hubFiles()], [1, ['installed.json']], 'エンジンは 2xx を返したので、記録は残す');
 });
 
@@ -410,6 +411,111 @@ test('入れた記録: 同じ声は置き換え、ほかの声は残す。読め
   assert.equal(result.outcome, 'done');
   assert.notEqual(result.recordError, null);
   assert.equal(typeof result.recordError, 'string');
+});
+
+/** 入れた記録の印（installed.json.lock）を、ほかの動いているプロセス（テストを起動した親）が持っていることにする。消す関数を返す */
+function holdRecordLock(ctx) {
+  const lockFile = path.join(ctx.dataDir, 'hub', 'installed.json.lock');
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+  fs.writeFileSync(lockFile, String(process.ppid));
+  return () => fs.rmSync(lockFile);
+}
+
+test('入れた記録: ほかのプロセスが印（installed.json.lock）を持っていれば、放すまで待ってから読んで書く（先に書かれた声を消さない）', async (t) => {
+  const ctx = await setUp(t);
+  const release = holdRecordLock(ctx);
+  const running = h.track(ctx.run());
+  await h.waitFor(() => ctx.engine.count(INSTALL_PATH) === 1, 5000, 'エンジンに渡す');
+  await h.sleep(300);
+  assert.deepEqual([running.settled, ctx.record(), ctx.engine.count('/speakers')], [false, null, 0], '印が空くまで書かない');
+  // 印を持っているプロセスが、ほかの声を書いて、印を放した
+  const other = { uuid: 'other', name: 'ほかの声', version: '1.0.0', installedAt: '2026-12-01T00:00:00.000Z' };
+  fs.writeFileSync(path.join(ctx.dataDir, 'hub', 'installed.json'), JSON.stringify({ format: 1, models: [other] }));
+  release();
+  const result = await running.promise;
+  assert.deepEqual([result.outcome, result.recordError], ['done', null]);
+  assert.deepEqual(ctx.record().map(({ uuid }) => uuid), ['other', UUID]);
+  assert.deepEqual(ctx.hubFiles(), ['installed.json'], '書き終えたら、印を消す');
+});
+
+test('入れた記録: 印を 3 秒待っても取れなければ、書かずに理由を recordError に添える（入れ終えたときも、答えが途中で切れたときも）。持ち主のいない印は回収して書く', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const recordError = 'another process is still writing it';
+  // [説明, エンジンの install の応え, 結果]
+  const cases = [
+    ['入れ終えた', {}, 'done'],
+    ['答えが途中で切れた', { 1: fakeEngine.cut }, 'failed'],
+  ];
+  for (const [label, answers, outcome] of cases) {
+    const ctx = await setUp(t, { enginePlan: { [INSTALL_PATH]: answers } });
+    holdRecordLock(ctx);
+    const result = await finishWithMockedTimers(t, h.track(ctx.run()));
+    assert.deepEqual([result.outcome, result.recordError], [outcome, recordError], label);
+    assert.deepEqual([ctx.record(), ctx.hubFiles()], [null, ['installed.json.lock']], `${label}: ほかのプロセスの印は消さない`);
+  }
+
+  const abandoned = await setUp(t);
+  holdRecordLock(abandoned);
+  // 印の pid のプロセスが、もう動いていない
+  const realKill = process.kill.bind(process);
+  const gone = () => {
+    throw h.fsError('ESRCH');
+  };
+  t.mock.method(process, 'kill', (pid, signal) => h.lookup({ [process.ppid]: gone }, pid, () => realKill(pid, signal))());
+  const result = await finishWithMockedTimers(t, h.track(abandoned.run()));
+  assert.deepEqual([result.outcome, result.recordError, abandoned.record().length], ['done', null, 1]);
+});
+
+test('入れた記録: 書いたあとに印を消せなくても、書けたことにする。印を作れなければ、その理由を recordError に添える', async (t) => {
+  const kept = await setUp(t);
+  const lockFile = path.join(kept.dataDir, 'hub', 'installed.json.lock');
+  const restoreRm = h.hookFs('rmSync', { [lockFile]: { other: h.throws('EBUSY') } });
+  const written = await kept.run();
+  restoreRm();
+  assert.deepEqual([written.outcome, written.recordError, kept.record().length, fs.existsSync(lockFile)], ['done', null, 1, true]);
+
+  const noLink = await setUp(t);
+  const restoreLink = h.hookFs('linkSync', { [path.join(noLink.dataDir, 'hub', 'installed.json.lock')]: { other: h.throws('ENOTSUP') } }, { argIndex: 1 });
+  const result = await noLink.run();
+  restoreLink();
+  assert.deepEqual([result.outcome, result.recordError, noLink.record()], ['done', h.fsError('ENOTSUP').message, null]);
+});
+
+test('onSend: エンジンに POST を送るときに 1 回だけ呼び、記録をすぐ書く関数を渡す。呼ぶと答えを待たずに書き、そのあと答えが届いても書き直さない。送らなければ呼ばない', async (t) => {
+  // [説明, エンジンに渡したあとの結果, 応え]
+  const cases = [
+    ['入れ終えた', 'done', ({ res, listed, installs }) => {
+      listed.speakers = [...listed.speakers, ...installs];
+      res.writeHead(204).end();
+    }],
+    ['答えが途中で切れた', 'failed', ({ res }) => res.socket.destroy()],
+  ];
+  for (const [label, outcome, respond] of cases) {
+    const waiting = [];
+    const ctx = await setUp(t, { enginePlan: { [INSTALL_PATH]: { 1: (args) => waiting.push(args) } } });
+    const sent = [];
+    const running = ctx.run({ onSend: (recordNow) => sent.push([recordNow, ctx.hubRequests().length]) });
+    await h.waitFor(() => waiting.length === 1, 5000, label);
+    assert.deepEqual(sent.map(([, requests]) => requests), [3], `${label}: DL し終えてから、1 回`);
+    assert.equal(ctx.record(), null, `${label}: 呼ぶまでは書かない`);
+    await sent[0][0]();
+    const recorded = ctx.record();
+    assert.deepEqual(recorded.map(({ uuid, name, version }) => [uuid, name, version]), [[UUID, 'コハク', '1.0.0']], label);
+    await h.sleep(5);
+    respond(waiting[0]);
+    const result = await running;
+    assert.deepEqual([result.outcome, result.recordError], [outcome, null], label);
+    assert.deepEqual(ctx.record(), recorded, `${label}: 入れた時刻も変わらない`);
+  }
+
+  const notSent = await setUp(t, { hubPlan: { [FILE_PATH]: aivishub.fail(500) } });
+  let calls = 0;
+  await notSent.run({
+    onSend: () => {
+      calls += 1;
+    },
+  });
+  assert.equal(calls, 0, 'DL に失敗した');
 });
 
 test('installHubModel: signal で取り消したら、エンジンに渡さず cancelled（記録を書かず、途中のファイルを消す）。エンジンに渡し始めたあとは取り消さずに入れ終える', async (t) => {

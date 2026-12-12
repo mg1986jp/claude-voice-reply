@@ -130,6 +130,26 @@ test('downloadFile: 2xx でない答えは http の失敗。Retry-After があ�
   }
 });
 
+test('downloadFile: 2xx でない答えと転送の答えの本文は、読まずに捨てる（つないだ線を放す）', async (t) => {
+  // [説明, 答え, 失敗の種類]
+  const cases = [
+    ['失敗', { status: 503 }, DownloadErrorKind.HTTP],
+    ['転送', { status: 307 }, DownloadErrorKind.REDIRECT],
+  ];
+  for (const [label, init, kind] of cases) {
+    let cancelled = 0;
+    // 終わらない本文（捨てなければ、つないだ線が残る）
+    const body = new ReadableStream({
+      cancel() {
+        cancelled += 1;
+      },
+    });
+    t.mock.method(globalThis, 'fetch', async () => new Response(body, init));
+    await assert.rejects(downloadFile('https://hub.example/file.bin', 1, null), { kind }, label);
+    assert.equal(cancelled, 1, label);
+  }
+});
+
 test('downloadFile: 60 秒のあいだ何も届かなければ stalled。答え（転送も）や中身が届くたびに、数え直す', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   assert.equal(STALL_TIMEOUT_MS, 60 * 1000);
