@@ -65,7 +65,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { DownloadErrorKind, STALL_TIMEOUT_MS, downloadFile, retryAfterSeconds } = require('../lib/download');
+const { DownloadErrorKind, STALL_TIMEOUT_MS, downloadFile, discardBody, retryAfterSeconds } = require('../lib/download');
 const { getHubDir } = require('../lib/paths');
 const { acquireLockFile, releaseLockFile } = require('../engines/engine-files');
 const { freeSpace } = require('../engines/platforms');
@@ -254,8 +254,7 @@ async function fetchModelFile(hub, uuid, signal) {
       body = await response.json();
     } else {
       failed = { status: response.status, retryAfter: response.headers.get('retry-after') };
-      // 失敗の答えの本文は読まずに捨てる（つないだ線を放す）
-      await response.body?.cancel();
+      await discardBody(response);
     }
   } catch (err) {
     throwIfCancelled(signal);
@@ -263,7 +262,11 @@ async function fetchModelFile(hub, uuid, signal) {
   } finally {
     wait.clear();
   }
-  if (failed !== null) throw new HubInstallError(InstallFailure.FETCH, httpFailureMessage(failed.status, failed.retryAfter));
+  if (failed !== null) {
+    // 本文を捨てている間に取り消したときは、失敗ではなく、取り消したことにする
+    throwIfCancelled(signal);
+    throw new HubInstallError(InstallFailure.FETCH, httpFailureMessage(failed.status, failed.retryAfter));
+  }
   const files = (body?.model_files ?? []).filter((file) => file.model_type === 'AIVMX');
   if (files.length === 0) throw new HubInstallError(InstallFailure.NO_AIVMX, 'AivisHub has no file the engine can install. Pick another voice.');
   const file = files.reduce((best, item) => (isNewerVersion(item.version, best.version) ? item : best));

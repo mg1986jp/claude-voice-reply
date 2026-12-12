@@ -10,6 +10,7 @@
  * 失敗はどれも DownloadError（kind が DownloadErrorKind のどれか）で投げる。使う人に見せる文は、使う側が kind から決める
  * （エンジンの配布物と AivisHub の声で、何を確かめれば直るかが違うため。reason の日本語は、エンジンの配布物の文がそのまま使う。
  * 英語の文を作る AivisHub の声は、reason の代わりに、種類ごとの値（redirect、noProgress など）から文を作る）。
+ *   discardBody(response)  使わない答えの本文を、読まずに捨てる（reject しない）
  *   retryAfterSeconds(value, now)  答えの Retry-After（秒数か HTTP の日付）を、待つ秒数にする。読めなければ null
  *
  * 落とす途中で STALL_TIMEOUT_MS のあいだ何も届かなければやめる。転送（3xx）は自分でたどり、転送先は https だけを許す
@@ -82,6 +83,19 @@ async function writeChunk(handle, chunk) {
   }
 }
 
+/**
+ * 使わない答え（2xx でない答え、転送の答え）の本文を、読まずに捨てる（つないだ線を放す）。捨てられなくても reject しない
+ * （本文の途中でつながりが切れたときなど。呼んだ側が、もう届いた状態の番号と Retry-After で失敗を知らせられるように）
+ * @param {Response} response
+ */
+async function discardBody(response) {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // 本文がもう失敗で終わっているとき（つながりが切れたなど）。この答えの本文は使わないので、知らせない
+  }
+}
+
 /** url に GET し、転送をたどって、2xx の答えを返す（転送先は https だけ。ファイルの頭の説明） */
 async function fetchFollowing(url, signal, restartTimer) {
   let current = url;
@@ -90,12 +104,10 @@ async function fetchFollowing(url, signal, restartTimer) {
     restartTimer();
     if (!REDIRECT_STATUSES.has(response.status)) {
       if (response.ok) return response;
-      // 失敗の答えの本文は読まずに捨てる（つないだ線を放す）
-      await response.body?.cancel();
+      await discardBody(response);
       throw new DownloadError(DownloadErrorKind.HTTP, { status: response.status, retryAfter: response.headers.get('retry-after') });
     }
-    // 転送の答えの本文は読まずに捨てる（つないだ線を放す）
-    await response.body?.cancel();
+    await discardBody(response);
     const location = response.headers.get('location');
     if (location === null) {
       throw new DownloadError(DownloadErrorKind.REDIRECT, { reason: `HTTP ${response.status} で、転送先（Location）がない`, redirect: 'noLocation', status: response.status });
@@ -171,4 +183,4 @@ async function downloadFile(url, expectedSize, handle, { onBytes = () => {}, sig
   return hash.digest('hex');
 }
 
-module.exports = { STALL_TIMEOUT_MS, DownloadErrorKind, DownloadError, downloadFile, retryAfterSeconds };
+module.exports = { STALL_TIMEOUT_MS, DownloadErrorKind, DownloadError, downloadFile, discardBody, retryAfterSeconds };
