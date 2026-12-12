@@ -10,7 +10,7 @@
 | UserPromptSubmit | `scripts/work-start.js` | 使う声のエンジンの見張り役に、作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する。取り残されたエンジン（Mac）があれば、先に片付ける（バックグラウンドで動く。何も出力しない） |
 | UserPromptExpansion（matcher `^voice-reply:toggle$`） | `scripts/toggle.js` | `/voice-reply:toggle` を受けて、オン・オフを切り替える。オフでは、見張り役が動かしているエンジンを全部止める |
 | UserPromptExpansion（matcher `^voice-reply:setup$`） | `scripts/setup.js` | `/voice-reply:setup` を受けて、読み上げエンジンの一覧・説明・進み具合を出す。`install` では、入れる処理（`scripts/setup-worker.js`）をフックから切り離して起動する |
-| UserPromptExpansion（matcher `^voice-reply:voice$`） | `scripts/voice-fallback.js` | `/voice-reply:voice` を、mod が受けなかったとき（v2.1.333 より古い版や、組織の設定で mod だけが動いていないとき）だけ受けて、声を選ぶ画面を開けない理由を1行で返す（v2.1.333 から v2.1.338 は、mod が受けて、同じ1行を返す）。`claude -p` では mod が受けてペインを置けないわけを返す。`--bare` では、フックは動かず、mod も（組織が管理するプラグインでなければ）読み込まれず、スキルの自動の読み込みも省かれるため、この案内は出ない可能性がある（`--plugin-dir` で読み込んだときは、スキルが1行を返す。通常インストールしたプラグインのスキルが読み込まれるかは、公式の資料に書かれていない。v2.1.341 では読み込まれなかった） |
+| UserPromptExpansion（matcher `^voice-reply:(voice\|fullvoice)$`） | `scripts/voice-fallback.js` | `/voice-reply:voice` と `/voice-reply:fullvoice` を、mod が受けなかったとき（v2.1.333 より古い版や、組織の設定で mod だけが動いていないとき）だけ受けて、声を選ぶ画面を開けない理由を1行で返す（v2.1.333 から v2.1.338 は、mod が受けて、同じ1行を返す）。`claude -p` では mod が受けてペインを置けないわけを返す。`--bare` では、フックは動かず、mod も（組織が管理するプラグインでなければ）読み込まれず、スキルの自動の読み込みも省かれるため、この案内は出ない可能性がある（`--plugin-dir` で読み込んだときは、スキルが1行を返す。通常インストールしたプラグインのスキルが読み込まれるかは、公式の資料に書かれていない。v2.1.341 では読み込まれなかった） |
 | PostToolUse | `scripts/record-touched-file.js` | Read・Edit・Write・NotebookEdit で扱ったファイルのパスを書き留める（バックグラウンドで動く。matcher でこの4つに絞る） |
 | Stop | `scripts/speak.js` | 返事を読み上げる（バックグラウンドで動く）。読む前に、書き留めたファイルから作業の場所を決め、使う声のエンジンを用意する（起動の途中なら待つ）。読み終わったら、見張り役に作業が終わったと知らせる |
 | SessionEnd | `scripts/session-end.js` | セッションが終わったとき（Claude Code を閉じた、`/clear`、`/resume` で移ったなど）に、すべての見張り役に作業が終わったと知らせる（Stop の読み上げが、Claude Code が終わるときに止められて、知らせが届かなかったときのため。async にしない。何も出力しない） |
@@ -25,7 +25,7 @@
 | `scripts/engines/` | 読み上げエンジンを入れる処理（`/voice-reply:setup`）と、プラグインの更新で表の版が上がったときの入れ替え（`replacer.js`。版の読み方と比べ方は `versions.js` で、engine-update も使う）と、自動で起動して止める処理（見張り役。`keeper.js`、入り口は `scripts/engine-keeper.js`、呼ぶ側は `keeper-client.js`、取り残しの記録は `keeper-record.js`。起動したエンジンの扱いは、入れる処理と同じ `launched-engine.js`）。`catalog.js` はエンジンごとの違いの表（版、配布物と sha256、ポート、uuid、要るもの、外に送るもの、ライセンス、読み上げの違い（`voice`）など）、`platforms.js` は OS ごとの違い（tar、パスの長さの上限、手で起動するコマンドの形）。止めるまでの時間（`idleMinutes`）と起動を待つ上限（`startWaitSeconds`）も `catalog.js` に持つ。エンジンを足すときや版を上げるときは `catalog.js` だけを直し、共通の処理に、エンジンの名前で分ける書き方を入れない。文はすべて `setup-text.js` に置く |
 | `skills/toggle/`、`skills/setup/`、`skills/voice/`、`skills/fullvoice/` | `/voice-reply:toggle`、`/voice-reply:setup`、`/voice-reply:voice`、`/voice-reply:fullvoice` コマンド。どれも、フックの結果を Claude がそのまま見せるだけで、Claude はシェルを使わない（`/voice-reply:voice` と `/voice-reply:fullvoice` は、ふだんは mod が先に受けるので、スキルとフックは mod が動かないときだけ動く） |
 | `scripts/hub/` | `/voice-reply:fullvoice`（#68）で、まだ入っていない AivisHub の声を、声を選ぶ画面に並べる処理。一覧を取って取っておく処理（`models.js`）、ライセンスの印と要点の表（`license-notes.js`。AivisHub の全文を読んで手で書く）、試し聞きの音声を落として取っておく処理（`sample-audio.js`）、声を DL してこの PC のエンジンに入れる処理（`installer.js`。ディスクの空き → DL → 大きさと checksum（SHA-256）を照らす → エンジンの `POST /aivm_models/install` → 入れた記録 `hub/installed.json` → `/speakers` に出たか。記録は、エンジンが入れたと答えたときと、答えが分からなかったとき（係がシグナルで終わるときも）に、`hub/installed.json.lock` の印を持って書く）。2つのコマンドの違いは、係（`scripts/voice-picker.js`）が起動の引数で決める一覧の `hub` の有無だけにし、画面は `hub` があれば行を足すだけにする（同じことをするファイルを増やさない） |
-| `hooks/voice-pane.ts`、`hooks/voice-pane-logic.ts`、`types/index.d.ts` | 声を選ぶ画面（#29）の mod。`/voice-reply:voice` をスキルより先に受けてペインを開き（mod が足すコマンドの名前には「:」を使えないため）、係（`scripts/voice-picker.js`）を起動してやり取りする。`voice-pane.ts` は、描く・キー・焦点・係とのやり取りと、見出しの横で回す印のタイマー（`$.clock.every`）だけを持ち、判断（描く行の組み立て、行に描く名前、印を回すか、次の焦点、一覧が届いたあとの焦点と描く key、Esc で何をするか、ペインの幅、試し聞きと保存に送る声、出す文）は `voice-pane-logic.ts` の純粋な関数に置く（mod の TSX はカバレッジを測れず、ui.key はテストの道具から起こせないため）。`types/index.d.ts` は、mod が `$.state` に持つ値と係の答えの形の決まり（`plugin.json` の `types`）。描く木は、JSX も `h()` も使わず、要素の関数を直接呼んで作る（`Text({ dimColor: true, children: '…' })`、`Box({ flexDirection: 'column', children: [...] })`。JSX は Node で読めず、`h()` は、渡す props の型を `claude plugin validate` が確かめられないため）。Claude Code v2.1.339 以上で使う（係を起動する `$.process.open` は v2.1.336、一覧をスクロールさせる `overflowY="scroll"` は v2.1.337 から。一番下まで読んだかを知る `ui.scroll` は、v2.1.339 の型の定義で確かめた）。v2.1.333 から v2.1.338 は、mod を読み込むが機能が足りないので、mod が開く前に `$.session.version()` で版を確かめ、開かずに代わりのフックと同じ1行を返す（`voice-pane-logic.ts` の `PANE_MIN_VERSION`。版を上げるときは、`scripts/voice-fallback.js`、README、`skills/voice/SKILL.md` の版の文も合わせる）。v2.1.333 より古い版（矢印と Esc を受け取る ui.key がない）は、mod の仕組みがあっても、読み込むときの検査で ui.key を知らずにファイルごと断る（ふつうに入れたプラグインでは、そのわけはデバッグの記録にだけ出る。`--plugin-dir` で開くと会話にも出る）。そのときも読み上げのフックはふだんどおり動き、`/voice-reply:voice` には代わりのフックとスキルが1行で答える |
+| `hooks/voice-pane.ts`、`hooks/voice-pane-logic.ts`、`types/index.d.ts` | 声を選ぶ画面（#29）の mod。`/voice-reply:voice` と `/voice-reply:fullvoice` をスキルより先に受けてペインを開き（mod が足すコマンドの名前には「:」を使えないため）、係（`scripts/voice-picker.js`）を起動してやり取りする。`voice-pane.ts` は、描く・キー・焦点・係とのやり取りと、見出しの横で回す印のタイマー（`$.clock.every`）だけを持ち、判断（描く行の組み立て、行に描く名前、印を回すか、次の焦点、一覧が届いたあとの焦点と描く key、Esc で何をするか、ペインの幅、試し聞きと保存に送る声、出す文）は `voice-pane-logic.ts` の純粋な関数に置く（画面や係を用意せずに、場合分けを確かめられるようにするため）。`types/index.d.ts` は、mod が `$.state` に持つ値と係の答えの形の決まり（`plugin.json` の `types`）。描く木は、JSX も `h()` も使わず、要素の関数を直接呼んで作る（`Text({ dimColor: true, children: '…' })`、`Box({ flexDirection: 'column', children: [...] })`。JSX は Node で読めず、`h()` は、渡す props の型を `claude plugin validate` が確かめられないため）。Claude Code v2.1.339 以上で使う（係を起動する `$.process.open` は v2.1.336、一覧をスクロールさせる `overflowY="scroll"` は v2.1.337 から。一番下まで読んだかを知る `ui.scroll` は、v2.1.339 の型の定義で確かめた）。v2.1.333 から v2.1.338 は、mod を読み込むが機能が足りないので、mod が開く前に `$.session.version()` で版を確かめ、開かずに代わりのフックと同じ1行を返す（`voice-pane-logic.ts` の `PANE_MIN_VERSION`。版を上げるときは、`scripts/voice-fallback.js`、README、`skills/voice/SKILL.md` の版の文も合わせる）。v2.1.333 より古い版（矢印と Esc を受け取る ui.key がない）は、mod の仕組みがあっても、読み込むときの検査で ui.key を知らずにファイルごと断る（ふつうに入れたプラグインでは、そのわけはデバッグの記録にだけ出る。`--plugin-dir` で開くと会話にも出る）。そのときも読み上げのフックはふだんどおり動き、`/voice-reply:voice` と `/voice-reply:fullvoice` には代わりのフックとスキルが1行で答える |
 | `scripts/voice-picker.js` | 声を選ぶ画面（#29）の係。画面を開いている間だけ動き、1行の JSON で命令（`list`、`preview`、`stop`、`nearby`、`save`、`install`、`cancel`、`close`）を受けて答える。エンジンを全部起動して声の一覧を出し、試し聞きを読み、選んだ声を書いて、使うエンジンだけを残す（命令と答えの形は、ファイルの頭の説明）。焦点の近くのキャラクター（画面が `nearby` で送る、上下2人ずつ。AivisSpeech Engine の声は近い2人まで）は、焦点が 500ms 動かず、どのエンジンでも試し聞きの声を作っていない（試し聞きの最後の文を作り終えた）ときだけ、裏でモデルを読み込ませ、試し聞きの1文目を作って取っておく（`scripts/voices/preview-prefetch.js`。エンジンごとに1つずつ進める。始めた段は止めないので、途中で動いた試し聞きはその後ろで待つ。前の、一番上のキャラクターだけを前もって読み込む作りは、これに置き換えた）。そのため、とどまれば隣のキャラクターも初めからすぐ鳴るが、2〜3秒おきに移っていくときは用意が間に合わず、速くならない（裏で始めた段の後ろで待つので、遅くなることもある）。試し聞きは、すぐに鳴らせる声（OS の声で WAV を書き終えたもの、エンジンの声で1文目を取ってあるもの）は待たずに、その場で作る声と、続けて押したとき（前の試し聞きから 300ms のうち）は 150ms 待ってから読む（`Previewer` の説明）。再生のプロセスは、先に起動しておいた控え（`scripts/lib/spare-players.js`）を使う |
 
 ### 読み上げエンジンの入れ方（`/voice-reply:setup`）
@@ -137,7 +137,7 @@ claude plugin validate ./voice-reply
 
 ## テストの流し方
 
-テストは、clone したフォルダの中で流す。`npm test` はテストだけを流し、`npm run test:coverage` はテストを流してカバレッジ（テストで通った行・分岐・関数の割合）も測る。`npm run test:mod` は、声を選ぶ画面の mod のテスト（`hooks/*.test.tsx`）を、Claude Code のテストの道具（`claude plugin test .`）で流す。
+テストは、clone したフォルダの中で流す。`npm test` はテストだけを流し、`npm run test:coverage` はテストを流してカバレッジ（テストで通った行・分岐・関数の割合）も測る。`npm run test:mod` は、声を選ぶ画面の mod のテスト（`hooks/*.test.tsx`）を、本物の Claude Code のテストの道具（`claude plugin test .`）で流す（カバレッジは測らない）。
 
 ```text
 npm test
@@ -154,7 +154,11 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 
 - 要るのは Node.js だけ（`npm run test:mod` は、Claude Code も要る）。テストは Node の標準の機能（`node:test` と `node:assert`）だけで書いていて、`package.json` に依存がないので、`npm install` は要らない。
 - 声を選ぶ画面の判断（`hooks/voice-pane-logic.ts`）は、`test/voice-pane-logic.test.js` が Node の型を外す機能でそのまま `require` して確かめる（Node 22.18 から既定で動く。`npm test` の Node 24 以上で足りる）。
-- `npm run test:mod` は、mod（`hooks/voice-pane.tsx`）を Claude Code の中のテストの道具で動かす。係（`scripts/voice-picker.js`）は起動せず、テストが係の代わりに答える。ログインは要らない（ログインしていないホームと設定のフォルダで流して確かめた）。テストの道具から起こせないもの（ui.key、マウスのホイールとトラックパッドのスクロール、mod が `$.ui.focus` で置く焦点）は、`hooks/voice-pane.test.tsx` の頭の説明に書き、判断は `test/voice-pane-logic.test.js` で確かめる。カバレッジは測れない。
+- 声を選ぶ画面の mod（`hooks/voice-pane.ts`）の動き（描く木、キー、焦点、係に送る命令、画面の状態、会話に出す知らせ）は、`test/voice-pane.test.js` が、偽の Claude Code（`test/fixtures/fake-claude-code.js`）の中で動かして確かめる。カバレッジもここで測り、100%にする。
+  - mod は画面の状態をファイルの一番外の変数に持つので、テストごとに URL を変えて読み込み直す。1つのファイルとしてカバレッジを足し合わせるために、Node の `stripTypeScriptTypes()` を使う。試験的な機能なので、流すと `ExperimentalWarning` が1回出る（失敗ではない）。
+  - 偽の Claude Code は、要素の使い方の間違い（`Box` や `Text` に渡せない props、`Text` の中の `Box` など）を断らない。それは `npm run test:mod` でだけ見つかるので、mod を変えたら両方を流す。
+  - mod が新しく `$` の機能や要素を使うときは、`test/fixtures/fake-claude-code.js` にも足す。
+- `npm run test:mod` は、mod（`hooks/voice-pane.ts`）を本物の Claude Code の中のテストの道具で動かす。要素の使い方や `$` の呼び方を、本物の Claude Code が断らないことを確かめるために流す（カバレッジには入らない）。係（`scripts/voice-picker.js`）は起動せず、テストが係の代わりに答える。ログインは要らない（ログインしていないホームと設定のフォルダで流して確かめた）。テストの道具から起こせないもの（ui.key、マウスのホイールとトラックパッドのスクロール、mod が `$.ui.focus` で置く焦点）は、`hooks/voice-pane.test.tsx` の頭の説明に書き、`test/voice-pane.test.js` で確かめる（ホイールとトラックパッドは Claude Code が動かすので、動いたあとの `ui.scroll` だけ）。
 - `npm test` は、Node.js 24 以上で流す。テストで使う `RegExp.escape` が、24 で入ったため。`npm test` と `npm run test:coverage` は `test/run.js` を呼び、`test/run.js` が `node --test` を起動する。`test/run.js` は、`--` のあとのオプションをテストのファイルの指定（`test/*.test.js`）より前に並べ、ファイルの指定は展開せずに渡して Node に展開させる（Node が展開するのは 21 から）。シェルを通さずに起動するので、Mac と Windows で同じに動く。
 - `package.json` のスクリプトは、テストのファイルの指定で終わらせない。npm は `--` のあとの引数をスクリプトの最後に付け足し、Node はファイルの指定より後ろにあるものをオプションとして読まないので、付け足したオプションが何も言われずに無視される（issue #21）。
 - ファイルの指定なしの `node --test` は使わない。Node は、場所の指定がないと `test/` の下の `.js` をすべて拾い、`test/fixtures/` の偽物のスクリプトまでテストとして流して失敗する。
@@ -163,10 +167,10 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - `npm run test:mod` は、同じワークフローの「plugin-test」のジョブが Linux で流す。Claude Code の版は、声を選ぶ画面に要る一番下の版（`hooks/voice-pane-logic.ts` の `PANE_MIN_VERSION`。今は v2.1.339）に固定し、その版で動くことを確かめる（mod の API とテストの道具が版で変わるため）。`PANE_MIN_VERSION` を上げるときは、手元でその版の `npm run test:mod` が通ることを確かめてから、ワークフローの版も合わせて上げる。手元の新しい版でも `npm run test:mod` を流す。
 - プラグイン本体は Node.js 18 以上で動くが、古い版でテストを動かす仕組み（テストのファイルを自分で探して並べ、Node に渡すスクリプトなど）は足さない。テストを流すのは開発する人だけなので、新しい版で流せば足りる。`test/run.js` はオプションの順番を並べ直すだけで、ファイルは Node に探させる。
 - Windows の PowerShell から流すときも、`npm test` と `npm run test:coverage` のままで動く。`--` も、引用符で囲まずにそのまま書いてよい（PowerShell 7 で確かめた）。
-- 名前で絞ると、当たるテストがないファイルも、ファイルごとに1件と数えられる（たとえば1件に絞ると、テストは1件だけ流れ、件数は `tests 18` と出る）。
+- 名前で絞ると、当たるテストがないファイルも、ファイルごとに1件と数えられる（たとえば1件に絞ると、テストは1件だけ流れ、`tests` の件数は、テストのファイルの数になる）。
 - `--test-reporter` を指定すると、画面の表示（spec）は出なくなる。画面にも出したいときは、`--test-reporter=spec --test-reporter-destination=stdout` も並べる。書き出す先に clone したフォルダの中のパスを書くと、git の追跡していないファイルとして残るので、フォルダの外に書くか、使い終えたら消す。
-- 待ち時間を確かめるテストがあるため、終わるまで20秒ほどかかる。すべて通ると、最後に `fail 0` と出る。
-- `npm run test:coverage` は、`scripts/` の下のファイルと `hooks/` の下の `.ts`（声を選ぶ画面の判断）ごとに、行・分岐・関数の割合を表で出す（mod の `.tsx` は Node で読み込めないので測らない）。テストが一度も読み込まないファイルも、行 0% で表に出る（分岐と関数は 100% と出るので、行の割合で気づく）。どれか1つでも100%を切ると、テストがすべて通っていても失敗し（終了コード 1）、`ℹ Error: 99.71% line coverage does not meet threshold of 100%.` のように、足りない項目ごとに1行出る。結果はファイルには書き出さない（書き出すときは、上の lcov の例のように `--` のあとで指定する）。
+- 待ち時間を確かめるテストがあるため、終わるまで30秒ほどかかる。すべて通ると、最後に `fail 0` と出る。
+- `npm run test:coverage` は、`scripts/` の下のファイルと `hooks/` の下の `.ts`（声を選ぶ画面の mod と判断）ごとに、行・分岐・関数の割合を表で出す。テストが一度も読み込まないファイルも、行 0% で表に出る（分岐と関数は 100% と出るので、行の割合で気づく）。どれか1つでも100%を切ると、テストがすべて通っていても失敗し（終了コード 1）、`ℹ Error: 99.71% line coverage does not meet threshold of 100%.` のように、足りない項目ごとに1行出る。結果はファイルには書き出さない（書き出すときは、上の lcov の例のように `--` のあとで指定する）。
 - テストでは本物の声も音も出さない。声を出す子プロセス（`say`、PowerShell、`osascript`）は偽物にし、Mac として動いていることにするテストもあるので、Windows でも Mac 向けの処理まで確かめられる。
 - 読み上げエンジン（AivisSpeech Engine、VOICEVOX ENGINE）は、テストの中で動く偽のエンジンを使う。本物のエンジンが動いている PC でも、本物にはつながない。`speak.js` を起動するテストは、データフォルダに OS の声を選んでおく（エンジンの声で読むテストは、声を選ばずに偽のエンジンの URL を渡す）。
 - 本物のエンジンと AivisHub につながせない道具（`test/fixtures/no-real-engine.js`）は、`test/run.js` が環境変数 `NODE_OPTIONS` の `--require` で、テストのどのプロセスにも、そこから起動する子プロセスにも読み込ませる（`npm test` と `npm run test:coverage`。テストのファイルで読み込ませない）。
@@ -185,9 +189,12 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 
 ## カバレッジ
 
+- 測るのは、`scripts/` の下のファイルと `hooks/` の下の `.ts`（`package.json` の `test:coverage` の `--test-coverage-include`）。測る対象に入っていないファイルは、テストが1つもなくても100%のまま通ってしまうので、`test/measured-files.test.js` が、リポジトリのプログラムのファイル（`.js`、`.ts`、`.tsx`、`.jsx` など）のどれもが、測る対象か、測らないファイルの一覧（そのテストの `NOT_MEASURED`。わけも書く）に入っていることを確かめる。
+  - 落ちたら、新しいファイルを測る対象に入る形で置く。`hooks/` の下は、JSX を使わない `.ts` で書く（Node は `.tsx` と `.jsx` を読めず、測る対象に入れても、何も言わずに飛ばす）。`scripts/` の下では、`test-` で始まる名前、`.test.js` などで終わる名前、`test` というフォルダも使わない（Node がテストとみなして飛ばす）。
+  - `.github/scripts/` は、利用者に届くプラグインのコードではないので、測らないと決めている。
 - PR を作る前に、手元の PC で `npm run test:coverage` を流し、`scripts/` と `hooks/` の `.ts` の行・分岐・関数がすべて100%であることを確かめる。100%を切ったまま PR を作らない。PR を作ったあとの push も、100%を確かめてから行う（PR への push で、GitHub Actions のチェックが動くため）。
 - 差分の合意を取る段階（プロダクトコードだけを先に push して、合意のあとでテストを書くとき）では、カバレッジが100%を切ったままブランチを push してよい。PR を作る前には100%にする。
-- Mac と Windows の両方の確かめは、GitHub Actions に任せる（分岐の数え方が OS で変わるため、片方だけでは足りない）。チェック「test-coverage (mac)」と「test-coverage (windows)」の両方が通らないと、main に merge できない（main のルールセット）。もう1台の PC で流し直さなくてよい。
+- Mac と Windows の両方の確かめは、GitHub Actions に任せる（分岐の数え方が OS で変わるため、片方だけでは足りない）。チェック「test-coverage (mac)」「test-coverage (windows)」「plugin-test」（`npm run test:mod`）がすべて通らないと、main に merge できない（main のルールセット）。もう1台の PC で流し直さなくてよい。
 - チェックが落ちたら、Actions のログで落ちたテストか足りないカバレッジを見て直す。ルールセットを止めて merge しない。
 - ジョブに「The job was not acquired by Runner of type hosted even after multiple attempts」と出て、ステップが1つも流れずに落ちたときは、マシンが空かなかっただけなので、`gh run rerun （実行の id） --failed` で落ちたジョブだけを流し直す。
 - PR の「何を確かめたか」には、手元で流した OS の全体のカバレッジ（行・分岐・関数）と、Actions の両方のチェックが通ったことを書く。
@@ -216,11 +223,11 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - **起動を待つ上限**：入れる処理（1）と3の段は、どちらも `installer.js` の `START_TIMEOUT_MS`（10分）まで、エンジンが `/version` に応答するのを待つ（`check.js` は、この値を読み込んで使う）。利用者が入れるときも同じ10分。上限なので、早く応答すればそこで先に進む。2026-12-11 に、Windows の AivisSpeech Engine で、初めての起動の BERT の読み込みに約4分かかって、前の上限の5分を超えて落ち、流し直しても292秒かかったため、5分から10分にした（issue #74。環境変数で CI だけ延ばすことはしない。プラグインのコードが環境変数を読むと、利用者が `settings.json` の `env` に書いたときにも効いてしまい、不要な設定が増えるため）
 - **通らなかったとき**：ログの `::error` の見出しに、通らなかった段の名前が出る。ログの終わりに、`state.json`、`engine.log`（エンジンの標準エラー出力。標準出力は、読んだ文章の入ったアクセスログが出るので、`launched-engine.js` が捨てている）、エンジンが自分で書くログ（表の `logFiles`）も出す。段ごとにかかった時間と、測った値（展開後の大きさ、入れている途中に要る空き、一番長いパス、人数とスタイル数）は、ログの終わりとジョブの概要に出る
 - **起動にかかった秒数**：入れる処理が起動したエンジン（1-3）と、3の段で起動したエンジンの、起動から `/version` が応答するまでの秒数（応答を観測できなかったときは、段の終わりまでの秒数）を、通っても落ちても、待ち終えたところと、ログの終わりと、ジョブの概要に出す。1-3 は、`check.js` が入れる処理とは別に `/version` を問い合わせて測るので、問い合わせの合間に応答して止まったのを見逃すことがある。見逃したまま入れ終えた（done）ときは「応答した時刻は分からない」と出す。入れる処理が応答を確かめたあとに落ちた（`/speakers` の確かめなど）ときは見分けられないので、「応答しなかった」とは言い切らず、「応答を観測できなかった」と出す。この表示で、通ったか落ちたかは決めない
-- **スクリプトの場所**：`.github/scripts/real-engine/` に置く。`npm run test:coverage` は `scripts/` の下だけを数えるので、カバレッジ100%の決まりには入らない（プラグインのコードを読み込んで使うだけで、フックからは呼ばないため）
+- **スクリプトの場所**：`.github/scripts/real-engine/` に置く。カバレッジ100%の決まりには入らない（プラグインのコードを読み込んで使うだけで、フックからは呼ばず、利用者に届くコードではないため。「カバレッジ」を参照）
 
 ## エンジンの新しい版の見つけ方（`.github/workflows/engine-update.yml`）
 
-2つのエンジンの公式の GitHub のリリースに、表（`catalog.js`）の版より新しい版が出ていないかを決まった時刻に確かめ、出ていれば、表と README を書き換えた PR を自動で作る（issue #51。決め方は、issue #51 の「決めたこと」で 2026-12-06 に持ち主と決め、決めたこと 3 を 2026-12-07 に書き換えた）。PR では、プラグインの版（`.claude-plugin/plugin.json`）の3つ目の数も1つ上げる（issue #52）。PR では、本物のエンジンの確かめ（real-engine）と test-coverage が動き、すべて通れば、engine-update-merge のワークフローが自動で merge する（「自動の PR の merge」を参照）。
+2つのエンジンの公式の GitHub のリリースに、表（`catalog.js`）の版より新しい版が出ていないかを決まった時刻に確かめ、出ていれば、表と README を書き換えた PR を自動で作る（issue #51。決め方は、issue #51 の「決めたこと」で 2026-12-06 に持ち主と決め、決めたこと 3 を 2026-12-07 に書き換えた）。PR では、プラグインの版（`.claude-plugin/plugin.json`）の3つ目の数も1つ上げる（issue #52）。PR では、本物のエンジンの確かめ（real-engine）、test-coverage、plugin-test が動き、すべて通れば、engine-update-merge のワークフローが自動で merge する（「自動の PR の merge」を参照）。
 
 - **いつ動くか**：毎週月曜の朝5時17分（日本時間。cron の `timezone` に `Asia/Tokyo` を書く）と、手で動かしたとき（`workflow_dispatch`）。月曜にするのは、何かあっても週末に持ち越さないため。17分にするのは、GitHub の決まった時刻の実行が毎時0分に混み、遅れたり取りこぼされたりするため（GitHub の文書の "High load times include the start of every hour."）
 - **版の選び方**：下書きとプレリリースを除き、タグが `数字.数字.数字` のものの中で、版の数字が一番大きいものを選ぶ（`/releases/latest` と一覧の並びには頼らない）。出てからの日数は待たず、表の版より新しければ、次の実行ですぐ取り込む（2026-12-07 に持ち主が決めた。待つ日数は裏付けのない目安で、それより短い間隔で版が出続けると、ずっと取り込めなくなるため。壊れた版は、PR で動く real-engine で止まる）。候補より後に、タグが `数字.数字.数字` でない正式なリリースが出ていれば、ログに `::warning` を出す（タグの付け方が変わったことに気づくため）
@@ -239,7 +246,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - **手元で試す**：`GITHUB_REPOSITORY=mg1986jp/claude-voice-reply GITHUB_SHA=$(git rev-parse HEAD) BASE_BRANCH=main GITHUB_TOKEN=$(gh auth token) node .github/scripts/engine-update/check-updates.js decide --plan （書き出すファイル）`。GitHub は読むだけで、何も作らない（`apply` は手元では流さない）
 - **公開リポジトリで止まること**：公開リポジトリでは、60日リポジトリに動きがないと、決まった時刻の実行を GitHub が止める（GitHub の文書。何が「動き」に入るかは書かれていない）。エンジンのリリースの間隔は60日を大きく超えることがある（1.2.0 から 1.3.0 は213日）ので、実際に起こりうる。止まったら、Actions の画面で「engine-update」を選び、「Enable workflow」を押す（ターミナルからは `gh workflow enable engine-update.yml`）
 - **失敗したとき**：決まった時刻の実行が失敗すると、このワークフローのファイルの cron を最後に変えた人に、GitHub が知らせる。ログの `::error` に、決められなかったエンジンや、作るのに失敗したエンジンと理由が出る。1つのエンジンで決められなくても、作るのに失敗しても、もう1つのエンジンの PR と知らせは作る。App のトークンがなくても、`GITHUB_TOKEN` で立てられる知らせは立てる（どれも、ジョブは失敗のまま終わる）
-- **スクリプトの場所**：`.github/scripts/engine-update/` に置く（入り口は `check-updates.js`、決め方は `decide.js`、作り方は `apply.js`、配布物の照らし方は `asset-plan.js`、リリースノートの照らし方は `notes.js`、版の選び方は `releases.js`、書き換えは `rewrite.js`、文と目印は `text.js`、API は `github.js`。自動の PR の merge は `auto-merge.js` で、「自動の PR の merge」を参照）。依存は足さない。判断の部分は `test/engine-update.test.js` で確かめる（`npm test` で流れる。偽の GitHub の API は `test/fixtures/fake-github-api.js`）。`scripts/` の外なので、カバレッジ100%の決まりには入らない
+- **スクリプトの場所**：`.github/scripts/engine-update/` に置く（入り口は `check-updates.js`、決め方は `decide.js`、作り方は `apply.js`、配布物の照らし方は `asset-plan.js`、リリースノートの照らし方は `notes.js`、版の選び方は `releases.js`、書き換えは `rewrite.js`、文と目印は `text.js`、API は `github.js`。自動の PR の merge は `auto-merge.js` で、「自動の PR の merge」を参照）。依存は足さない。判断の部分は `test/engine-update.test.js` で確かめる（`npm test` で流れる。偽の GitHub の API は `test/fixtures/fake-github-api.js`）。利用者に届くコードではないので、カバレッジ100%の決まりには入らない（「カバレッジ」を参照）
 
 ## 自動の PR の merge（`.github/workflows/engine-update-merge.yml`）
 
@@ -250,17 +257,18 @@ engine-update が作った自動の PR を、確かめがすべて通ったら�
   - ラベル `engine-update` が付いている
   - ブランチの名前が `engine-update/` で始まり、ブランチがこのリポジトリにある（フォークの PR でない）
   - main に入れる
-- **merge する条件**：PR の今の先頭のコミットで、次の8つのチェック（GitHub Actions のもの）がすべて終わって成功し、PR のプラグインの版（`plugin.json`）が main のプラグインの版より新しいとき
+- **merge する条件**：PR の今の先頭のコミットで、次の9つのチェック（GitHub Actions のもの）がすべて終わって成功し、PR のプラグインの版（`plugin.json`）が main のプラグインの版より新しいとき
   - test-coverage の2つ：`test-coverage (mac)`、`test-coverage (windows)`
+  - 声を選ぶ画面のテスト：`plugin-test`
   - real-engine の6つ：`real-engine (mac, aivisspeech)`、`real-engine (mac, voicevox)`、`real-engine (windows, aivisspeech)`、`real-engine (windows, voicevox)`、`real-engine (mac-x64, aivisspeech)`、`real-engine (mac-x64, voicevox)`
   - real-engine は main の必須のチェックに入れていないので（「本物のエンジンの確かめ」を参照）、このワークフローが自分で確かめる。同じ名前のチェックが2つ以上あれば（ジョブを動かし直したとき）、あとのものを見る
   - プラグインの版を比べるのは、PR を作ったあとで、ほかの PR で main のプラグインの版が上がったときに、同じ版のまま merge しないため（merge すると、その版を入れている人のプラグインの更新に、この変更が届かない）
-- **いつ動くか**：test と real-engine のワークフローが終わるたびに（`workflow_run` の `completed`。確かめが動いたブランチの名前が `engine-update/` で始まるときだけ）。2つは別のワークフローで、終わる順は決まらないので、どちらが終わったときも8つのチェックを読み直し、1つでも終わっていなければ何もしない（もう片方が終わったときに、また動く）。終わった確かめのコミットが PR の今の先頭でなければ、何もしない（今の先頭の確かめが終わったときに、また動く）。同じブランチについて2つ同時には動かない（`concurrency`）
+- **いつ動くか**：test と real-engine のワークフローが終わるたびに（`workflow_run` の `completed`。確かめが動いたブランチの名前が `engine-update/` で始まるときだけ）。2つは別のワークフローで、終わる順は決まらないので、どちらが終わったときも9つのチェックを読み直し、1つでも終わっていなければ何もしない（もう片方が終わったときに、また動く）。終わった確かめのコミットが PR の今の先頭でなければ、何もしない（今の先頭の確かめが終わったときに、また動く）。同じブランチについて2つ同時には動かない（`concurrency`）
 - **merge の仕方**：GitHub App「mg1986jp-workflow-bot」のトークンで、merge コミットの方法で merge する（main のルールセットが merge コミットだけを許す）。確かめた先頭のコミットを `sha` に付けるので、確かめたあとで先頭が変わっていれば、GitHub が断る（409。そのときは何もせず、新しい先頭の確かめが終わるのを待つ）。merge したらブランチを消す（リポジトリの「merge したらブランチを消す」の設定は切ってあるため）。そのあとで engine-update を動かす（`workflow_dispatch`。待っていたほかのエンジンの PR を作るため。「エンジンの新しい版の見つけ方」の「自動の PR は1つずつ出す」を参照）
-- **merge しないとき**：どれかのチェックが落ちた（8つがすべて終わったあとで、成功でないものがある）とき、プラグインの版が main の版より新しくないとき、merge が断られた（main とぶつかっているなど）ときは、merge せず、わけを PR にコメントで書く（落ちたときは、落ちたチェックと結果とジョブへのリンク）。コメントの最後に見えない印（`<!-- engine-update-merge: （先頭のコミット） -->`）を入れ、同じ先頭のコミットについては1回だけ書く。PR は開いたままにする
+- **merge しないとき**：どれかのチェックが落ちた（9つがすべて終わったあとで、成功でないものがある）とき、プラグインの版が main の版より新しくないとき、merge が断られた（main とぶつかっているなど）ときは、merge せず、わけを PR にコメントで書く（落ちたときは、落ちたチェックと結果とジョブへのリンク）。コメントの最後に見えない印（`<!-- engine-update-merge: （先頭のコミット） -->`）を入れ、同じ先頭のコミットについては1回だけ書く。PR は開いたままにする
 - **merge しなかった PR の直し方**：直すコミットを PR に足す（確かめがまた動き、すべて通れば merge する）。一時的な失敗なら、Actions の画面で落ちたジョブを動かし直す（「Re-run failed jobs」。通れば merge する）。取り込まないときは、PR を閉じる（閉じても、同じ版の PR があるので、engine-update は作り直さない）
 - **鍵とトークン**：App のトークンは、merge すると決めたときだけ作る（権限は engine-update と同じく `contents: write` と `pull-requests: write`）。ワークフローの `GITHUB_TOKEN` の権限は、`contents: read`、`checks: read`、`pull-requests: write`（コメントを書く）、`actions: write`（engine-update を動かす）だけ。`GITHUB_TOKEN` で動かした `workflow_dispatch` は、ほかのイベントと違い、ワークフローを動かす（GitHub の決まり）
 - **PR のコードは動かさない**：`workflow_run` で動くワークフローは、PR のブランチではなく main のファイルが動き、Secrets を使える。そのため、PR のコードは取り出さず、PR とチェックの結果と `plugin.json` を API で読むだけにする。PR の番号やブランチの名前は、`run:` に式で埋め込まない
 - **main にあるときだけ動く**：`workflow_run` のワークフローは、ファイルが既定のブランチにあるときだけ動く（GitHub の決まり）。このワークフローを変える PR では、このワークフローは動かない（変えたものが動くのは、merge したあと）
 - **失敗したとき**：ログの `::error` に、merge できなかったわけ、ブランチを消せなかったわけ、engine-update を動かせなかったわけが出る。ブランチを消せなかったときは手で消す。engine-update を動かせなかったときは、待っていたエンジンの PR は次の決まった時刻に作る（すぐ作りたいときは、手で動かす）
-- **スクリプトの場所**：`.github/scripts/engine-update/auto-merge.js`（入り口は `node .github/scripts/engine-update/auto-merge.js check|merge`。文と印は `text.js`、API は `github.js` を engine-update と共に使う）。判断の部分は `test/engine-update-merge.test.js` で確かめる。`scripts/` の外なので、カバレッジ100%の決まりには入らない
+- **スクリプトの場所**：`.github/scripts/engine-update/auto-merge.js`（入り口は `node .github/scripts/engine-update/auto-merge.js check|merge`。文と印は `text.js`、API は `github.js` を engine-update と共に使う）。判断の部分は `test/engine-update-merge.test.js` で確かめる。利用者に届くコードではないので、カバレッジ100%の決まりには入らない（「カバレッジ」を参照）

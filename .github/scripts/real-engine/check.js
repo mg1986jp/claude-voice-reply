@@ -34,7 +34,7 @@
  * 概要に出す
  * （2026-12-11 に、Windows の AivisSpeech Engine で、初めての起動の BERT の読み込みに約 4 分かかり、前の上限の 5 分を超えて落ちた。issue #74）。
  *
- * このファイルは scripts/ の外に置くので、カバレッジ（npm run test:coverage は scripts/ の下だけを数える）には入らない。
+ * このファイルは、利用者に届くプラグインのコードではないので、カバレッジ（npm run test:coverage）では測らない（test/measured-files.test.js）。
  */
 'use strict';
 

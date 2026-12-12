@@ -38,7 +38,7 @@
  *   GITHUB_API_URL      GitHub の API の URL（GitHub Actions が入れる。ないときは https://api.github.com）
  *   GITHUB_OUTPUT       GitHub Actions が入れる（ないときは書かない）
  *
- * このファイルは scripts/ の外に置くので、カバレッジ（npm run test:coverage は scripts/ の下だけを数える）には入らない。
+ * このファイルは、利用者に届くプラグインのコードではないので、カバレッジ（npm run test:coverage）では測らない（test/measured-files.test.js）。
  */
 'use strict';
 

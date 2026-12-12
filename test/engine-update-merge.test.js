@@ -3,7 +3,7 @@
  *
  * 本物の GitHub にはつながない。API は偽の GitHub の API（fixtures/fake-github-api.js）が返す。
  * プラグインの版は、本物の .claude-plugin/plugin.json の版から作る（テストに版を書くと、版を上げたときに落ちるため。issue #54 と同じ考え）。
- * .github/scripts/ は scripts/ の外なので、カバレッジ（npm run test:coverage）の数には入らない。
+ * .github/scripts/ は、カバレッジ（npm run test:coverage）では測らない（わけは test/measured-files.test.js）。
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く。test/helpers.js）。
  */
 'use strict';

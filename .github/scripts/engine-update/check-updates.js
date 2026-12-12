@@ -21,7 +21,7 @@
  *   GITHUB_OUTPUT、GITHUB_STEP_SUMMARY   GitHub Actions が入れる（ないときは書かない）
  *   APPLY               true のとき、decide のあとで apply が動く（ログに、試しかどうかを出すためだけに使う）
  *
- * このファイルは scripts/ の外に置くので、カバレッジ（npm run test:coverage は scripts/ の下だけを数える）には入らない。
+ * このファイルは、利用者に届くプラグインのコードではないので、カバレッジ（npm run test:coverage）では測らない（test/measured-files.test.js）。
  * 判断の部分は test/engine-update.test.js で確かめる。
  */
 'use strict';

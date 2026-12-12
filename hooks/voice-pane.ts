@@ -63,7 +63,9 @@
  * h() は、渡す props の型を claude plugin validate が確かめられないため。
  *
  * mod が持つのは、描く・キー・焦点・係とのやり取りと、回す印のタイマーだけ。次の焦点、Esc で何をするか、描く行の組み立て、印を回すか、
- * 一覧が届いたあとの焦点、ペインの幅などの判断は、voice-pane-logic.ts の純粋な関数に任せる（ui.key は claude plugin test から起こせないので、判断は node:test で確かめる）
+ * 一覧が届いたあとの焦点、ペインの幅などの判断は、voice-pane-logic.ts の純粋な関数に任せる。
+ * このファイルの動きは、偽の Claude Code の中で node:test で確かめ（test/voice-pane.test.js。カバレッジもここで測る）、要素の使い方は、
+ * 本物の Claude Code のテストの道具（claude plugin test。voice-pane.test.tsx）で確かめる
  */
 import { atom, read, update } from 'claude-code'
 import type { Child, EngineInterface, Register, Timer } from 'claude-code'

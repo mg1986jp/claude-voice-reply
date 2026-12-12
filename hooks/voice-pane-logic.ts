@@ -22,8 +22,7 @@
  * DL している途中は Esc で
  * 取り消せる（canCancelInstall()）。入れ終えたら、エンジンの声のスタイルの一覧に移り、取り消した、失敗したときは、ライセンスの画面のまま
  * 結果の行を出す（installOutcome()）
- * mod は、描く・キー・焦点・係とのやり取りだけを持ち、ここを呼ぶ。ui.key は claude plugin test の道具から起こせないので、
- * キーの判断はここで node:test で確かめる
+ * mod は、描く・キー・焦点・係とのやり取りだけを持ち、ここを呼ぶ。ここの場合分けは、test/voice-pane-logic.test.js（node:test）で確かめる
  */
 import type {
   PaneInstall,
