@@ -132,7 +132,7 @@ const InstallStep = Object.freeze({
  * 失敗の種類（結果の reason。画面は、これで英語の状態の言葉を決める）
  *   remoteEngine     エンジンの URL がこの PC でない
  *   fetch            AivisHub の声の情報を取れなかった
- *   invalidModel     AivisHub の答えの形が違う（UUID、checksum、大きさ）
+ *   invalidModel     AivisHub の答えを JSON として読めない、答えの形が違う（UUID、checksum、大きさ）
  *   noAivmx          AivisHub に AIVMX のファイルがない
  *   diskCheck        ディスクの空きを確かめられなかった
  *   diskSpace        ディスクの空きが足りない（DL の前）
@@ -240,7 +240,7 @@ function httpFailureMessage(status, retryAfter) {
 
 /**
  * 2. AivisHub の、そのモデルの情報から、DL するファイル（一番新しい版の AIVMX）と、話者とスタイルを読む。
- * 取れない、AIVMX のファイルがない、checksum が SHA-256 の形でないときは HubInstallError を投げる
+ * 取れない、JSON として読めない、AIVMX のファイルがない、checksum が SHA-256 の形でないときは HubInstallError を投げる
  * @returns {Promise<{ name: string, size: number, checksum: string, version: string, speakers: { uuid: string, styles: string[] }[] }>}
  */
 async function fetchModelFile(hub, uuid, signal) {
@@ -258,6 +258,10 @@ async function fetchModelFile(hub, uuid, signal) {
     }
   } catch (err) {
     throwIfCancelled(signal);
+    // 答えは最後まで届いたが、JSON でない（response.json() の SyntaxError。途中で切れた、時間切れは、ほかの例外になる）
+    if (err instanceof SyntaxError) {
+      throw new HubInstallError(InstallFailure.INVALID_MODEL, 'AivisHub returned an unreadable response. Try again later.');
+    }
     throw new HubInstallError(InstallFailure.FETCH, `${err.cause?.message ?? err.message}. Check your network and try again.`);
   } finally {
     wait.clear();

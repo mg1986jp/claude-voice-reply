@@ -421,7 +421,7 @@ setup で入れられないとき（7z を展開できない tar しかない Wi
     | :- | :- |
     | Remote engine not supported | エンジンの URL がこの PC でない |
     | Fetch failed | AivisHub から、その声の情報を取れなかった |
-    | Invalid model info、No AIVMX file | AivisHub の答えの形が違う、エンジンに入れられる形のファイルがない |
+    | Invalid model info、No AIVMX file | AivisHub の答えを読めない、答えの形が違う、エンジンに入れられる形のファイルがない |
     | Disk check failed、Not enough disk space | ディスクの空きを確かめられなかった、空きが足りない |
     | Download failed、Download timed out | DL できなかった、DL の途中で60秒のあいだ何も届かなかった |
     | Size mismatch、Checksum mismatch | DL したファイルの大きさか checksum が、AivisHub の答えと違う |
