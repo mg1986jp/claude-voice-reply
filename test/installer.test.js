@@ -450,6 +450,11 @@ test('install は、落とすところで失敗したら、その理由を書き
   const cases = [
     ['HTTP 404', { plan: { [releasePath(AIVISSPEECH, PARTS[1][0])]: github.fail(404) } }, 'fake-engine.7z.002 を落とせなかった（HTTP 404）。しばらくしてから、もう一度入れる。'],
     [
+      '転送先が https でない',
+      { plan: { [releasePath(AIVISSPEECH, PARTS[0][0])]: github.redirect('http://github.example/fake-engine.7z.001') } },
+      'fake-engine.7z.001 を落とせなかった（転送先が https でない（http:））。しばらくしてから、もう一度入れる。',
+    ],
+    [
       '大きさが合わない',
       { engine: (engine) => ({ ...engine, assets: { 'darwin-x64': { ...engine.assets['darwin-x64'], files: [{ ...engine.assets['darwin-x64'].files[0], size: size + 1 }, engine.assets['darwin-x64'].files[1]] } } }) },
       `fake-engine.7z.001 の大きさが、このプラグインに書いてある大きさと合わない（落としたのは ${size} バイト、書いてあるのは ${size + 1} バイト）。もう一度入れる。`,
