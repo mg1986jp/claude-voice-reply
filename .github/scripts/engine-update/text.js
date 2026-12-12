@@ -16,7 +16,7 @@ const LABEL = 'engine-update';
 const LABEL_COLOR = '1d76db';
 const LABEL_DESCRIPTION = 'エンジンの新しい版を取り込む自動の PR と、取り込めないときの知らせ';
 /** 自動の merge が待つ確かめ（auto-merge.js の REQUIRED_CHECKS を変えたら、ここも変える） */
-const MERGE_CHECKS = '確かめ（test-coverage の 2 つ、plugin-test、real-engine の 6 つ）';
+const MERGE_CHECKS = '確かめ（test-coverage の 2 つ、test-voice-pane、real-engine の 6 つ）';
 
 /** 決めたこと（close は、同じ版の PR はもうあり、古い版の自動の PR を閉じ直すだけのとき） */
 const ACTION = { none: 'none', pr: 'pr', close: 'close', notify: 'notify', error: 'error' };
@@ -132,7 +132,7 @@ function prBody({ engine, release, update, pluginVersion, splits, voiceLines, st
     );
   }
   const checks = [
-    '- この PR で動く test-coverage（mac、windows）、plugin-test（声を選ぶ画面のテスト）、本物のエンジンの確かめ（real-engine）の 6 つのジョブが通ること。real-engine は、新しい版の配布物を落として sha256 で照らし、展開後の大きさ・入れている途中に要る空き・一番長いパスが表の値を超えないかと、起動して読めるかを確かめる',
+    '- この PR で動く test-coverage（mac、windows）、test-voice-pane（声を選ぶ画面のテスト）、本物のエンジンの確かめ（real-engine）の 6 つのジョブが通ること。real-engine は、新しい版の配布物を落として sha256 で照らし、展開後の大きさ・入れている途中に要る空き・一番長いパスが表の値を超えないかと、起動して読めるかを確かめる',
     '- 自動では書き換えていないもの：展開しないと分からない値（`root`、`longestPath`、`sizes.extracted`、`freeSpace`）、起動して測る値（`memory`、`measuredSpeeds`、`firstRun`、`voices`）、`minOs`、記録の行（「（前の版）で測った値」など）。real-engine で表の値を超えたものがあれば、手で直す',
   ];
   if (staleLines.length > 0) checks.push(`- README で、前の大きさ（${engine.sizes.download}）が出てくる行（書き換えていない）：${staleLines.join('、')} 行目`);

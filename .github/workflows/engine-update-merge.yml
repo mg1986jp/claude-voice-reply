@@ -1,7 +1,7 @@
 # engine-update が作った自動の PR を、確かめがすべて通ったら merge する（issue #52）
 #
 # 確かめのワークフロー（test と real-engine）が終わるたびに動き、その PR の今の先頭のコミットで、9 つのチェック（test-coverage の 2 つ、
-# plugin-test、real-engine の 6 つ）がすべて終わって成功していれば、GitHub App「mg1986jp-workflow-bot」のトークンで merge する（merge コミットの方法）。
+# test-voice-pane、real-engine の 6 つ）がすべて終わって成功していれば、GitHub App「mg1986jp-workflow-bot」のトークンで merge する（merge コミットの方法）。
 # 確かめた先頭のコミットを merge の sha に付けるので、確かめたあとで先頭が変わっていれば、GitHub が merge を断る。merge したらブランチを消し、
 # engine-update を動かす（自動の PR は 1 つずつ出すので、待っていたほかのエンジンの PR を、merge したあとの main から作る）。
 # どれかのチェックが落ちたら merge せず、落ちたチェックを PR にコメントで書く（同じ先頭のコミットについて 1 回だけ）。
