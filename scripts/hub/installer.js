@@ -54,6 +54,9 @@
  *   - 読んでから置き換えるまでは、hub/installed.json.lock の印（engines/engine-files.js の acquireLockFile()）を持って行う。2 つのタブの係が
  *     同時に書いて、片方の声が記録から消えないため。ほかのプロセスが印を持っていれば、RECORD_LOCK_TIMEOUT_MS まで待って取り直し、
  *     それでも取れなければ書かない（recordError で知らせる）
+ *   - 書いたあとに印を消せなかったら（Windows で、ほかのプロセスが開いているときなど）、その印を覚えておき（unreleasedLocks）、次に印を取る
+ *     前に消し直す。印の pid のプロセス（この係）は動き続けるので、残したままだと、この係もほかの係も、ずっと印を取れないため。
+ *     覚えていない自分の印（使っている途中のもの）は、ほかのプロセスの印と同じに待つ（再入はしない）
  *
  * ここに置くのは AivisHub の声のことだけ。DL の処理そのものは lib/download.js（エンジンの配布物と共通）、ディスクの空きは
  * engines/platforms.js の freeSpace() を使う。画面に出す英語の状態の言葉は、画面の側（hooks/voice-pane-logic.ts）が reason で決める。
@@ -104,6 +107,8 @@ const RECORD_LOCK_RETRY_MS = 100;
  * 待っても取れない見込み（残った印の pid が、ほかのプロセスに使い回されたときなど）。係がシグナルで終わるときも、ここまで待つ
  */
 const RECORD_LOCK_TIMEOUT_MS = 3 * 1000;
+/** 書いたあとに消せずに残った、このプロセスの、入れた記録の印のパス（ファイルの頭の「入れた記録」。次に印を取る前に消し直す） */
+const unreleasedLocks = new Set();
 /** POST を送れなかった（エンジンに届いていない）ときの、つなぎの失敗のコード。これのときは、入れた記録を書かない */
 const NOT_SENT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EADDRNOTAVAIL']);
 /** AivisHub の checksum の形（64 桁の 16 進。SHA-256） */
@@ -425,10 +430,37 @@ async function waitForSpeakers(engineUrl, speakers) {
   );
 }
 
-/** 入れた記録の印を取る（ファイルの頭の「入れた記録」）。待っても取れなければ、画面に出す英語の理由で例外を投げる */
+/**
+ * 入れた記録の印を消す。消せずに残ったら覚え（unreleasedLocks）、消せたら忘れる。例外は投げない（記録は、もう書けているため）。
+ * 消せたかは、例外ではなく、印が残っているかで決める（releaseLockFile() は、印の中身を読めないと、消さずに何も言わず終わるため）。
+ * 消した直後にほかのプロセスが印を作ると、それも覚えるが、releaseLockFile() はほかのプロセスの印を消さないので、害はない
+ */
+function releaseRecordLock(lockFile) {
+  try {
+    releaseLockFile(lockFile);
+  } catch {
+    // 消せなかった（下で、残っているかを見る）
+  }
+  if (fs.existsSync(lockFile)) unreleasedLocks.add(lockFile);
+  else unreleasedLocks.delete(lockFile);
+}
+
+/** 入れた記録の印を取ってみる。前に消せなかった自分の印を覚えていれば、先に消し直す。取れたら true */
+function tryLockRecord(lockFile) {
+  if (unreleasedLocks.has(lockFile)) releaseRecordLock(lockFile);
+  if (!acquireLockFile(lockFile)) return false;
+  // 取れたのは新しい印なので、使っている途中に消し直さないよう、忘れる
+  unreleasedLocks.delete(lockFile);
+  return true;
+}
+
+/**
+ * 入れた記録の印を取る（ファイルの頭の「入れた記録」）。取れなければ、待って取り直す（前に消せなかった自分の印は、そのたびに消し直す）。
+ * 待っても取れなければ、画面に出す英語の理由で例外を投げる
+ */
 async function lockRecord(lockFile) {
   const deadline = Date.now() + RECORD_LOCK_TIMEOUT_MS;
-  while (!acquireLockFile(lockFile)) {
+  while (!tryLockRecord(lockFile)) {
     if (Date.now() >= deadline) throw new Error('another process is still writing it');
     await new Promise((resolve) => setTimeout(resolve, RECORD_LOCK_RETRY_MS));
   }
@@ -448,7 +480,10 @@ function replaceRecord(file, entry) {
   fs.renameSync(temp, file);
 }
 
-/** 7. 入れた記録に、その声を書き足す（印を持っている間に、読んで置き換える）。書けなければ例外を投げる */
+/**
+ * 7. 入れた記録に、その声を書き足す（印を持っている間に、読んで置き換える）。書けなければ例外を投げる（印を消せないだけなら投げない。
+ * 次に書くときに消し直す）
+ */
 async function appendRecord(dataDir, entry) {
   const file = path.join(getHubDir(dataDir), RECORD_FILE);
   const lockFile = `${file}.lock`;
@@ -456,11 +491,7 @@ async function appendRecord(dataDir, entry) {
   try {
     replaceRecord(file, entry);
   } finally {
-    try {
-      releaseLockFile(lockFile);
-    } catch {
-      // 印を消せなくても、印の pid のプロセス（この係）が終われば、次に書くプロセスが回収する
-    }
+    releaseRecordLock(lockFile);
   }
 }
 
