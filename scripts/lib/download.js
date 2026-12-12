@@ -89,8 +89,10 @@ async function fetchFollowing(url, signal, restartTimer) {
     const response = await fetch(current, { signal, redirect: 'manual' });
     restartTimer();
     if (!REDIRECT_STATUSES.has(response.status)) {
-      if (!response.ok) throw new DownloadError(DownloadErrorKind.HTTP, { status: response.status, retryAfter: response.headers.get('retry-after') });
-      return response;
+      if (response.ok) return response;
+      // 失敗の答えの本文は読まずに捨てる（つないだ線を放す）
+      await response.body?.cancel();
+      throw new DownloadError(DownloadErrorKind.HTTP, { status: response.status, retryAfter: response.headers.get('retry-after') });
     }
     // 転送の答えの本文は読まずに捨てる（つないだ線を放す）
     await response.body?.cancel();
