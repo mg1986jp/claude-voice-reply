@@ -39,27 +39,35 @@ const SPEAKERS = [
 /** 入れたあとに、エンジンの /speakers に出る話者 */
 const ENGINE_SPEAKERS = SPEAKERS.map((speaker, n) => ({ name: speaker.name, speaker_uuid: speaker.uuid, styles: [{ name: 'ノーマル', id: 100 + n }] }));
 const DETAILS = aivishub.hubDetails({ uuid: UUID, name: 'コハク', content: CONTENT, speakers: SPEAKERS });
+/** 同じ係で、続けて入れる声（話者はコハクと同じ） */
+const NEXT_UUID = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+const NEXT_DETAILS = aivishub.hubDetails({ uuid: NEXT_UUID, name: '次の声', content: CONTENT, speakers: SPEAKERS });
 const DETAILS_PATH = aivishub.detailsPath(UUID);
 const DOWNLOAD_PATH = aivishub.downloadPath(UUID);
 const FILE_PATH = aivishub.filePath(UUID);
 
 /**
- * 入れる用意をする（データフォルダ、偽の AivisHub、偽のエンジン）。返すもの:
+ * 入れる用意をする（データフォルダ、コハクと次の声のある偽の AivisHub、偽のエンジン）。返すもの:
  *   dataDir, hub, engine, routes（origin から偽物への表。途中で書き換えてよい）, progress（onProgress で届いたもの）
  *   partial   DL の途中のファイル。record() は入れた記録の models（なければ null）、hubFiles() は hub フォルダの中身
- *   run(options)  installHubModel() を呼ぶ
+ *   lockFile  入れた記録の印
+ *   run(options)  installHubModel() を呼ぶ（初期値はコハク）
  * @param {object} options  details（声の情報の答え）、hubPlan と enginePlan（応え方）、installs（入れたあとに /speakers に足す話者）、
  *   freeBytes（ディスクの空き）
  */
 async function setUp(t, { details = DETAILS, hubPlan = {}, enginePlan = {}, installs = ENGINE_SPEAKERS, freeBytes = CONTENT.length * 2 } = {}) {
   const dataDir = h.makeWorkDir(t);
-  const hub = await aivishub.startFakeAivisHub(t, { details: { [UUID]: details }, files: { [UUID]: CONTENT }, plan: hubPlan });
+  const hub = await aivishub.startFakeAivisHub(t, {
+    details: { [UUID]: details, [NEXT_UUID]: NEXT_DETAILS },
+    files: { [UUID]: CONTENT, [NEXT_UUID]: CONTENT },
+    plan: hubPlan,
+  });
   const engine = await startFakeEngine(t, { installs, plan: enginePlan });
   const routes = { [HUB_API]: hub.url, [aivishub.DOWNLOAD_ORIGIN]: hub.url, [ENGINE_ORIGIN]: engine.url };
   t.mock.method(globalThis, 'fetch', routedFetch(routes, await closedUrl(), REAL_FETCH));
   t.mock.method(fs, 'statfsSync', () => ({ bavail: freeBytes, bsize: 1 }));
-  const ctx = { dataDir, hub, engine, routes, progress: [], partial: partialFileOf(dataDir, UUID) };
   const recordFile = path.join(dataDir, 'hub', 'installed.json');
+  const ctx = { dataDir, hub, engine, routes, progress: [], partial: partialFileOf(dataDir, UUID), lockFile: `${recordFile}.lock` };
   ctx.record = () => h.lookup({ false: () => null }, String(fs.existsSync(recordFile)), () => JSON.parse(fs.readFileSync(recordFile, 'utf8')).models)();
   ctx.hubFiles = () => fs.readdirSync(path.join(dataDir, 'hub'));
   ctx.hubRequests = () => hub.requests.map((request) => request.path);
@@ -81,6 +89,20 @@ async function finishWithMockedTimers(t, running) {
     await new Promise((resolve) => setImmediate(resolve));
   }
   return running.promise;
+}
+
+/**
+ * 時刻（Date）だけを速く進めながら、running（h.track() したもの）が終わるまで待つ。同じ相手に続けて何度もつなぐテストで使う
+ * （setTimeout も止めると、Node.js の止めた時計が、fetch の中のタイマーを片付けるときに例外を投げることがあるため）。
+ * Date を止めている間は、ctx.run() をそのまま待たずに、これで待つ（時刻が進まないと、印を待つ上限が来ず、終わらないことがあるため）
+ */
+async function finishWithFastDate(t, running) {
+  for (let i = 0; i < 1000 && !running.settled; i += 1) {
+    t.mock.timers.tick(100);
+    await h.sleep(10);
+  }
+  assert.ok(running.settled, '終わらない');
+  return running.value;
 }
 
 /** 失敗の結果 */
@@ -413,12 +435,11 @@ test('入れた記録: 同じ声は置き換え、ほかの声は残す。読め
   assert.equal(typeof result.recordError, 'string');
 });
 
-/** 入れた記録の印（installed.json.lock）を、ほかの動いているプロセス（テストを起動した親）が持っていることにする。消す関数を返す */
-function holdRecordLock(ctx) {
-  const lockFile = path.join(ctx.dataDir, 'hub', 'installed.json.lock');
-  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
-  fs.writeFileSync(lockFile, String(process.ppid));
-  return () => fs.rmSync(lockFile);
+/** 入れた記録の印（installed.json.lock）を、pid の動いているプロセス（初期値は、テストを起動した親）が持っていることにする。消す関数を返す */
+function holdRecordLock(ctx, pid = process.ppid) {
+  fs.mkdirSync(path.dirname(ctx.lockFile), { recursive: true });
+  fs.writeFileSync(ctx.lockFile, String(pid));
+  return () => fs.rmSync(ctx.lockFile);
 }
 
 test('入れた記録: ほかのプロセスが印（installed.json.lock）を持っていれば、放すまで待ってから読んで書く（先に書かれた声を消さない）', async (t) => {
@@ -466,16 +487,60 @@ test('入れた記録: 印を 3 秒待っても取れなければ、書かずに
   assert.deepEqual([result.outcome, result.recordError, abandoned.record().length], ['done', null, 1]);
 });
 
-test('入れた記録: 書いたあとに印を消せなくても、書けたことにする。印を作れなければ、その理由を recordError に添える', async (t) => {
-  const kept = await setUp(t);
-  const lockFile = path.join(kept.dataDir, 'hub', 'installed.json.lock');
-  const restoreRm = h.hookFs('rmSync', { [lockFile]: { other: h.throws('EBUSY') } });
-  const written = await kept.run();
-  restoreRm();
-  assert.deepEqual([written.outcome, written.recordError, kept.record().length, fs.existsSync(lockFile)], ['done', null, 1, true]);
+test('入れた記録: 書いたあとに印を消せなくても、書けたことにする。消せるようになったら、同じプロセスで次の声を入れるときに消し直して書く', async (t) => {
+  const busy = h.throws('EBUSY');
+  // [説明, 失敗させる fs の関数, 印に使った何回目を失敗させるか（1 回目は、コハクを書いたあと）]
+  const cases = [
+    ['消せなかった', 'rmSync', { 1: busy }],
+    ['印の中身を読めず、自分の印か分からなかった', 'readFileSync', { 1: busy }],
+    ['消し直しにも 2 回失敗し、待っている間に消せた', 'rmSync', { 1: busy, 2: busy, 3: busy }],
+  ];
+  for (const [label, name, calls] of cases) {
+    const ctx = await setUp(t);
+    const restore = h.hookFs(name, { [ctx.lockFile]: calls });
+    const first = await ctx.run();
+    assert.deepEqual([first.outcome, first.recordError, ctx.record().length, fs.existsSync(ctx.lockFile)], ['done', null, 1, true], `${label}: 印が残る`);
+    const next = await ctx.run({ uuid: NEXT_UUID });
+    restore();
+    assert.deepEqual([next.outcome, next.recordError], ['done', null], label);
+    assert.deepEqual(ctx.record().map(({ uuid }) => uuid), [UUID, NEXT_UUID], label);
+    assert.deepEqual(ctx.hubFiles(), ['installed.json'], `${label}: 印を残さない`);
+  }
+});
 
+test('入れた記録: 残った印の消し直しに失敗し続けたら、次の声は書けずに recordError。印は覚えたままなので、消せるようになれば、そのあとの声は書ける', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const ctx = await setUp(t);
+  const install = (uuid) => finishWithFastDate(t, h.track(ctx.run({ uuid })));
+  const restore = h.hookFs('rmSync', { [ctx.lockFile]: { other: h.throws('EBUSY') } });
+  assert.equal((await install(UUID)).recordError, null);
+  const blocked = await install(NEXT_UUID);
+  restore();
+  assert.deepEqual([blocked.outcome, blocked.recordError], ['done', 'another process is still writing it']);
+  assert.deepEqual([ctx.record().map(({ uuid }) => uuid), fs.existsSync(ctx.lockFile)], [[UUID], true]);
+
+  assert.equal((await install(NEXT_UUID)).recordError, null);
+  assert.deepEqual(ctx.record().map(({ uuid }) => uuid), [UUID, NEXT_UUID]);
+  assert.deepEqual(ctx.hubFiles(), ['installed.json']);
+});
+
+test('入れた記録: 消せなかったと覚えていない自分の印（使っている途中のもの）は、消さずに待つ（再入しない）', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const ctx = await setUp(t);
+  const install = (uuid) => finishWithFastDate(t, h.track(ctx.run({ uuid })));
+  // 一度残った印を消し直して書けたあとは、忘れている
+  const restore = h.hookFs('rmSync', { [ctx.lockFile]: { 1: h.throws('EBUSY') } });
+  await install(UUID);
+  assert.equal((await install(UUID)).recordError, null);
+  restore();
+  holdRecordLock(ctx, process.pid);
+  assert.equal((await install(NEXT_UUID)).recordError, 'another process is still writing it');
+  assert.deepEqual([ctx.record().map(({ uuid }) => uuid), fs.readFileSync(ctx.lockFile, 'utf8')], [[UUID], String(process.pid)]);
+});
+
+test('入れた記録: 印を作れなければ（ハードリンクを作れないディスクなど）、その理由を recordError に添える', async (t) => {
   const noLink = await setUp(t);
-  const restoreLink = h.hookFs('linkSync', { [path.join(noLink.dataDir, 'hub', 'installed.json.lock')]: { other: h.throws('ENOTSUP') } }, { argIndex: 1 });
+  const restoreLink = h.hookFs('linkSync', { [noLink.lockFile]: { other: h.throws('ENOTSUP') } }, { argIndex: 1 });
   const result = await noLink.run();
   restoreLink();
   assert.deepEqual([result.outcome, result.recordError, noLink.record()], ['done', h.fsError('ENOTSUP').message, null]);
