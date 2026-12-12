@@ -138,6 +138,8 @@ async function readReply(dataDir, input, sessionId, repliedAt) {
     process.exit(0);
   };
   const handleSignal = () => {
+    // エンジンの声は、止める命令の返事を待たずに終わってよい（このプロセスが終わると標準入力が閉じ、再生のプロセスが自分で音を止めて終わる。
+    // lib/wav-player.js のやり取りの決まり）
     voice?.kill();
     finishNow();
   };

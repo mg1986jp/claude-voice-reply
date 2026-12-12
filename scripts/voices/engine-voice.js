@@ -22,7 +22,8 @@
  *   声を選ぶ画面の試し聞き            決めたスタイル ID だけ（createWithStyle()。なければ読まない）
  *
  * 声を選ぶ画面の試し聞き（createWithStyle() の options）:
- *   takePlayer          再生のプロセスを受け取る（先に起動しておいた控え。lib/spare-players.js）。渡さなければ、読むたびに起動する
+ *   players             再生のプロセスを受け取り（take()）、読み終えたら返す（giveBack()）もの。試し聞きでは、1 つを使い回す
+ *                       lib/spare-players.js を渡す。渡さなければ、読むたびに起動し、読み終えたら終わらせる（ONE_TIME_PLAYERS）
  *   firstSentenceCache  1 文目の WAV を取っておくもの（voices/preview-cache.js）。渡すと、1 文目は、取ってあれば作らずに鳴らし、
  *                       なければ作って取っておく。見分けに使うエンジンの版（/version）とユーザー辞書（/user_dict）を、
  *                       声の一覧（/speakers）と一緒に問い合わせる（取れないとき、声の一覧が届いてから CACHE_FACTS_GRACE_MS のうちに
@@ -48,8 +49,7 @@
  *   STOPPED              kill() で止められた
  *   FAILED_BEFORE_START  1 文目の音を鳴らし始める前に失敗した（まだ何も聞こえていない）。voices/index.js が OS の声で読み直す。
  *                        「鳴らし始めた」は、音を出す処理が実際に始まったこと（lib/wav-player.js の started）。
- *                        エンジンの失敗のほか、音を鳴らすプロセスを起動できない・応答しない、WAV を読み込めない、
- *                        Windows で WAV の形でない、も含む
+ *                        エンジンの失敗のほか、音を鳴らすプロセスを起動できない・応答しない、WAV を読み込めない、も含む
  *   FAILED               音を鳴らし始めたあとに失敗した（1 文目を鳴らしている途中、2 文目から）。そこでやめる
  *                        （次の文を作るのに失敗したときは、鳴っていた文を最後まで鳴らしてからやめる）
  */
@@ -144,6 +144,12 @@ const AUDIO_FILE_PATTERN = /^[0-9a-f-]{36}\.wav$/;
  * WAV は 1 文ぶんで、鳴らし終えたらすぐに消すので、使っている途中の WAV がこれほど長く残ることはない。
  */
 const AUDIO_MAX_AGE_MS = 60 * 60 * 1000;
+
+/**
+ * 読むたびに再生のプロセスを 1 つ起動し、読み終えたら終わらせる（ふだんの読み上げ）。
+ * 読み終える前に止めたときも、音を止めてから（player.stop()）、ここで終わらせる
+ */
+const ONE_TIME_PLAYERS = Object.freeze({ take: () => createWavPlayer(), giveBack: (player) => player.close() });
 
 const SpeakOutcome = Object.freeze({
   FINISHED: 'finished',
@@ -332,25 +338,26 @@ class EngineVoice {
   #speed;
   #pause;
   #audioDir;
-  #takePlayer;
+  #players;
   #cache;
   #activity;
   /** activity に begin() したまま、まだ end() していないか */
   #reserved = false;
   #abort = null;
+  /** 読んでいる間だけ持つ、再生のプロセス（読んでいなければ null） */
   #player = null;
   #killed = false;
   /** speak() で音を鳴らし始めたか（一度鳴らし始めたら、あとの文で失敗しても true のまま） */
   #started = false;
 
-  constructor({ engine, baseUrl, choices, speed, pause, audioDir, takePlayer = createWavPlayer, firstSentenceCache = null, activity = null }) {
+  constructor({ engine, baseUrl, choices, speed, pause, audioDir, players = ONE_TIME_PLAYERS, firstSentenceCache = null, activity = null }) {
     this.#engine = engine;
     this.#baseUrl = baseUrl;
     this.#choices = choices;
     this.#speed = speed;
     this.#pause = pause;
     this.#audioDir = audioDir;
-    this.#takePlayer = takePlayer;
+    this.#players = players;
     this.#cache = firstSentenceCache;
     this.#activity = activity;
     if (activity !== null) {
@@ -378,11 +385,11 @@ class EngineVoice {
   async speak(text, { onSegment = () => {} } = {}) {
     const sentences = splitSentences(text);
     if (sentences.length === 0) return SpeakOutcome.FINISHED;
+    if (this.#killed) return SpeakOutcome.STOPPED; // 読み始める前に止められていた
     const abort = new AbortController();
-    const player = this.#takePlayer();
+    const player = this.#players.take();
     this.#abort = abort;
     this.#player = player;
-    if (this.#killed) this.kill(); // 読み始める前に止められていた
     this.#removeStaleAudio();
 
     let next = null; // 作っている途中の、次の文（#prepare() の Promise）
@@ -417,7 +424,9 @@ class EngineVoice {
     } finally {
       this.#release();
       abort.abort();
-      player.close();
+      // 返したあとは、ほかの声が使うことがあるので、あとから来た kill() で止めないよう手放す
+      this.#player = null;
+      this.#players.giveBack(player);
       // 作りかけの文は、取りやめたあとに終わるのを待ってから、できていた WAV を消す（#prepare() と #prepareFirst() は reject しない）
       if (next !== null) discard(await next);
     }
@@ -447,7 +456,7 @@ class EngineVoice {
     }
   }
 
-  /** 読み上げを即座に止める（鳴らしている子プロセスを止め、作りかけの文の HTTP の要求を取りやめる） */
+  /** 読み上げを即座に止める（鳴っている音を止め、作りかけの文の HTTP の要求を取りやめる。再生のプロセスは、speak() の終わりに返す） */
   kill() {
     this.#release();
     this.#killed = true;
@@ -708,14 +717,14 @@ function create(engine, env, saved = null) {
  * スタイルを決めて作る（声を選ぶ画面の試し聞き）。そのスタイル ID だけで読む（選んだ声は見ない）。
  * エンジンにそのスタイルがなければ、ほかのスタイルで読まずに失敗する（試し聞きで、選んだものと違う声を聞かせないため）。
  * URL、速さ、文と文の間は、環境変数の設定を使う。options は、ファイルの頭の「声を選ぶ画面の試し聞き」
- * @param {{ takePlayer?: () => object|null, firstSentenceCache?: object|null, activity?: object|null }} [options]
+ * @param {{ players?: { take: () => object, giveBack: (player: object) => void }, firstSentenceCache?: object|null, activity?: object|null }} [options]
  */
 function createWithStyle(engine, env, styleId, options = {}) {
   return build(engine, env, [(styles) => styles.find((style) => style.id === styleId)], options);
 }
 
 /** 使うスタイルの探し方（choices）を決めて作る（create() と createWithStyle() の中身） */
-function build(engine, env, choices, { takePlayer, firstSentenceCache, activity } = {}) {
+function build(engine, env, choices, { players, firstSentenceCache, activity } = {}) {
   const dataDir = getDataDir(env);
   return new EngineVoice({
     engine,
@@ -724,7 +733,7 @@ function build(engine, env, choices, { takePlayer, firstSentenceCache, activity 
     speed: parseSpeed(env.VOICE_REPLY_ENGINE_SPEED),
     pause: parsePause(env.VOICE_REPLY_PAUSE),
     audioDir: dataDir ? getAudioDir(dataDir) : path.join(os.tmpdir(), 'voice-reply-audio'),
-    takePlayer,
+    players,
     firstSentenceCache,
     activity,
   });

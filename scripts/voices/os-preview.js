@@ -11,12 +11,12 @@
  *   1. 画面を開いたら、声ごとの試し聞きを、鳴らさずに WAV に書いておく（prepare()）
  *      - 書くのは声の render()（mac-say.js、windows-sapi.js）
  *      - 読み上げと同じコマンド、声、速さで書くので、聞こえる声は読み上げと同じになる
- *   2. 選ばれたら、先に起動しておいた再生のプロセス（lib/spare-players.js の控え）で鳴らす
+ *   2. 選ばれたら、先に起動しておいた再生のプロセス（lib/spare-players.js）で鳴らす
  *      - 頼んでから鳴り始めるまで、約 0.02〜0.03 秒
  *
- *   new OsPreviewAudio({ parentDir, makeVoice, takePlayer })
+ *   new OsPreviewAudio({ parentDir, makeVoice, players })
  *       parentDir の下の preview-（pid）に WAV を書く。makeVoice(name) は、render() を持つ OS の声を作る
- *       （voices/index.js の getOsVoice()）。takePlayer() は、再生のプロセスを 1 つ渡す（lib/spare-players.js の take()）。
+ *       （voices/index.js の getOsVoice()）。players は、再生のプロセスを受け取って返す所（lib/spare-players.js）。
  *       前に落ちた係が残したフォルダ（pid のプロセスがもういないもの）は、ここで消す
  *   prepare(items)     [{ name, text }] を、RENDER_CONCURRENCY ずつ、並んだ順に書く
  *   voice(name, text)  その声の試し聞きを鳴らす声（RenderedVoice）。鳴らすとき（speak()）に、まだ書き始めていなければ、書き始める
@@ -42,9 +42,9 @@ const DIR_PATTERN = /^preview-(\d+)$/;
 /** 書いておいた WAV を鳴らす声（OsPreviewAudio の voice()） */
 class RenderedVoice {
   #file;
-  #takePlayer;
+  #players;
   #isRendered;
-  /** 鳴らすときに受け取った再生のプロセス（受け取る前は null） */
+  /** 鳴らしている間だけ持つ、再生のプロセス（鳴らしていなければ null） */
   #player = null;
   #killed = false;
   #started = false;
@@ -53,14 +53,13 @@ class RenderedVoice {
 
   /**
    * @param {() => Promise<string|null>} file    書いた WAV のパス（書けなかったときは null）を返す。まだ書き始めていなければ書き始める（speak() で呼ぶ）
-   * @param {() => object|null} takePlayer        再生のプロセス（lib/wav-player.js の createWavPlayer() が返すもの）を受け取る。
-   *                                              WAV ができてから呼ぶ（待っている間に止められた声が、温めておいたプロセスを使い捨てないように）。
-   *                                              受け取ったプロセスは、この声だけが使い、終わったら閉じる
+   * @param {{ take: () => object|null, giveBack: () => void }} players  再生のプロセスを受け取り、鳴らし終えたら（止められたときも）、
+   *                                              終わらせずに返す所（lib/spare-players.js）。受け取るのは、WAV ができてから
    * @param {() => boolean} isRendered            WAV を書き終えたか（canPlayAtOnce()）
    */
-  constructor(file, takePlayer, isRendered) {
+  constructor(file, players, isRendered) {
     this.#file = file;
-    this.#takePlayer = takePlayer;
+    this.#players = players;
     this.#isRendered = isRendered;
   }
 
@@ -86,20 +85,23 @@ class RenderedVoice {
     const file = await Promise.race([this.#file(), stopped]);
     if (this.#killed) return SpeakOutcome.STOPPED;
     if (file === null) return SpeakOutcome.FAILED_BEFORE_START;
-    this.#player = this.#takePlayer();
-    if (this.#player === null) return SpeakOutcome.FAILED_BEFORE_START;
+    const player = this.#players.take();
+    if (player === null) return SpeakOutcome.FAILED_BEFORE_START;
+    this.#player = player;
     try {
-      const { played, started } = await this.#player.play(file);
+      const { played, started } = await player.play(file);
       this.#started = started;
       if (this.#killed) return SpeakOutcome.STOPPED;
       if (played) return SpeakOutcome.FINISHED;
       return started ? SpeakOutcome.FAILED : SpeakOutcome.FAILED_BEFORE_START;
     } finally {
-      this.#player.close();
+      // 返したあとは、ほかの声が使うので、あとから来た kill() で止めないよう手放す
+      this.#player = null;
+      this.#players.giveBack();
     }
   }
 
-  /** すぐに止める（書き終わるのを待っているなら待つのをやめ、鳴っている音は再生のプロセスごと止める） */
+  /** すぐに止める（書き終わるのを待っているなら待つのをやめ、鳴っている音を止める） */
   kill() {
     this.#killed = true;
     this.#stopWaiting();
@@ -111,7 +113,7 @@ class RenderedVoice {
 class OsPreviewAudio {
   #dir;
   #makeVoice;
-  #takePlayer;
+  #players;
   #abort = new AbortController();
   /**
    * 声の名前ごとの { text, file（書く WAV のパス）, done（書き終わりの Promise。まだ書き始めていなければ null）,
@@ -124,12 +126,12 @@ class OsPreviewAudio {
   #closed = false;
 
   /**
-   * @param {{ parentDir: string, makeVoice: (name: string) => { render: Function }, takePlayer: () => object|null }} options
+   * @param {{ parentDir: string, makeVoice: (name: string) => { render: Function }, players: object }} options
    */
-  constructor({ parentDir, makeVoice, takePlayer }) {
+  constructor({ parentDir, makeVoice, players }) {
     this.#dir = path.join(parentDir, `preview-${process.pid}`);
     this.#makeVoice = makeVoice;
-    this.#takePlayer = takePlayer;
+    this.#players = players;
     removeLeftovers(parentDir);
   }
 
@@ -149,7 +151,7 @@ class OsPreviewAudio {
       if (entry.done === null) this.#render(name);
       return entry.done;
     };
-    return new RenderedVoice(file, this.#takePlayer, () => entry.rendered);
+    return new RenderedVoice(file, this.#players, () => entry.rendered);
   }
 
   /** 書いている途中のものを取りやめ、書き終わるのを待ってからフォルダを消す。reject しない */
