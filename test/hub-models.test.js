@@ -93,16 +93,16 @@ test('loadHubModels: 取れなければ、取っておいた一覧（古くて�
   // [説明, 一覧の API の応え, わけ]
   const cases = [
     ['2xx でない', fail(500), 'HTTP 500'],
-    ['答えが null', body(null), '答えの形が違う'],
-    ['aivm_models がない', body({ total: 1 }), '答えの形が違う'],
-    ['total が整数でない', body({ total: '1', aivm_models: [] }), '答えの形が違う'],
+    ['答えが null', body(null), 'unexpected response format'],
+    ['aivm_models がない', body({ total: 1 }), 'unexpected response format'],
+    ['total が整数でない', body({ total: '1', aivm_models: [] }), 'unexpected response format'],
   ];
   for (const [label, answer, reason] of cases) {
     const hub = await startFakeAivisHub(t, { models: [raw(1)], plan: { [SEARCH_PATH]: answer } });
     const empty = path.join(h.makeWorkDir(t), 'hub');
     assert.deepEqual(
       await loadHubModels(empty, { apiUrl: hub.apiUrl, pageSize: 30 }, FETCHED_AT),
-      { models: null, line: `AivisHub の一覧: 取れなかった (${reason}。ネットワークを確かめて、開き直す)` },
+      { models: null, line: `AivisHub list: failed to load - ${reason}. Check your network and reopen.` },
       `${label}（取っておいた一覧がない）`,
     );
     assert.equal(fs.existsSync(cacheFile(empty)), false, `${label}: 書かない`);
@@ -110,7 +110,7 @@ test('loadHubModels: 取れなければ、取っておいた一覧（古くて�
     placeCache(hubDir, { format: 2, fetchedAt: new Date(FETCHED_AT).toISOString(), models: stale });
     assert.deepEqual(
       await loadHubModels(hubDir, { apiUrl: hub.apiUrl, pageSize: 30 }, FETCHED_AT + MAX_AGE_MS),
-      { models: stale, line: 'AivisHub の一覧: 取れなかったので、前に取った一覧を出す (2026-12-10 に取ったもの)' },
+      { models: stale, line: 'AivisHub list: failed to load - showing the list from 2026-12-10.' },
       `${label}（古い一覧がある）`,
     );
   }

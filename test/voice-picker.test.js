@@ -20,17 +20,21 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { performance } = require('node:perf_hooks');
 const h = require('./helpers');
-const { startFakeEngine, closedUrl, fail, hold } = require('./fixtures/fake-engine');
-const { startFakeAivisHub, hubModel, fail: hubFail, SEARCH_PATH } = require('./fixtures/fake-aivishub');
+const { startFakeEngine, closedUrl, fail, json, hold } = require('./fixtures/fake-engine');
+const aivishub = require('./fixtures/fake-aivishub');
 const { findEngine } = require('../scripts/engines/catalog');
 const { SpeechQueue } = require('../scripts/lib/speech-queue');
 const { readVoice } = require('../scripts/lib/voice-settings');
 const { readSpeakPrompt } = require('../scripts/lib/prompts');
+const { partialFileOf } = require('../scripts/hub/installer');
+
+const { startFakeAivisHub, hubModel, SEARCH_PATH } = aivishub;
 
 const PICKER = path.join(__dirname, '..', 'scripts', 'voice-picker.js');
 const PICKER_ENV = path.join(__dirname, 'fixtures', 'picker-env.js');
 const STDOUT_THROWS = path.join(__dirname, 'fixtures', 'stdout-throws.js');
 const NO_PROMPT = path.join(__dirname, 'fixtures', 'no-prompt.js');
+const RM_FAILS = path.join(__dirname, 'fixtures', 'rm-fails.js');
 
 const AIVISSPEECH = findEngine('aivisspeech');
 const VOICEVOX = findEngine('voicevox');
@@ -60,7 +64,9 @@ const OTOYA = { engine: 'os', osVoice: 'Otoya' };
 
 /** 試し聞きの文（voice-picker.js の previewText()） */
 const previewText = (name) => `こんにちは、${name}です。この声で、Claude Code の返事を読み上げます。作業が終わったときも、この声でお知らせします。`;
-const ENABLED_NOTICE = '読み上げ: オフ → オン';
+const ENABLED_NOTICE = 'Speech: off → on';
+/** 一覧にない声を、試し聞きか保存しようとしたときの message */
+const NOT_LISTED = 'Not in the list - the engine is not running, or the voice was removed. Reopen.';
 const CLOSE_REASON = '声を選ぶ画面を閉じた（選んである声のエンジンのほかは止める）';
 const SAVE_REASON = '声を選ぶ画面で、ほかのエンジンの声を選んだ';
 
@@ -77,9 +83,9 @@ async function until(condition, label, timeoutMs = 10 * 1000) {
  *   current(voice)  選んだ声（current-voice.json）を置く
  *   disable()       読み上げをオフにする
  */
-async function setUp(t, { aivisPlan = {}, voicevoxPlan = {}, aivisSpeakers = AIVIS_SPEAKERS } = {}) {
+async function setUp(t, { aivisPlan = {}, voicevoxPlan = {}, aivisSpeakers = AIVIS_SPEAKERS, aivisInstalls = [] } = {}) {
   const dataDir = h.makeWorkDir(t);
-  const aivis = await startFakeEngine(t, { speakers: aivisSpeakers, plan: aivisPlan });
+  const aivis = await startFakeEngine(t, { speakers: aivisSpeakers, plan: aivisPlan, installs: aivisInstalls });
   const voicevox = await startFakeEngine(t, { speakers: VOICEVOX_SPEAKERS, plan: voicevoxPlan });
   const ctx = {
     dataDir,
@@ -206,8 +212,8 @@ async function closePicker(picker) {
 test('データフォルダが渡されないとき、声を選べない OS では、error を 1 行書いて、すぐに終了コード 0 で終わる', async (t) => {
   // [説明, 環境変数, 答えの message]
   const cases = [
-    ['データフォルダがない', { CLAUDE_PLUGIN_DATA: '' }, 'Claude Code からプラグインのデータフォルダが渡されなかった'],
-    ['声を選べない OS', { FAKE_PLATFORM: 'linux' }, 'この OS では、声を選べない'],
+    ['データフォルダがない', { CLAUDE_PLUGIN_DATA: '' }, 'No data folder - Claude Code did not pass the plugin data folder. Update Claude Code.'],
+    ['声を選べない OS', { FAKE_PLATFORM: 'linux' }, 'Unsupported OS - voices cannot be picked on this OS.'],
   ];
   for (const [label, env, message] of cases) {
     const ctx = await setUp(t);
@@ -380,7 +386,7 @@ test('nearby は、焦点の近くのエンジンの声の試し聞きの 1 文�
   const picker = startPicker(t, ctx);
   await listSettled(picker);
   picker.send({ type: 'nearby', voices: 'ずんだもん' });
-  assert.deepEqual(await picker.answer((answer) => answer.type === 'error', 'error'), { type: 'error', request: 'nearby', message: 'voices が配列でない' });
+  assert.deepEqual(await picker.answer((answer) => answer.type === 'error', 'error'), { type: 'error', request: 'nearby', message: 'Invalid request - voices is not an array. Close and reopen.' });
   await until(() => ctx.events('render').length === 2, 'OS の声を WAV に書く');
   picker.send({ type: 'nearby', voices: [KYOKO, { engine: 'voicevox', styleId: 999 }, ZUNDA, MAO] });
   await until(() => firstMade(ctx.voicevox, 'ずんだもん') + firstMade(ctx.aivis, 'まお') === 2, '裏で 1 文目を作る');
@@ -533,15 +539,15 @@ test('一覧にない声（エンジンが動いていない、そのスタイ�
   ];
   for (const text of lines) picker.sendLine(text);
   await until(() => picker.ofType('error').length === 12, 'error の答え');
-  const notListed = '一覧にない声 (エンジンが動いていない、その声がない)';
-  const unreadable = { type: 'error', request: null, message: '1 行の JSON として読めない' };
+  const unknown = 'Unknown request - the helper may be older than the picker. Close and reopen.';
+  const unreadable = { type: 'error', request: null, message: 'Unreadable request - not one line of JSON. Close and reopen.' };
   assert.deepEqual(picker.ofType('error'), [
-    { type: 'error', request: 'preview', message: notListed },
-    ...Array(5).fill({ type: 'error', request: 'preview', message: notListed }),
-    { type: 'error', request: 'save', message: notListed },
-    { type: 'error', request: 'restart', message: '知らない命令' },
-    { type: 'error', request: null, message: '知らない命令' },
-    { type: 'error', request: null, message: '知らない命令' },
+    { type: 'error', request: 'preview', message: NOT_LISTED },
+    ...Array(5).fill({ type: 'error', request: 'preview', message: NOT_LISTED }),
+    { type: 'error', request: 'save', message: NOT_LISTED },
+    { type: 'error', request: 'restart', message: unknown },
+    { type: 'error', request: null, message: unknown },
+    { type: 'error', request: null, message: unknown },
     unreadable,
     unreadable,
   ]);
@@ -623,7 +629,7 @@ test('save で書けないときは、error で答えて、画面を開いたま
   picker.send({ type: 'save', voice: MAO });
   const error = await picker.answer((answer) => answer.type === 'error', 'error');
   assert.equal(error.request, 'save');
-  assert.match(error.message, /^書けなかった \(.+\)$/);
+  assert.match(error.message, /^Could not save - .+\. Check that the data folder is writable\.$/);
   const lists = picker.ofType('list').length;
   picker.send({ type: 'list' });
   await until(() => picker.ofType('list').length === lists + 1, '続けて一覧を返す');
@@ -816,7 +822,7 @@ const HUB_LISTED = [
 ];
 const HUB_AOI = { engine: 'hub', model: 'model-aoi', style: 0 };
 const HUB_BENI = { engine: 'hub', model: 'model-beni', style: 0 };
-const HUB_NOT_LISTED = '一覧にない声 (AivisHub の一覧にない、試し聞きの音声がない)';
+const HUB_NOT_LISTED = 'No preview - not in the AivisHub list, or it has no sample. Reopen.';
 
 /** 一覧の答えで、エンジンと OS の声に加えて、AivisHub の声も取り終えた（loading でない）もの */
 const hubSettled = (answer) => settled(answer) && answer.hub.state !== 'loading';
@@ -874,14 +880,14 @@ test('fullvoice の形の hub の state: エンジンの起動を待つ間は lo
   // 試し聞きの答え: 一覧を取れなかったときは、一覧にない声なので error。ほかは、音声を落とそうとして（偽の AivisHub に音声がないので）failed
   const stale = Date.now() - 2 * 24 * 60 * 60 * 1000;
   const cases = [
-    ['取れない', hubFail(500), null, {}, 'failed', 'AivisHub の一覧: 取れなかった (HTTP 500。ネットワークを確かめて、開き直す)', [], 'error'],
+    ['取れない', aivishub.fail(500), null, {}, 'failed', 'AivisHub list: failed to load - HTTP 500. Check your network and reopen.', [], 'error'],
     [
       '取れないが、古い一覧がある',
-      hubFail(500),
+      aivishub.fail(500),
       stale,
       {},
       'ready',
-      `AivisHub の一覧: 取れなかったので、前に取った一覧を出す (${new Date(stale).toLocaleDateString('sv-SE')} に取ったもの)`,
+      `AivisHub list: failed to load - showing the list from ${new Date(stale).toLocaleDateString('sv-SE')}.`,
       ['あおい'],
       'preview',
     ],
@@ -947,4 +953,225 @@ test('voice の形では、AivisHub に問い合わせず、AivisHub の声の p
   assert.deepEqual(await picker.answer((answer) => answer.type === 'error', 'error'), { type: 'error', request: 'preview', message: HUB_NOT_LISTED }, '取っておいた一覧があっても使わない');
   assert.equal(await closePicker(picker), 0);
   assert.deepEqual(hub.requests, [], 'AivisHub に何も送らない');
+});
+
+/** 入れる声（UUID は AivisHub の形。話者の名前と uuid は、入れたあとの偽の AivisSpeech Engine の /speakers と同じ） */
+const CORAL_UUID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+const CORAL_FILE = Buffer.from('AIVMX:coral:'.repeat(5000));
+const CORAL_MODEL = hubModel({
+  uuid: CORAL_UUID,
+  name: 'サンゴ',
+  downloads: 10,
+  speakers: [{ uuid: 'spk-coral', name: 'サンゴ', styles: [{ name: 'ノーマル', audio: null }, { name: 'ささやき', audio: `${HUB_ASSETS}/samples/coral.wav` }] }],
+});
+const CORAL_DETAILS = aivishub.hubDetails({ uuid: CORAL_UUID, name: 'サンゴ', content: CORAL_FILE, speakers: [{ uuid: 'spk-coral', name: 'サンゴ', styles: ['ノーマル', 'ささやき'] }] });
+const CORAL_SPEAKER = { name: 'サンゴ', speaker_uuid: 'spk-coral', styles: [{ name: 'ノーマル', id: 501 }, { name: 'ささやき', id: 502 }] };
+/** ライセンスの画面を、2 つ目のスタイル（ささやき）から開いた */
+const CORAL = { engine: 'hub', model: CORAL_UUID, style: 1 };
+const CORAL_FILE_PATH = aivishub.filePath(CORAL_UUID);
+const INSTALL_PATH = '/aivm_models/install';
+
+/**
+ * 入れる声のある偽の AivisHub と、入れたら一覧に足す偽のエンジンで、係を fullvoice の形で起動し、一覧を取り終えるまで待つ。返すもの:
+ *   ctx, hub, picker, partial（DL の途中のファイル）
+ * @param {object} options  hubPlan と aivisPlan（応え方）、aivisInstalls（入れたあとに一覧に足す話者）、env と requires（係の起動）
+ */
+async function openInstallable(t, { hubPlan = {}, aivisPlan = {}, aivisInstalls = [CORAL_SPEAKER], env = {}, requires = [] } = {}) {
+  const ctx = await setUp(t, { aivisPlan, aivisInstalls });
+  const hub = await withFakeHub(t, ctx, {
+    models: [...HUB_MODELS, CORAL_MODEL],
+    samples: HUB_SAMPLES,
+    details: { [CORAL_UUID]: CORAL_DETAILS },
+    files: { [CORAL_UUID]: CORAL_FILE },
+    plan: hubPlan,
+  });
+  const partial = partialFileOf(ctx.dataDir, CORAL_UUID);
+  const picker = startPicker(t, ctx, { args: ['S1', 'fullvoice'], env: { FAKE_RM_FAILS: partial, ...env }, requires: [PICKER_ENV, ...requires] });
+  picker.send({ type: 'list' });
+  await picker.answer(hubSettled, 'AivisHub の一覧');
+  return { ctx, hub, picker, partial };
+}
+
+/** 入れ終わった install の答え（done、cancelled、failed） */
+const isInstallEnd = (answer) => answer.type === 'install' && ['done', 'cancelled', 'failed'].includes(answer.state);
+/** DL の途中のファイルに、届いた分が書かれるまで待つ */
+const downloadingInto = (partial) => until(() => fs.existsSync(partial) && fs.statSync(partial).size > 0, 'DL の途中');
+/** install の答えの state の並び（続けて同じものは 1 つにまとめる） */
+const installStates = (picker) => picker.ofType('install').map(({ state }) => state).filter((state, i, all) => state !== all[i - 1]);
+
+test('install は、AivisHub の声を DL してエンジンに入れ、進み具合を返す。入れ終えたら、一覧を送り直してから（その声は hub から消え、エンジンの声に移る）、開いていたスタイルのエンジンの声を添えて done。入れた声は、続けて選べる', async (t) => {
+  const { ctx, picker, partial } = await openInstallable(t);
+  const lists = picker.ofType('list').length;
+  picker.send({ type: 'install', voice: CORAL });
+  const done = await picker.answer(isInstallEnd, '入れ終える');
+  const installed = { engine: 'aivisspeech', speakerUuid: 'spk-coral', speakerName: 'サンゴ', styleId: 502 };
+  assert.deepEqual(done, { type: 'install', voice: CORAL, state: 'done', installed, name: 'サンゴ', recordError: null, leftover: null });
+  assert.deepEqual(installStates(picker), ['downloading', 'verifying', 'installing', 'done']);
+  assert.deepEqual(picker.ofType('install')[0], { type: 'install', voice: CORAL, state: 'downloading', downloaded: 0, total: CORAL_FILE.length });
+  assert.ok(ctx.aivis.received[0].content.equals(CORAL_FILE), 'エンジンに渡したもの');
+  assert.equal(fs.existsSync(partial), false);
+  assert.equal(picker.ofType('list').length, lists + 1);
+  const list = picker.answers.at(-2);
+  assert.equal(list.type, 'list', '一覧を先に送る');
+  assert.deepEqual(list.engines[0].speakers.map(({ name }) => name), ['まお', 'サンゴ']);
+  assert.equal(list.hub.voices.some(({ uuid }) => uuid === CORAL_UUID), false);
+  picker.send({ type: 'save', voice: { engine: 'aivisspeech', styleId: 502 } });
+  await picker.answer((answer) => answer.type === 'done', 'done');
+  assert.equal(readVoice(ctx.dataDir).speakerUuid, 'spk-coral');
+  assert.equal(await picker.exited, 0);
+});
+
+test('install の done の installed は、スタイルの名前がエンジンの一覧になければ最初のスタイル、話者が一覧に見つからなければ null。失敗したら failed に、失敗の種類と英語の文を添え、続けて入れ直せる', async (t) => {
+  const renamed = { ...CORAL_SPEAKER, styles: [{ name: 'ふつう', id: 601 }] };
+  const first = { engine: 'aivisspeech', speakerUuid: 'spk-coral', speakerName: 'サンゴ', styleId: 601 };
+  // /speakers は、1 回目が一覧、2 回目が入れたことの確かめ、3 回目が入れ終えたあとの一覧
+  // [説明, openInstallable の options, installed]
+  const cases = [
+    ['スタイルの名前が違う', { aivisInstalls: [renamed] }, first],
+    ['入れ終えたあとの一覧に、話者がいない', { aivisPlan: { '/speakers': { 3: json(200, AIVIS_SPEAKERS) } } }, null],
+    ['入れ終えたあとの一覧を取れない', { aivisPlan: { '/speakers': { 3: fail(500) } } }, null],
+  ];
+  for (const [label, options, installed] of cases) {
+    const { picker } = await openInstallable(t, options);
+    picker.send({ type: 'install', voice: CORAL });
+    const done = await picker.answer(isInstallEnd, label);
+    assert.deepEqual([done.state, done.installed], ['done', installed], label);
+    assert.equal(await closePicker(picker), 0, label);
+  }
+
+  const { ctx, picker } = await openInstallable(t, { aivisPlan: { [INSTALL_PATH]: { 1: json(422, { detail: 'Invalid AIVMX file.' }) } } });
+  picker.send({ type: 'install', voice: CORAL });
+  assert.deepEqual(await picker.answer(isInstallEnd, '失敗'), {
+    type: 'install',
+    voice: CORAL,
+    state: 'failed',
+    reason: 'install',
+    message: 'engine returned HTTP 422: Invalid AIVMX file.',
+    recordError: null,
+    leftover: null,
+  });
+  picker.send({ type: 'install', voice: CORAL });
+  await picker.answer((answer) => answer.type === 'install' && answer.state === 'done', '入れ直す');
+  assert.equal(ctx.aivis.count(INSTALL_PATH), 2);
+  assert.equal(await closePicker(picker), 0);
+});
+
+test('install を断るとき（voice の形、入れている途中、一覧にない声かエンジンが動いていない）は、error に英語の「詳しく. 次にすること.」を書き、何も DL しない', async (t) => {
+  const plain = await setUp(t);
+  const voiceMode = startPicker(t, plain);
+  await listSettled(voiceMode);
+  voiceMode.send({ type: 'install', voice: CORAL });
+  assert.deepEqual(await voiceMode.answer((answer) => answer.type === 'error', 'voice の形'), {
+    type: 'error',
+    request: 'install',
+    message: 'this picker cannot install voices. Open it with /voice-reply:fullvoice.',
+  });
+  assert.equal(await closePicker(voiceMode), 0);
+
+  const notListed = { type: 'error', request: 'install', message: 'not in the AivisHub list, or the engine is not running. Reopen.' };
+  const { hub, picker } = await openInstallable(t, { hubPlan: { [CORAL_FILE_PATH]: aivishub.hold } });
+  const unknown = [{ ...CORAL, model: '00000000-0000-4000-8000-000000000000' }, MAO, undefined];
+  for (const voice of unknown) picker.send({ type: 'install', voice });
+  await until(() => picker.ofType('error').length === unknown.length, '一覧にない声');
+  assert.deepEqual(picker.ofType('error'), unknown.map(() => notListed));
+  assert.equal(hub.requests.some(({ path: target }) => target !== SEARCH_PATH), false, '何も DL しない');
+  picker.send({ type: 'install', voice: CORAL });
+  picker.send({ type: 'install', voice: CORAL });
+  await until(() => picker.ofType('error').length === unknown.length + 1, '入れている途中');
+  assert.deepEqual(picker.ofType('error').at(-1), { type: 'error', request: 'install', message: 'another voice is being installed; one at a time. Wait for it to finish.' });
+  assert.equal(await closePicker(picker), 0);
+
+  const stopped = await openInstallable(t, { env: { FAKE_STARTS: JSON.stringify({ aivisspeech: 'not-installed' }) } });
+  stopped.picker.send({ type: 'install', voice: CORAL });
+  assert.deepEqual(await stopped.picker.answer((answer) => answer.type === 'error', 'エンジンが動いていない'), notListed);
+  assert.equal(await closePicker(stopped.picker), 0);
+
+  // 一覧を取り終える前（起動した直後）に届いた install
+  const early = await setUp(t);
+  await withFakeHub(t, early, { plan: { [SEARCH_PATH]: aivishub.hold } });
+  const starting = startPicker(t, early, { args: ['S1', 'fullvoice'] });
+  starting.send({ type: 'install', voice: CORAL });
+  assert.deepEqual(await starting.answer((answer) => answer.type === 'error', '一覧がまだない'), notListed);
+  assert.equal(await closePicker(starting), 0);
+});
+
+test('cancel は、DL している途中なら取り消して、途中のファイルを消し、cancelled を答える。入れていなければ何も答えない。入れている途中の save は断り、取り消したあとは選べる', async (t) => {
+  const { ctx, picker, partial } = await openInstallable(t, { hubPlan: { [CORAL_FILE_PATH]: aivishub.stall(CORAL_FILE) } });
+  const answered = picker.answers.length;
+  picker.send({ type: 'cancel' });
+  picker.send({ type: 'install', voice: CORAL });
+  await downloadingInto(partial);
+  picker.send({ type: 'save', voice: MAO });
+  assert.deepEqual(await picker.answer((answer) => answer.type === 'error', '入れている途中の save'), {
+    type: 'error',
+    request: 'save',
+    message: 'Cannot pick while installing - a voice is being installed. Pick after it finishes or is cancelled.',
+  });
+  assert.equal(readVoice(ctx.dataDir), null, '書かない');
+  picker.send({ type: 'cancel' });
+  assert.deepEqual(await picker.answer(isInstallEnd, '取り消し'), { type: 'install', voice: CORAL, state: 'cancelled', leftover: null });
+  assert.equal(fs.existsSync(partial), false);
+  assert.deepEqual(picker.answers.slice(answered).filter(({ type }) => type !== 'install').map(({ type }) => type), ['error'], '入れていないときの cancel には答えない');
+  assert.equal(ctx.aivis.count(INSTALL_PATH), 0, 'エンジンには渡さない');
+  picker.send({ type: 'save', voice: MAO });
+  await picker.answer((answer) => answer.type === 'done', 'done');
+  assert.equal(readVoice(ctx.dataDir).speakerUuid, 'fake-mao');
+  assert.equal(await picker.exited, 0);
+});
+
+test('close と、標準入力が閉じたとき: DL している途中なら取り消して、途中のファイルを消してから終わる。エンジンに渡している途中なら（cancel が来ていても）、入れ終えるのを待ってから終わる', async (t) => {
+  // [説明, 終わらせ方]
+  const endings = [
+    ['close', (picker) => picker.send({ type: 'close' })],
+    ['標準入力が閉じた', (picker) => picker.end()],
+  ];
+  for (const [label, finish] of endings) {
+    const { ctx, picker, partial } = await openInstallable(t, { hubPlan: { [CORAL_FILE_PATH]: aivishub.stall(CORAL_FILE) } });
+    picker.send({ type: 'install', voice: CORAL });
+    await downloadingInto(partial);
+    finish(picker);
+    assert.equal(await picker.exited, 0, label);
+    assert.deepEqual(picker.answers.slice(-2), [{ type: 'install', voice: CORAL, state: 'cancelled', leftover: null }, { type: 'done' }], label);
+    assert.equal(fs.existsSync(partial), false, label);
+    assert.equal(ctx.events('keepOnly').length, 1, `${label}: エンジンの片付けもする`);
+  }
+
+  // 開いたら、声を受け取って 204 を返す門
+  const gate = gateWith(({ res, listed, installs }) => {
+    listed.speakers = [...listed.speakers, ...installs];
+    res.writeHead(204).end();
+  });
+  const { ctx, picker, partial } = await openInstallable(t, { aivisPlan: { [INSTALL_PATH]: { 1: gate.answer } } });
+  picker.send({ type: 'install', voice: CORAL });
+  await until(() => gate.received, 'エンジンに渡している');
+  picker.send({ type: 'cancel' });
+  picker.send({ type: 'close' });
+  await h.sleep(300);
+  assert.deepEqual([picker.answers.some(isInstallEnd), ctx.events('keepOnly')], [false, []], '入れ終えるまで、エンジンを止めない');
+  gate.open();
+  assert.equal(await picker.exited, 0);
+  assert.deepEqual(picker.answers.slice(-2).map(({ type, state }) => [type, state]), [['install', 'done'], ['done', undefined]]);
+  assert.equal(fs.existsSync(partial), false);
+});
+
+test('声を入れている途中にシグナル（SIGTERM）を受けたら、途中のファイルを消して、すぐに終わる。消せなくても終わる', async (t) => {
+  // [説明, 足して読み込ませるもの, 途中のファイルが残るか]
+  const cases = [
+    ['消せる', [], false],
+    ['消せない', [RM_FAILS], true],
+  ];
+  for (const [label, requires, remains] of cases) {
+    const { picker, partial } = await openInstallable(t, {
+      hubPlan: { [CORAL_FILE_PATH]: aivishub.stall(CORAL_FILE) },
+      env: { FAKE_PLAY: JSON.stringify({ まお: 'HOLD' }), FAKE_SIGTERM_ON_PLAY: '1' },
+      requires,
+    });
+    picker.send({ type: 'install', voice: CORAL });
+    await downloadingInto(partial);
+    // 試し聞きが鳴り始めたときに、シグナルが届いたことにする（FAKE_SIGTERM_ON_PLAY）
+    picker.send({ type: 'preview', voice: MAO });
+    assert.equal(await picker.exited, 0, label);
+    assert.equal(fs.existsSync(partial), remains, label);
+    assert.deepEqual([picker.answers.some(isInstallEnd), picker.ofType('done')], [false, []], `${label}: 答えを待たずに終わる`);
+  }
 });
