@@ -8,7 +8,19 @@
  * - AivisHub の声は、声の一覧で Enter → スタイルの一覧、スタイルで Enter → ライセンスの画面と、同じ窓の中身を切り替え、Esc で 1 つ前に戻る。
  *   ライセンスの画面は行が焦点に入らないので、↑↓ と PageUp、PageDown を ui.key の action（pane:scrollDown など）に差し替えて、
  *   一覧をスクロールさせる（licenseKeyAction()）
- * - 一覧を切り替えるたび（Enter で進む、Esc か ‹ 戻る で戻る。voice と fullvoice のどちらも）に、係に stop を送って、鳴っている試し聞きを
+ * - ターミナルのライセンスの画面では、全文が窓に収まらないとき、一番下まで読むまで Enter で入れない（ウェブの同意画面と同じ）。一番下に
+ *   来たかは ui.scroll で知る（キー、マウスのホイール、トラックパッドのどれで動かしても起きる。止められずに動いたあとの窓が一番下なら、
+ *   「読んだ」の印を $.state に立てる。reachedEnd()、markLicenseRead()）。全文が窓に収まるかは、描くたびに本文の大きさで決める
+ *   （licenseFits()。窓が広がって収まったときも入れられる）。読む前の Enter は何もしない。Desktop と VS Code は、「Agree and install」
+ *   のボタンが全文の一番下にあるので、測らない
+ * - ライセンスの画面で Enter（ui.key の return。ほかの画面では、一番下の「Agree and install」）を押すと、係に install を送り、一番下の
+ *   キーの説明のすぐ下に、今の段の 1 行を出して書き換えていく（係の install の答え。installLines()、layout.foot。出ているときだけ描き、
+ *   その分だけ一覧のスクロールする所が狭くなる。印は、エンジンの起動のときと同じく回す）。DL している途中は
+ *   Esc（ほかの画面では「‹ Back」）で cancel を送って取り消し、エンジンに渡している間は Esc を受け取って何もしない（取り消せない）。
+ *   入れ終えたら、エンジンの声のスタイルの一覧に移り、ライセンスの画面を開いたスタイルに焦点を置く（そこで Enter を押せば、今までどおり
+ *   声を決める）。取り消した、失敗したときは、ライセンスの画面のまま結果の行を出す（installOutcome()）。入れている途中に画面を閉じたときは、
+ *   今までどおり close を送る（係が、DL している途中なら取り消し、渡している途中なら入れ終えてから片付ける）
+ * - 一覧を切り替えるたび（Enter で進む、Esc か ‹ Back で戻る。voice と fullvoice のどちらも）に、係に stop を送って、鳴っている試し聞きを
  *   止め、新しい一覧で焦点を置けたら、その行の声で試し聞きする（ライセンスの画面は焦点に入る行がないので、止めるだけ）。画面を閉じたときは
  *   close を送る（係は close を受けると、まず試し聞きを止める）
  * - キャラクターの一覧の一番上と、スタイルの一覧の見出し（名前）の下に、同じ検索欄を描く（searchOf()。スタイルの一覧は、スタイルの名前で
@@ -24,24 +36,26 @@
  *   スタイルか OS の声で Enter なら save、決めずに閉じたら close を送る。
  *   save と close のあとは、係が done を返して自分で終わるのを待ってから、係を閉じる（シグナルで止めると、エンジンを残す片付けが行われない）
  * - 上下の矢印と Esc は ui.key で受け取り、焦点を自分で動かす（一覧がペインに入りきらないと、上下の矢印がスクロールになるため）。
- *   ui.key はターミナルだけで起きるので、ほかの画面（Desktop、VS Code）では、スタイルの一覧の行の一番上（検索欄の下）に「‹ 戻る」を出す
+ *   ui.key はターミナルだけで起きるので、ほかの画面（Desktop、VS Code）では、スタイルの一覧の行の一番上（検索欄の下）に「‹ Back」を出す
  * - 一覧の行は全部描き、ターミナルでは overflowY="scroll" の Box に入れる。マウスのホイール、トラックパッド、PageUp などでは、
  *   Claude Code がその Box の中だけをスクロールする（検索欄、知らせ、キーの説明は動かない）。スクロールでは焦点が動かないので、
  *   焦点の印は元の行に残り（行が見えなくなれば、印も見えない）、試し聞きもしない。焦点が動くと、Claude Code が焦点の行を見える所までスクロールする
- * - エンジンの起動の途中と、OS の声の一覧を取っている間は、見出しの横で印を回す（$.clock.every で、回す印のコマを $.state に書き、
- *   画面を描き直させる）。そろったら止め、画面を閉じたときと、係が終わったときにも止める
+ * - エンジンの起動の途中と、OS の声の一覧を取っている間は、見出しの頭で印を回す（$.clock.every で、回す印のコマを $.state に書き、
+ *   画面を描き直させる）。声を入れている途中も、今の段の行の頭で同じ印を回す（isSpinning()）。そろったら止め、画面を閉じたときと、
+ *   係が終わったときにも止める
  * - 一覧が届いて行が増えたり減ったりしたら、覚えている行に焦点を置き直す（Claude Code は、焦点を同じ番目に残すため。行の key に一覧の中の
  *   位置を付けて描き、位置が変わった行を、次に描かれたあとで $.ui.focus が置く。drawnKey() の説明）。置き直しでは試し聞きしない
  * - ペインの幅は中身に合わせる（一番広い行の桁数。contentColumns()）。開くときに渡し、一覧や上の知らせや今の一覧が変わったら、同じ id で
  *   開き直して渡し直す（開いている id を開くと、2 つ目の画面は作らず、columns などを決め直す。横に並べているときだけ。上に開いているときは
  *   columns を使わない）。Claude Code が、ターミナルの幅の 45% までに収める。ターミナルの幅が変わったときも、同じ幅を渡し直して当て直させる
- * - 読み上げがオフのときに声を決めたら、係が返す 1 行（「読み上げ: オフ → オン」）を会話に出し、要約の指示（prompts/speak.md）を、
+ * - 読み上げがオフのときに声を決めたら、係が返す 1 行（「Speech: off → on」）を会話に出し、要約の指示（prompts/speak.md）を、
  *   次の返事のときに Claude が読む知らせとして渡す（そのセッションの始めにオフで、指示を受け取っていないため。toggle.js と同じ）
  * - Claude Code が v2.1.333 より古いと、このファイルは読み込まれない（mod の仕組みがあっても ui.key を知らない版は、読み込むときの検査で
  *   ファイルごと断る）。そのときは、代わりのフック（scripts/voice-fallback.js）とスキルが、版を上げる案内の 1 行を返す。
- *   v2.1.333 から v2.1.336 は、このファイルを読み込むが、画面に要る機能（係を起動する $.process.open は v2.1.336 から、一覧をスクロール
- *   させる overflowY="scroll" は v2.1.337 から）が足りない。そこで、開く前に $.session.version() で版を確かめ（isPaneSupported()）、
- *   足りなければ、開かずに代わりのフックと同じ 1 行を返す
+ *   v2.1.333 から v2.1.338 は、このファイルを読み込むが、画面に要る機能（係を起動する $.process.open は v2.1.336 から、一覧をスクロール
+ *   させる overflowY="scroll" は v2.1.337 から、一番下まで読んだかを知る ui.scroll は v2.1.339 の型の定義で確かめた）が足りない。
+ *   そこで、開く前に $.session.version() で版を確かめ（isPaneSupported()）、足りなければ、開かずに代わりのフックと同じ 1 行を返す
+ *   （ui.scroll を知らない版があれば、ui.key と同じく、このファイルごと読み込まず、代わりのフックが同じ 1 行を返す可能性がある）
  * - mod が自分で $.ui.close を呼んでも、自分の ui.close のフックは呼ばれない。mod が閉じるとき（声を決めた、ペインを置けない）は、
  *   閉じる前に、閉じた印を自分で付ける（closeOwnPane()）
  *
@@ -51,10 +65,12 @@
 import { atom, read, update } from 'claude-code'
 import type { Child, EngineInterface, Register, Timer } from 'claude-code'
 
-import type { PaneState, PaneView, PickerList, PickerVoice } from '../types'
+import type { PaneInstall, PaneState, PaneView, PickerList, PickerVoice } from '../types'
 import {
   BACK_LABEL,
   backOf,
+  canCancelInstall,
+  canStartInstall,
   CHECK,
   HELPER_STOPPED_LINE,
   HINT_INDENT,
@@ -73,9 +89,14 @@ import {
   helperModeArgs,
   hubRowMarks,
   indexOfKey,
-  isLoading,
+  INSTALL_LABEL,
+  installOutcome,
+  installRequest,
+  isSpinning,
   isPaneSupported,
   licenseKeyAction,
+  loadingPrefix,
+  markLicenseRead,
   MARK_GAP,
   nearbyRequest,
   nextFocusKey,
@@ -88,17 +109,20 @@ import {
   pressAction,
   previewRequest,
   previewVoice,
+  reachedEnd,
   rowKeyOf,
   savedNotices,
   searchEdit,
   errorLine,
+  refusedInstall,
   takesSideKey,
   shouldPreview,
-  spinnerFrame,
   SPINNER_FRAMES,
+  statusLineText,
   SPINNER_INTERVAL_MS,
   splitLines,
   stateAfterEdit,
+  stateAfterInstallStart,
   TOO_OLD_LINE,
   toList,
   TYPED_KEY,
@@ -107,7 +131,7 @@ import {
   withSearch,
   wrapSpans,
 } from './voice-pane-logic'
-import type { Answer, FocusRow, LicenseSpan, NearbyRequest, PreviewRequest, Row, SearchEdit, SearchField } from './voice-pane-logic'
+import type { Answer, FocusRow, HeadLine, LicenseSpan, NearbyRequest, PreviewRequest, Row, SearchEdit, SearchField, StatusLine } from './voice-pane-logic'
 
 /**
  * 受けるコマンド（プラグインのスキル。mod が足すコマンドの名前には「:」を使えないため、スキルの名前を先に受ける）。
@@ -125,9 +149,9 @@ const PANE_ROWS = 20
  */
 const BLANK_LINE = '\u00a0'
 
-const INITIAL: PaneState = { view: { kind: 'characters' }, query: '', styleQuery: '', focusKey: null, phase: 'open', line: null }
-// 形を変えたら shape の札も変える（前の版が持っていた値を、初期値として読み直すため）
-const pane = atom({ plugin: 'voice-reply', key: 'pane' } as const, INITIAL, { shape: 'pane-4' })
+const INITIAL: PaneState = { view: { kind: 'characters' }, query: '', styleQuery: '', focusKey: null, phase: 'open', install: null, line: null, licenseRead: false }
+// 形を変えたら shape の札も変える（前の版が持っていた値を、初期値として読み直すため）。なくてもよい欄を足すだけなら変えない（licenseRead）
+const pane = atom({ plugin: 'voice-reply', key: 'pane' } as const, INITIAL, { shape: 'pane-6' })
 const voices = atom({ plugin: 'voice-reply', key: 'list' } as const, null as PickerList | null, { shape: 'list-2' })
 /** 回す印の何コマ目か（タイマーが書くたびに、これを読んでいる画面が描き直される） */
 const spin = atom({ plugin: 'voice-reply', key: 'spin' } as const, 0)
@@ -144,9 +168,20 @@ let paneId = 0
 let paneOpen = false
 /**
  * 最後に描いた一覧。ui.key は 50 ms のうちに答えないとキーが先に進むので、$ を呼ばずに読めるよう、描くたびにここに写す
- * （描く値は $.state にあり、これはその写し。試し聞きの声も、ここの行から決める）。search は、今の一覧の検索欄（打った文字を入れるか決める）
+ * （描く値は $.state にあり、これはその写し。試し聞きの声も、ここの行から決める）。search は、今の一覧の検索欄（打った文字を入れるか決める）。
+ * state は、描いたときの画面の状態（Enter で入れ始めるか、Esc でやめるかを決める）。list は、描いたときの一覧。licenseFits は、
+ * ライセンスの画面の全文が窓に収まっていたか（収まっていれば、一番下まで読まなくても Enter で入れられる。paneLayout()）
  */
-let drawn: { view: PaneView; rows: Row[]; keys: string[]; terminal: boolean; search: SearchField | null } | null = null
+let drawn: {
+  view: PaneView
+  rows: Row[]
+  keys: string[]
+  terminal: boolean
+  search: SearchField | null
+  state: PaneState
+  list: PickerList | null
+  licenseFits: boolean
+} | null = null
 /** 一覧を切り替えた回数（切り替えたあとの試し聞きが、もう一度切り替えたあとに鳴らないよう、置き終えたときに比べる） */
 let viewSwitches = 0
 /** 焦点のある行の key（ui.focus で知る） */
@@ -157,7 +192,7 @@ let requested: string | null = null
 let moved = false
 /** 最後に係に送った nearby（JSON の文字列。同じものを送り直さない。係は、nearby が来るたびに待つ時間を数え直すため） */
 let sentNearby = ''
-/** 見出しの横の印を回すタイマー（回していないときは null。ホットリロードでは、Claude Code が止める） */
+/** 見出しの頭の印を回すタイマー（回していないときは null。ホットリロードでは、Claude Code が止める） */
 let spinner: Timer | null = null
 /** 最後に開いたときに渡した幅（中身の幅が変わったときだけ、開き直して渡し直す） */
 let openedColumns: number | null = null
@@ -246,10 +281,34 @@ export const register: Register = on => {
   })
   on('ui.key', { component: 'Pane', requestId: PANE, key: 'escape' }, async ($, e, next) => {
     const now = drawn
+    // 声を入れている途中は、戻らずに、DL している途中なら取り消す（エンジンに渡している間は、受け取って何もしない）
+    if (now?.state.phase === 'installing') {
+      if (canCancelInstall(now.state)) void cancelInstall($)
+      return {}
+    }
     if (now === null || escapeAction(now.view) === 'close') return next(e)
     void goBack($)
     return {}
   })
+  // ライセンスの画面の Enter で、同意して声を入れる（行が焦点に入らないので、ui.key で受け取る）。入れている途中の Enter と、全文を
+  // 一番下まで読む前の Enter（窓に収まらないとき）は、受け取って何もしない（1 画面進めることもしない）
+  on('ui.key', { component: 'Pane', requestId: PANE, key: 'return' }, async ($, e, next) => {
+    const now = drawn
+    if (now === null || now.view.kind !== 'hubLicense') return next(e)
+    if (canStartInstall(now.state, now.list, now.licenseFits)) void startInstall($)
+    return {}
+  })
+  // ライセンスの画面で、全文を一番下まで読んだか（キー、マウスのホイール、トラックパッドのどれで動かしても、Claude Code が窓を動かす前に
+  // 起きる）。止められずに動いたあとの窓が一番下なら、「読んだ」の印を立てる（reachedEnd()、markLicenseRead()）。人が動かしたときだけ
+  // 見る（一覧を切り替えたときに mod が一番上を見せる $.ui.scroll は、切り替える前の中身で測られる可能性があるため）
+  on('ui.scroll', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const result = await next(e)
+    if (result.deny !== undefined || e.origin.kind !== 'person' || !reachedEnd(e)) return result
+    const now = drawn
+    if (now === null || now.view.kind !== 'hubLicense' || now.state.licenseRead === true) return result
+    await update($, pane, markLicenseRead)
+    return result
+  }).catch(($, e, next) => next(e)) // 窓は止めない（印を書けずに落ちても、窓はそのまま動かす。next を呼んだあとなら、その答えを使う）
   // 行に焦点があるときに打った文字と Backspace は、検索欄に入れる（searchEdit()）。検索欄に焦点があるときと、検索欄のない一覧では、そのまま
   // 先に進める（検索欄が受け取る、または Claude Code の決まりのまま）
   on('ui.key', { component: 'Pane', requestId: PANE, key: [TYPED_KEY, 'backspace', 'delete'] }, async ($, e, next) => {
@@ -280,8 +339,9 @@ export const register: Register = on => {
     const list = await read($, voices)
     const tick = await read($, spin)
     const terminal = e.surface === 'terminal'
-    const layout = paneLayout(state, list, terminal)
-    drawn = { view: state.view, rows: layout.rows, keys: layout.keys, terminal, search: layout.search }
+    // 本文の大きさを渡して、ライセンスの画面の全文が窓に収まるかも決める（描くたびに決め直すので、窓が広がって収まったときも入れられる）
+    const layout = paneLayout(state, list, terminal, { rows: e.props.scroll.bodyRows, columns: e.props.bodyColumns })
+    drawn = { view: state.view, rows: layout.rows, keys: layout.keys, terminal, search: layout.search, state, list, licenseFits: layout.licenseFits }
     docked = e.props.placement === 'dock'
     // 上に開いている間に中身の幅が変わっていたら、横に並べたときに渡し直す（描いている間は開けないので、描き終えてから）
     if (docked && columnsPending) {
@@ -297,7 +357,7 @@ export const register: Register = on => {
     // 描く key は、行の key に一覧の中の位置を付けたもの（drawnKey() の説明）
     const keyOf = (row: FocusRow, index: number) => positionKey(row.key, index)
 
-    // スタイルの一覧と ‹ 戻る。右の端に、選んでいるスタイルの ✓（ターミナルの「成功」と同じ緑）を描く
+    // スタイルの一覧と ‹ Back。右の端に、選んでいるスタイルの ✓（ターミナルの「成功」と同じ緑）を描く
     const button = (row: FocusRow, index: number, label: string, right: string) => (
       <Button key={keyOf(row, index)} label={label} onPress={() => press($, row)}>
         <Box flexDirection="row" justifyContent="space-between" width="100%">
@@ -360,8 +420,9 @@ export const register: Register = on => {
         case 'heading':
           return (
             <Text bold wrap="truncate-end">
+              {/* 読み込みの途中だけ、頭に回す印と空白（loadingPrefix()）。終わったら描かず、名前を左に詰める */}
+              {row.isLoading ? <Text dimColor>{loadingPrefix(row, tick)}</Text> : null}
               {row.text}
-              {row.isLoading ? <Text dimColor>{` ${spinnerFrame(tick)}`}</Text> : null}
               {row.note !== null ? <Text dimColor>{` (${row.note})`}</Text> : null}
             </Text>
           )
@@ -391,19 +452,41 @@ export const register: Register = on => {
           return voiceButton(row, index, '')
         case 'style':
           return button(row, index, row.style.name, row.isCurrent ? CHECK : '')
+        case 'install':
+          // ライセンスの画面の一番下（Esc と Enter の来ない画面だけ）
+          return button(row, index, INSTALL_LABEL, '')
         case 'back':
           return button(row, index, BACK_LABEL, '')
       }
     }
 
+    // 知らせと状態の行。色は、入れ終えたら緑、取り消したときと失敗したときは赤、ほかは薄い字（色の出ない画面でも、行の頭の ✔ と ✖ で分かる）
+    const statusText = (line: StatusLine) => (
+      <Text dimColor={line.tone === 'dim'} color={line.tone === 'dim' ? undefined : line.tone} wrap="truncate-end">
+        {statusLineText(line, tick)}
+      </Text>
+    )
+    // 一覧より上の行（見出し、状態の行、塊の間の空行。headLines()）
+    const headLine = (line: HeadLine) => {
+      switch (line.kind) {
+        case 'title':
+          return (
+            <Text bold wrap="truncate-end">
+              {line.text}
+            </Text>
+          )
+        case 'status':
+          return statusText(line.line)
+        case 'blank':
+          return <Text>{BLANK_LINE}</Text>
+      }
+    }
+
     return (
       <Box flexDirection="column">
-        {/* 見出し（名前）、検索欄の順。スタイルの一覧では、どの声でも、この 2 つが同じ位置に来る（キャラクターの一覧は見出しがない） */}
-        {layout.title !== null ? (
-          <Text bold wrap="truncate-end">
-            {layout.title}
-          </Text>
-        ) : null}
+        {/* 見出し（名前）、状態の行、検索欄の順に、塊の間に空行を入れて描く。スタイルの一覧では、どの声でも同じ作りになる
+            （キャラクターの一覧は見出しがない） */}
+        {layout.head.map(headLine)}
         {layout.search !== null ? (
           <Input
             key={SEARCH_KEY}
@@ -414,11 +497,7 @@ export const register: Register = on => {
             onSubmit={value => submitQuery($, value)}
           />
         ) : null}
-        {layout.lines.map(line => (
-          <Text dimColor wrap="truncate-end">
-            {line}
-          </Text>
-        ))}
+        {layout.lines.map(statusText)}
         {/* 一覧だけをスクロールさせる（ターミナルだけ。ほかの画面は木の全体をスクロールする）。高さは付けない（ほかの行が残した分を使う） */}
         <Box overflowY="scroll" flexDirection="column">
           {layout.rows.map(drawRow)}
@@ -426,6 +505,8 @@ export const register: Register = on => {
         <Text dimColor wrap="truncate-end">
           {layout.footer}
         </Text>
+        {/* ライセンスの画面の、声を入れる状態の行（キーの説明のすぐ下。空行は挟まない。ほかの画面では空） */}
+        {layout.foot.map(statusText)}
       </Box>
     )
   })
@@ -497,7 +578,7 @@ async function onAnswer($: EngineInterface, h: Helper, answer: Answer | null): P
       // 届く前に描いていた行（焦点の行の位置が変わったかを見る。この一覧はまだ描かれていないので、前の一覧の行）
       const before = drawn?.rows ?? []
       await update($, voices, () => list)
-      if (paneOpen) syncSpinner($, list)
+      if (paneOpen) await syncSpinner($)
       await realignFocus($, h, before)
       await syncColumns($)
       return
@@ -507,8 +588,13 @@ async function onAnswer($: EngineInterface, h: Helper, answer: Answer | null): P
       // 声は書けたので、画面を閉じる（係は、前もって読み込みとエンジンの片付けを続け、終わったら done を返す）
       if (paneOpen && h.paneId === paneId) await closeOwnPane($)
       return
+    case 'install':
+      await onInstallAnswer($, h, answer)
+      return
     case 'error':
       if (answer.request === 'save') await saveFailed($, h, answer)
+      // 係が入れ始めなかった（入れている途中、一覧にない声など）。ライセンスの画面に戻り、1 行で知らせる
+      if (answer.request === 'install') await installRefused($, h, refusedInstall(answer))
       // データフォルダがない、声を選べない OS（係はすぐに終わる）
       if (answer.request === null) await showLine($, h.paneId, errorLine(answer))
       return
@@ -558,11 +644,12 @@ async function syncColumns($: EngineInterface, force = false): Promise<void> {
 }
 
 /**
- * 一覧に合わせて、見出しの横の印を回すか止める。起動の途中のエンジンか、取っている途中の OS の声の一覧があれば回し（もう回していれば
- * そのまま）、なければ止める。回している間は、SPINNER_INTERVAL_MS ごとにコマを進め、そのたびに画面が描き直される
+ * 一覧と画面の状態に合わせて、印を回すか止める。起動の途中のエンジンか、取っている途中の OS の声の一覧があるか、声を入れている途中なら
+ * 回し（もう回していればそのまま）、なければ止める（isSpinning()）。回している間は、SPINNER_INTERVAL_MS ごとにコマを進め、そのたびに
+ * 画面が描き直される
  */
-function syncSpinner($: EngineInterface, list: PickerList): void {
-  if (!isLoading(list)) {
+async function syncSpinner($: EngineInterface): Promise<void> {
+  if (!isSpinning(await read($, pane), await read($, voices))) {
     stopSpinner()
     return
   }
@@ -587,6 +674,42 @@ async function saveFailed($: EngineInterface, h: Helper, answer: Extract<Answer,
 }
 
 /**
+ * 係の install の答え（installOutcome()）。進み具合は画面の上に出し、入れ終えたら、エンジンの声のスタイルの一覧に移って、ライセンスの画面を
+ * 開いたスタイルに焦点を置き（置けたら、その声で試し聞きする）、結果の行を出す。取り消した、失敗したときは、ライセンスの画面のまま結果の行を
+ * 出す。前の開き方の係の答えと、入れている途中でない画面への答え（閉じた、開き直した）は、何もしない
+ */
+async function onInstallAnswer($: EngineInterface, h: Helper, answer: Extract<Answer, { type: 'install' }>): Promise<void> {
+  if (!paneOpen || h.paneId !== paneId || (await read($, pane)).phase !== 'installing') return
+  const outcome = installOutcome(answer)
+  switch (outcome.kind) {
+    case 'progress': {
+      const install: PaneInstall = outcome.install
+      await update($, pane, (state): PaneState => ({ ...state, install }))
+      return
+    }
+    case 'done':
+      await update($, pane, (state): PaneState => ({ ...state, phase: 'open', install: null, line: null }))
+      moved = true
+      // 一覧を切り替えると結果の行が消える（enterView()）ので、切り替えてから出す
+      await switchView($, outcome.view, outcome.focusKey)
+      await update($, pane, (state): PaneState => ({ ...state, install: outcome.install }))
+      await syncSpinner($)
+      await syncColumns($)
+      return
+    case 'back':
+      await installRefused($, h, outcome.install)
+  }
+}
+
+/** 入れられなかった、取り消した（係が入れ始めなかったときも）。ライセンスの画面のまま、結果の行を出す */
+async function installRefused($: EngineInterface, h: Helper, install: PaneInstall): Promise<void> {
+  if (!paneOpen || h.paneId !== paneId) return
+  await update($, pane, (state): PaneState => ({ ...state, phase: 'open', install, line: null }))
+  await syncSpinner($)
+  await syncColumns($)
+}
+
+/**
  * mod が自分でペインを閉じる。自分の $.ui.close では、自分の ui.close のフックが呼ばれないので、閉じる前に閉じた印を付け、印を止める
  * （閉じたあとに一覧や知らせの行が届いても、幅を渡し直す $.ui.open（syncColumns()）で開き直さないため）。係には何も送らない
  * （声を決めたあとは、係が自分で片付けて終わる。ペインを置けなかったときは、係をまだ起動していない）
@@ -597,7 +720,7 @@ async function closeOwnPane($: EngineInterface): Promise<void> {
   await $.ui.close({ id: PANE })
 }
 
-/** 見出しの横の印を止める（画面を閉じた、開き直した、係が終わった、そろった） */
+/** 見出しの頭の印を止める（画面を閉じた、開き直した、係が終わった、そろった） */
 function stopSpinner(): void {
   spinner?.cancel()
   spinner = null
@@ -616,17 +739,20 @@ async function announceSaved($: EngineInterface, answer: Extract<Answer, { type:
   }
 }
 
-/** 画面の上に 1 行を出す（その開き方の画面が開いているときだけ）。keep なら、もう出ている行を残す */
+/**
+ * 画面の上に 1 行を出す（その開き方の画面が開いているときだけ）。keep なら、もう出ている行を残す。係が止まったときにも出すので、
+ * 保存や声を入れるのを待つのもやめる（入れている途中の進み具合も消す）
+ */
 async function showLine($: EngineInterface, id: number, line: string, keep = false): Promise<void> {
   if (!paneOpen || id !== paneId) return
-  await update($, pane, (state): PaneState => ({ ...state, phase: 'open', line: keep ? (state.line ?? line) : line }))
+  await update($, pane, (state): PaneState => ({ ...state, phase: 'open', install: null, line: keep ? (state.line ?? line) : line }))
   await syncColumns($)
 }
 
 async function sendTo(
   $: EngineInterface,
   h: Helper,
-  message: { type: 'list' | 'close' } | { type: 'save'; voice: PickerVoice } | PreviewRequest | NearbyRequest,
+  message: { type: 'list' | 'close' | 'cancel' } | { type: 'save' | 'install'; voice: PickerVoice } | PreviewRequest | NearbyRequest,
 ): Promise<void> {
   try {
     await $.process.send({ token: h.token, text: `${JSON.stringify(message)}\n` })
@@ -635,7 +761,7 @@ async function sendTo(
   }
 }
 
-/** 焦点が key に移ったことを係に知らせる。声の行なら試し聞きし、声のない所（検索欄、‹ 戻る）なら、読んでいる試し聞きを止める */
+/** 焦点が key に移ったことを係に知らせる。声の行なら試し聞きし、声のない所（検索欄、‹ Back）なら、読んでいる試し聞きを止める */
 async function sendPreview($: EngineInterface, key: string): Promise<void> {
   const h = helper
   const now = drawn
@@ -697,7 +823,7 @@ async function goBack($: EngineInterface): Promise<void> {
 }
 
 /**
- * 一覧を切り替える（Enter で進む、Esc か ‹ 戻る で戻る）。鳴っている試し聞きをすぐに止め（係の stop）、新しい一覧で焦点を focusKey の行に
+ * 一覧を切り替える（Enter で進む、Esc か ‹ Back で戻る）。鳴っている試し聞きをすぐに止め（係の stop）、新しい一覧で焦点を focusKey の行に
  * 置けたら、その行の声で試し聞きする（previewOnArrival()）。focusKey が null の一覧（ライセンスの画面。焦点に入る行がない）は、止めるだけで、
  * 前の一覧でスクロールした所から始まらないよう、一番上を見せる
  */
@@ -738,6 +864,12 @@ async function previewOnArrival($: EngineInterface, key: string, switches: numbe
 
 async function press($: EngineInterface, row: FocusRow): Promise<void> {
   const action = pressAction(row, await read($, voices))
+  const state = await read($, pane)
+  // 声を入れている途中は、「‹ Back」で取り消す（取り消せるときだけ）。ほかのボタンは何もしない
+  if (state.phase === 'installing') {
+    if (action.kind === 'back' && canCancelInstall(state)) await cancelInstall($)
+    return
+  }
   switch (action.kind) {
     case 'open':
       await switchView($, action.view, action.focusKey)
@@ -745,9 +877,36 @@ async function press($: EngineInterface, row: FocusRow): Promise<void> {
     case 'save':
       await save($, action.voice)
       return
+    case 'install':
+      await startInstall($)
+      return
     case 'back':
       await goBack($)
   }
+}
+
+/**
+ * ライセンスの画面の声を入れ始める（Enter か「Agree and install」）。係の答えが来る前から、DL している途中として出す（stateAfterInstallStart()）。
+ * 進み具合と結果は、係の install の答えで受ける（onInstallAnswer()）
+ */
+async function startInstall($: EngineInterface): Promise<void> {
+  const h = helper
+  const state = await read($, pane)
+  const list = await read($, voices)
+  // 全文が窓に収まるかは、最後に描いたときのもの（描いていなければ、収まっていないことにする）
+  if (h === null || h.finishing || state.view.kind !== 'hubLicense' || !canStartInstall(state, list, drawn?.licenseFits ?? false)) return
+  const request = installRequest(state.view)
+  await update($, pane, (now): PaneState => stateAfterInstallStart(now, list))
+  await sendTo($, h, request)
+  await syncSpinner($)
+  await syncColumns($)
+}
+
+/** DL している途中の声を、取り消させる（答えは、係の install の cancelled） */
+async function cancelInstall($: EngineInterface): Promise<void> {
+  const h = helper
+  if (h === null || h.finishing) return
+  await sendTo($, h, { type: 'cancel' })
 }
 
 /** 一覧の一番上を見せる（$.ui.scroll のない版や、ペインが閉じたときは何もしない） */
@@ -774,7 +933,7 @@ async function setQuery($: EngineInterface, value: string): Promise<void> {
   await update($, pane, (state): PaneState => withSearch(state, value))
 }
 
-/** 検索欄で Enter。絞り込んだ一覧の最初の行（‹ 戻る を除く）に焦点を移す */
+/** 検索欄で Enter。絞り込んだ一覧の最初の行（‹ Back を除く）に焦点を移す */
 async function submitQuery($: EngineInterface, value: string): Promise<void> {
   await setQuery($, value)
   const key = firstFocusKey(viewRows(await read($, pane), await read($, voices), true))

@@ -3,7 +3,7 @@
  * 入れ替えの流れ（前提を確かめる、
  * 新しい版を入れる、古い版が止まるのを待つ、表の版に切り替える、古い版のフォルダを消す、選んだ声）、失敗したときのやり直し、
  * 古い版のフォルダの消し直し、入れ替えを 2 つ同時に進めないこと
- *   node --test test/*.test.js
+ *   npm test
  *
  * 本物の GitHub やエンジンにはつながない（installer.test.js と同じ偽物を使う）。
  * - fetch の行き先を差し替え、https://github.com への要求は偽の GitHub（test/fixtures/fake-github.js）に、エンジンのポートへの要求は、

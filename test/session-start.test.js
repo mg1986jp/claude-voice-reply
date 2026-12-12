@@ -1,6 +1,6 @@
 /**
  * SessionStart フック（scripts/session-start.js）を実際に起動するテスト: 読み上げが動く OS でだけ、要約の指示を渡す
- *   node --test test/*.test.js
+ *   npm test
  *
  * OS は test/fixtures/platform.js で決める（どの OS でも、Mac・Windows・それ以外のふるまいを確かめるため）。
  * 指示を読めないときと、思いがけない例外が起きたときは、test/fixtures/ の道具（no-prompt.js、stdout-throws.js）で起こす。

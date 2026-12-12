@@ -1,6 +1,6 @@
 /**
  * 読む文章を作る処理（scripts/lib/text.js）のテスト: 要約のタグの読み方、Markdown の除き方、transcript からの取り出し方
- *   node --test test/*.test.js
+ *   npm test
  *
  * 公開している関数（buildSpeechText、TextProcessor、extractLastTurnText）だけを通して確かめる。
  */

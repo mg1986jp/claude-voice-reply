@@ -1,6 +1,6 @@
 /**
  * Stop フック（scripts/speak.js）を実際に起動するテスト。声は test/fixtures/fake-say.js の偽物を使う。
- *   node --test test/*.test.js
+ *   npm test
  *
  * speak.js に渡す環境変数からは、PC に設定された voice-reply の設定（VOICE_REPLY_*）を取り除き、テストに要る値だけを入れる。
  * データフォルダには、初めから OS の声を選んでおく（current-voice.json。本物の AivisSpeech Engine が動いている PC でも、エンジンに問い合わせないため）。

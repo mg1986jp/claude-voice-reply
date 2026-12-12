@@ -1,7 +1,7 @@
 /**
  * 読み上げエンジンの表（scripts/engines/catalog.js）のテスト: 名前でエンジンを引けること、表の値が、入れる処理と入れ替える処理の前提を
  * 満たしていること
- *   node --test test/*.test.js
+ *   npm test
  */
 'use strict';
 

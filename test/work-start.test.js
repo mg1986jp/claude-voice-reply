@@ -1,7 +1,7 @@
 /**
  * UserPromptSubmit フック（scripts/work-start.js）を実際に起動するテスト: 使う声のエンジンの見張り役に作業の始まりを知らせ、
  * ほかの見張り役に、このセッションはもう使わないと知らせる
- *   node --test test/*.test.js
+ *   npm test
  *
  * 見張り役は、偽の見張り役（test/fixtures/keeper-env.js）を、本物と同じ場所（データフォルダはテストごとの一時フォルダ）で待ち受けさせる。
  * エンジンは入れていないことにするので、見張り役を起動することはない（見張り役の起動は keeper-client.test.js で確かめる）。

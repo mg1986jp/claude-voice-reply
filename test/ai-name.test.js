@@ -1,6 +1,6 @@
 /**
  * 読み上げの頭で名乗る文（scripts/lib/ai-name.js）のテスト: 環境変数 AI_NAME の値の扱いと、名前と作業の場所を合わせた頭の文
- *   node --test test/*.test.js
+ *   npm test
  */
 'use strict';
 

@@ -1,6 +1,6 @@
 /**
  * 触ったファイルの書き留めと、その返事の作業の場所（scripts/lib/touched-files.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  *
  * 書き留めと「最後に分かった場所」は、テストごとの一時フォルダに置く。
  * replyPlace() には偽の env を渡すので、触ったファイルのパスはすべて偽のもの（例の値）でよく、Mac の形と Windows の形の両方を、

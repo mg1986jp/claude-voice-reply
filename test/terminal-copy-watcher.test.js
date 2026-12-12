@@ -1,6 +1,6 @@
 /**
  * ターミナルでのコピーを見張る処理（scripts/lib/terminal-copy-watcher.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  *
  * child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えてから読み込むので、本物の見張りは起動しない。
  * 本物のクリップボードは読まず、書き換えもしない。偽の見張りの標準出力に「changed <アプリ>」と書いて、コピーされたことにする。

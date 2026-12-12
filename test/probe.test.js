@@ -1,6 +1,6 @@
 /**
  * エンジンのポートで、何が動いているかを見る処理（scripts/engines/probe.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  *
  * エンジンは、テストの中で動く偽のエンジン（test/fixtures/fake-engine.js）を使う。本物のエンジンにはつながない。
  */

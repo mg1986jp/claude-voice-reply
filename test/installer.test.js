@@ -1,6 +1,6 @@
 /**
  * エンジンを入れる処理（scripts/engines/installer.js）のテスト: 前提の確かめ、落とす、照らす、展開する、起動して確かめる、止める、失敗したときの片付け
- *   node --test test/*.test.js
+ *   npm test
  *
  * 本物の GitHub やエンジンにはつながない。
  * - fetch の行き先を差し替え（test/fixtures/route-fetch.js）、https://github.com への要求は偽の GitHub（test/fixtures/fake-github.js）に、
@@ -449,6 +449,11 @@ test('install は、落とすところで失敗したら、その理由を書き
   // [説明, setUp の options, 失敗の文]
   const cases = [
     ['HTTP 404', { plan: { [releasePath(AIVISSPEECH, PARTS[1][0])]: github.fail(404) } }, 'fake-engine.7z.002 を落とせなかった（HTTP 404）。しばらくしてから、もう一度入れる。'],
+    [
+      '転送先が https でない',
+      { plan: { [releasePath(AIVISSPEECH, PARTS[0][0])]: github.redirect('http://github.example/fake-engine.7z.001') } },
+      'fake-engine.7z.001 を落とせなかった（転送先が https でない（http:））。しばらくしてから、もう一度入れる。',
+    ],
     [
       '大きさが合わない',
       { engine: (engine) => ({ ...engine, assets: { 'darwin-x64': { ...engine.assets['darwin-x64'], files: [{ ...engine.assets['darwin-x64'].files[0], size: size + 1 }, engine.assets['darwin-x64'].files[1]] } } }) },

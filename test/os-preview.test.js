@@ -1,7 +1,7 @@
 /**
  * 声を選ぶ画面の OS の声の試し聞き（scripts/voices/os-preview.js）のテスト: 先に WAV に書く、受け取った再生のプロセスで鳴らす、
  * すぐ鳴らせるか、書き終える前に止めたとき、片付け、前に落ちた係が残したフォルダ
- *   node --test test/*.test.js
+ *   npm test
  *
  * 声も音も出さない。
  * - OS の声（render() を持つもの）は、このテストの偽物にする。書くのを頼まれたら、テストが write()（WAV を書いて true）か fail()（false）を

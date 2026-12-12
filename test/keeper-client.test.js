@@ -2,7 +2,7 @@
  * 見張り役を呼ぶ部品（scripts/engines/keeper-client.js）のテスト: 命令の送り方、見張り役の起動、読み上げの間のつながり、
  * 声を選ぶ画面のためにエンジンを順に起動すること（起動の結果、つながり、取りやめ）、取り残されたエンジンの片付け、
  * 表の版が上がったときの入れ替えの処理の起動
- *   node --test test/*.test.js
+ *   npm test
  *
  * 見張り役は、偽の見張り役（test/fixtures/keeper-env.js）を、本物と同じ場所（データフォルダはテストごとの一時フォルダ）で待ち受けさせる。
  * 見張り役の起動（child_process.spawn）は偽物（test/fixtures/fake-spawn.js）にし、起動したら偽の見張り役を待ち受けさせる。

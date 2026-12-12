@@ -8,6 +8,7 @@
  *   files  path（/（オーナー）/（名前）/releases/download/（版）/（ファイル名））ごとの中身（Buffer）
  *   plan   path ごとの応え方。表にない path は、files の中身を返す（files にもなければ 404）
  *            { [path]: fail(500) }   その status で失敗を返す
+ *            { [path]: redirect(location) }  location に転送する（302）
  *            { [path]: hold }        何も返さずに止めておく
  *            { [path]: cut }         中身の半分を送ってから、つないだ線を切る
  *
@@ -38,6 +39,8 @@ const notFound = ({ res }) => res.writeHead(404).end('Not Found');
 
 /** plan に入れる応え: その status で失敗を返す */
 const fail = (status) => ({ res }) => res.writeHead(status).end('injected failure');
+/** plan に入れる応え: location に転送する */
+const redirect = (location) => ({ res }) => res.writeHead(302, { Location: location }).end();
 /** plan に入れる応え: 何も返さずに止めておく */
 const hold = () => {};
 /** plan に入れる応え: 中身の半分を送ってから、つないだ線を切る */
@@ -64,4 +67,4 @@ async function startFakeGitHub(t, { files = {}, plan = {} } = {}) {
   return github;
 }
 
-module.exports = { startFakeGitHub, fail, hold, cut, CHUNK_BYTES };
+module.exports = { startFakeGitHub, fail, redirect, hold, cut, CHUNK_BYTES };

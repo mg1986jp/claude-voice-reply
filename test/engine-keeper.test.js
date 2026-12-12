@@ -1,7 +1,7 @@
 /**
  * 見張り役の入り口（scripts/engine-keeper.js）を実際に起動するテスト: 動かせないときは何もせずに終わり、思いがけない失敗では
  * エンジンを止めてから終わる。起動するエンジンの版（入れ替え終わるまでは古い版）
- *   node --test test/*.test.js
+ *   npm test
  *
  * エンジンは入れていないことにするので、エンジンを起動することはない（見張り方は keeper.test.js で確かめる）。
  * 思いがけない失敗は、test/fixtures/keeper-fails.js で起こす。読み上げが動かない OS は test/fixtures/platform.js で決める。

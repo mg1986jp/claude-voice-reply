@@ -1,7 +1,7 @@
 /**
  * 試し聞きの 1 文目を取っておく所（scripts/voices/preview-cache.js）のテスト: 声の見分け、置き場所、書きかけを鳴らさないこと、
  * 消す決まり（ほかの版、30 日、書きかけの 10 分、32 MiB）、書けないときと消せないとき
- *   node --test test/*.test.js
+ *   npm test
  *
  * 時刻は fs.utimesSync() で古くし、大きさは fs.truncateSync() で大きくする（中身は書かない）。
  * 書けないときと消せないときは、test/helpers.js の hookFs() で fs の関数に失敗させる。

@@ -1,7 +1,7 @@
 /**
  * エンジンを入れる処理（scripts/setup-worker.js）を実際に起動するテスト: 入れている途中の印、入れる処理の呼び出し、印を作れないとき、
  * replace を付けたときの入れ替え（engines/replacer.js）の呼び出し
- *   node --test test/*.test.js
+ *   npm test
  *
  * 偽の PC（test/fixtures/fake-setup.js）の上で動かし、fetch の行き先の表は空にする（https://github.com への要求は、
  * 何も待ち受けていないポートに届いて失敗する）。本物の GitHub にはつながず、何も落とさない。

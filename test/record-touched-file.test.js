@@ -1,6 +1,6 @@
 /**
  * PostToolUse フック（scripts/record-touched-file.js）を実際に起動するテスト: 読んだり直したりしたファイルのパスだけを書き留める
- *   node --test test/*.test.js
+ *   npm test
  *
  * OS は test/fixtures/platform.js で決める（どの OS でも、Mac・Windows・それ以外のふるまいを確かめるため）。
  * パスはすべて偽のもの（例の値）。書き留めるだけで、そのファイルは読まない。

@@ -1,6 +1,6 @@
 /**
  * 作業の場所の読み方（scripts/lib/place-reading.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  *
  * パスはすべて偽のもの（例の値）。Mac の形と Windows の形の両方を、どちらの OS でも確かめる（パスの扱いは env.pathApi で決まる）。
  */

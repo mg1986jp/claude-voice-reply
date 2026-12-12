@@ -69,7 +69,8 @@ export type PickerList = {
 }
 
 /**
- * 試し聞きと保存で係に送る声（係の「voice の形」）。AivisHub の声は、試し聞きだけ（model はモデルの UUID、style は styles の中の番号）
+ * 試し聞きと保存で係に送る声（係の「voice の形」）。AivisHub の声は、試し聞きと入れる（install）だけ（model はモデルの UUID、
+ * style は styles の中の番号）
  */
 export type PickerVoice =
   | { engine: string; styleId: number }
@@ -77,36 +78,66 @@ export type PickerVoice =
   | { engine: 'hub'; model: string; style: number }
 
 /**
+ * AivisHub の声を入れ終えたときの、焦点を置くエンジンの声（係の install の答えの installed。ライセンスの画面を開いたスタイル）
+ */
+export type PickerInstalled = { engine: string; speakerUuid: string; speakerName: string; styleId: number }
+
+/**
  * 画面に出している一覧。styles は、そのキャラクターのスタイルの一覧（speakerKey は一覧の行の key）。
  * hub は、まだ入っていない AivisHub の声のスタイルの一覧（rowKey は一覧の行の key、uuid はモデルの UUID。#68）。
- * hubLicense は、そのスタイルで Enter を押して開くライセンスの画面（styleKey は、スタイルの一覧の行の key。Esc で、その行に戻る）
+ * hubLicense は、そのスタイルで Enter を押して開くライセンスの画面（styleKey は、スタイルの一覧の行の key。Esc で、その行に戻る。
+ * style は、そのスタイルの styles の中の番号。入れるときに係に送る）
  */
 export type PaneView =
   | { kind: 'characters' }
   | { kind: 'styles'; engine: string; speakerKey: string; speakerName: string }
   | { kind: 'hub'; rowKey: string; uuid: string; name: string }
-  | { kind: 'hubLicense'; rowKey: string; uuid: string; name: string; styleKey: string; styleName: string }
+  | { kind: 'hubLicense'; rowKey: string; uuid: string; name: string; styleKey: string; styleName: string; style: number }
+
+/**
+ * AivisHub の声を入れている途中の進み具合（係の install の答え）。state は downloading（DL している）、verifying（照らしている）、
+ * installing（エンジンに渡している。やめられない）。downloaded と total は、DL した量と全部の大きさ（バイト）
+ */
+export type PaneInstallProgress = { state: 'downloading' | 'verifying' | 'installing'; downloaded: number; total: number }
+
+/**
+ * 声を入れる処理の、一覧の上に出す状態。入れている途中は進み具合（PaneInstallProgress）で、終わったら結果を持つ
+ *   installed  入れ終えた（name は声の名前）
+ *   cancelled  取り消した
+ *   failed     失敗した（reason は失敗の種類で、英語の状態の言葉を決める。message は、「 - 」のあとに出す英語の詳しくと、次にすること）
+ * notes は、結果の下に ! の印で足す英語の 1 行（入れた記録を書けなかった、途中のファイルを消せなかったなど）
+ */
+export type PaneInstall =
+  | PaneInstallProgress
+  | { state: 'installed'; name: string; notes: string[] }
+  | { state: 'cancelled'; notes: string[] }
+  | { state: 'failed'; reason: string; message: string; notes: string[] }
 
 /**
  * 画面の状態
  *   query       キャラクターの一覧の検索欄の文字
  *   styleQuery  スタイルの一覧（styles と hub）の検索欄の文字。キャラクターの一覧からスタイルの一覧を開くたびに空にする
  *   focusKey    焦点の行の key（まだ決まっていなければ null）
- *   phase       saving は、save を送って答えを待っている
+ *   phase       saving は、save を送って答えを待っている。installing は、install を送って、入れ終わるのを待っている（ライセンスの画面）
+ *   install     声を入れる処理の状態（phase が installing の間は進み具合、終わったら結果。一覧を切り替えると null にする）
  *   line        画面の上に出す 1 行（係が答えたエラーなど）。なければ null
+ *   licenseRead ライセンスの画面で、全文を一番下まで読んだか（ui.scroll で決める。ほかの画面から入り直すと消す）。この欄を足す前の版が
+ *               書いた値にはないので、なくてもよい欄にし、ないときは読んでいないことにする（atom の shape を変えずに、読み込み直せる）
  */
 export type PaneState = {
   view: PaneView
   query: string
   styleQuery: string
   focusKey: string | null
-  phase: 'open' | 'saving'
+  phase: 'open' | 'saving' | 'installing'
+  install: PaneInstall | null
   line: string | null
+  licenseRead?: boolean
 }
 
 declare module 'claude-code' {
   interface PluginState {
-    /** spin は、見出しの横で回す印の何コマ目か（hooks/voice-pane.tsx の回すタイマーが書く） */
+    /** spin は、見出しと状態の行の頭で回す印の何コマ目か（hooks/voice-pane.tsx の回すタイマーが書く） */
     'voice-reply': { pane: Shaped<PaneState>; list: Shaped<PickerList | null>; spin: number }
   }
 }

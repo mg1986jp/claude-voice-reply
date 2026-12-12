@@ -1,6 +1,6 @@
 /**
  * SpeechQueue のテスト（3〜6 秒待つもの）。時間がかかるので別のファイルにして、ほかのテストと並べて動かす。
- *   node --test test/*.test.js
+ *   npm test
  */
 'use strict';
 

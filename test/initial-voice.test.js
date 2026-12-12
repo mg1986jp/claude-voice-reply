@@ -1,6 +1,6 @@
 /**
  * setup でエンジンを入れ終えたときに、読み上げの声を決める処理（scripts/engines/initial-voice.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  *
  * DEFAULT_VOICE_ENGINE（AivisSpeech Engine）は、テストの中で動く偽物（test/fixtures/fake-engine.js）にし、
  * VOICE_REPLY_AIVIS_URL でそこにつなぐ（動いていないときは、何も待ち受けていない URL）。本物のエンジンには問い合わせない。

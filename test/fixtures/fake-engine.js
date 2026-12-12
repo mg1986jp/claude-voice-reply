@@ -1,20 +1,24 @@
 /**
  * テストの中で動く偽の AivisSpeech Engine（node:http）
  *
- *   const engine = await startFakeEngine(t, { speakers, plan, uuid, version, enginePorts })
+ *   const engine = await startFakeEngine(t, { speakers, plan, uuid, version, installs, enginePorts })
  *     engine.url          つなぐ URL（http://127.0.0.1:<空いているポート。エンジンの表のポートは使わない>）。テストが終わると閉じる
  *     engine.requests     届いた要求（届いた順）: { path, n（その path への何回目か）, speaker, text, query（本文の JSON） }
  *     engine.aborted      応えずにいる間に、つないだ側が取りやめた要求（requests と同じもの）
  *     engine.count(path)  その path に届いた要求の数
  *     engine.loaded       /initialize_speaker で読み込んだスタイル ID（文字列）
+ *     engine.received     /aivm_models/install に届いたファイル（届いた順）: { name（ファイルの名前）, content（中身の Buffer） }
  *
  *   speakers  GET /speakers が返す一覧（初期値は まお／ノーマル だけ）
+ *   installs  /aivm_models/install が成功したら、GET /speakers の一覧に足す話者（初期値は []。入れた声が一覧に出ないことになる）
  *   uuid      GET /engine_manifest が返す uuid（初期値は AivisSpeech Engine の uuid）
  *   version   GET /version が返す版（初期値は、表の AivisSpeech Engine の版より 1 段古い版）
  *   userDict  GET /user_dict が返すもの（初期値は {}）
  *   plan      path ごとに「何回目の要求に、どう応えるか」の表。表にない回は、ふつうに応える
  *               { '/synthesis': { 2: fail(500) } }   2 回目だけ失敗を返す
  *               { '/version': { other: hold } }       いつも応えずに止めておく
+ *               { '/aivm_models/install': { 1: json(422, { detail: '…' }) } }  その status で、JSON を返す
+ *               { '/aivm_models/install': { 1: cut } }  要求を受け取り終えてから、応えずに、つないだ線を切る
  *   enginePorts  待ち受けないポート（has(port) を持つもの。初期値は engine-ports.js の ENGINE_PORTS）。表のポートを引いた場合を
  *                起こすテストだけが渡す
  *
@@ -27,6 +31,7 @@
  *   POST /initialize_speaker  中身のない 204（声を前もって読み込んだことにする。そのスタイルを読み込んだものとして覚える）
  *   GET  /is_initialized_speaker  そのスタイルを /initialize_speaker で読み込んだか（true か false）
  *   GET  /user_dict    ユーザー辞書（userDict。初期値は {}）
+ *   POST /aivm_models/install  multipart の file を受け取り（received に入れ）、installs の話者を一覧に足して、204
  *
  *   closedUrl(enginePorts)  何も待ち受けていない URL（エンジンが動いていないとき。エンジンの表のポートは使わない）
  *
@@ -47,8 +52,8 @@ const DEFAULT_SPEAKERS = [{ name: 'まお', speaker_uuid: 'fake-mao', styles: [{
 /** AivisSpeech Engine の /engine_manifest の uuid（scripts/engines/catalog.js と同じ値） */
 const AIVISSPEECH_UUID = '1b4a5014-d9fd-11ee-b97d-83c170a68ed3';
 
-function sendJson(res, value) {
-  res.writeHead(200, { 'Content-Type': 'application/json' });
+function sendJson(res, value, status = 200) {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(value));
 }
 
@@ -56,6 +61,10 @@ function sendJson(res, value) {
 const ANSWERS = {
   '/version': ({ res, version }) => sendJson(res, version),
   '/speakers': ({ res, speakers }) => sendJson(res, speakers),
+  '/aivm_models/install': ({ res, listed, installs }) => {
+    listed.speakers = [...listed.speakers, ...installs];
+    res.writeHead(204).end();
+  },
   '/engine_manifest': ({ res, uuid }) => sendJson(res, { uuid, name: 'Fake Engine' }),
   '/audio_query': ({ res, record }) => sendJson(res, { accent_phrases: [], speedScale: 1, text: record.text }),
   '/synthesis': ({ res, record }) => {
@@ -73,6 +82,10 @@ const notFound = ({ res }) => res.writeHead(404).end();
 
 /** plan に入れる応え: その status で失敗を返す */
 const fail = (status) => ({ res }) => res.writeHead(status).end('injected failure');
+/** plan に入れる応え: その status で、value を JSON にして返す（エンジンの失敗の答えの { detail } など） */
+const json = (status, value) => ({ res }) => sendJson(res, value, status);
+/** plan に入れる応え: 要求を受け取り終えてから、応えずに、つないだ線を切る */
+const cut = ({ res }) => res.socket.destroy();
 /** plan に入れる応え: 応えずに止めておく。つないだ側が取りやめたら aborted に入れる */
 const hold = ({ res, record, engine }) => res.on('close', () => engine.aborted.push(record));
 
@@ -88,8 +101,18 @@ function parseJson(text) {
 async function readBody(req) {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
 }
+
+/** 本文の multipart の file（{ name, content }）の並び。multipart でなければ空 */
+const FILES_OF = {
+  true: async (body, type) => {
+    const form = await new Response(body, { headers: { 'Content-Type': type } }).formData();
+    return Promise.all(form.getAll('file').map(async (file) => ({ name: file.name, content: Buffer.from(await file.arrayBuffer()) })));
+  },
+  false: async () => [],
+};
+const filesOf = (body, type = '') => FILES_OF[String(type.startsWith('multipart/form-data'))](body, type);
 
 async function startFakeEngine(
   t,
@@ -99,6 +122,7 @@ async function startFakeEngine(
     uuid = AIVISSPEECH_UUID,
     version = olderVersion(AIVISSPEECH.version),
     userDict = {},
+    installs = [],
     enginePorts = ENGINE_PORTS,
   } = {},
 ) {
@@ -107,24 +131,28 @@ async function startFakeEngine(
     url: '',
     requests: [],
     aborted: [],
+    received: [],
     loaded: new Set(),
     count: (target) => engine.requests.filter((request) => request.path === target).length,
   };
+  /** GET /speakers が返す一覧（speakers。/aivm_models/install が入れ替える） */
+  const listed = { speakers };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://fake-engine');
     const body = await readBody(req);
+    engine.received.push(...(await filesOf(body, req.headers['content-type'])));
     counts[url.pathname] = lookup(counts, url.pathname, 0) + 1;
     const record = {
       path: url.pathname,
       n: counts[url.pathname],
       speaker: url.searchParams.get('speaker'),
       text: url.searchParams.get('text'),
-      query: parseJson(body),
+      query: parseJson(body.toString('utf8')),
     };
     engine.requests.push(record);
     const calls = lookup(plan, url.pathname, {});
     const answer = lookup(calls, record.n, lookup(calls, 'other', lookup(ANSWERS, url.pathname, notFound)));
-    answer({ res, record, engine, speakers, uuid, version, userDict });
+    answer({ res, record, engine, speakers: listed.speakers, listed, uuid, version, userDict, installs });
   });
   engine.url = `http://127.0.0.1:${await listenOutsideEnginePorts(server, enginePorts)}`;
   t.after(() => {
@@ -143,4 +171,4 @@ async function closedUrl(enginePorts = ENGINE_PORTS) {
   return `http://127.0.0.1:${port}`;
 }
 
-module.exports = { startFakeEngine, closedUrl, fail, hold, DEFAULT_SPEAKERS, AIVISSPEECH_UUID };
+module.exports = { startFakeEngine, closedUrl, fail, json, hold, cut, DEFAULT_SPEAKERS, AIVISSPEECH_UUID };

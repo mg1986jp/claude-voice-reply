@@ -1,6 +1,6 @@
 /**
  * Claude への指示を読む処理（scripts/lib/prompts.js）のテスト: 要約の指示（prompts/speak.md）と、要約は付けなくてよいという指示（prompts/no-speak.md）の読み方
- *   node --test test/*.test.js
+ *   npm test
  *
  * ファイルの中身は、fs.readFileSync() を差し替えて決める（本物のファイルの文章が変わっても、このテストは変えなくて済むため）。
  */

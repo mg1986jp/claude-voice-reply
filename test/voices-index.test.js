@@ -1,6 +1,6 @@
 /**
  * 声の選び方（scripts/voices/index.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  *
  * エンジンは、テストの中で動く偽物（test/fixtures/fake-engine.js）を使う。本物のエンジンにはつながない。
  * child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えるので、声も音も出ない。

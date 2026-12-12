@@ -6,7 +6,7 @@
  *                                    順に問い合わせて全部を取り、取っておき直す。取れなければ、取っておいた一覧（古くても）を使い、
  *                                    1 行で知らせる。{ models, line } で resolve する（reject しない）
  *       models  声のモデルの一覧（下の「モデルの形」）。取れず、取っておいた一覧もなければ null
- *       line    画面に出す 1 行（古い一覧を使った、取れなかった）。なければ null
+ *       line    画面に出す 1 行（英語。古い一覧を使った、取れなかった。.claude/CLAUDE.md の「画面に出す文」）。なければ null
  *   hubVoices(models, installedSpeakers, platform, pageUrl)
  *                                    画面に出す形（types/index.d.ts の PickerHubVoice）にする。エンジンに入っている声
  *                                    （どれかの話者の UUID が installedSpeakers にあるモデル）は除く。DL された回数（downloads）の多い順に
@@ -56,7 +56,7 @@ async function fetchPage(hub, page) {
   const response = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const body = await response.json();
-  if (!Array.isArray(body?.aivm_models) || !Number.isInteger(body.total)) throw new Error('答えの形が違う');
+  if (!Array.isArray(body?.aivm_models) || !Number.isInteger(body.total)) throw new Error('unexpected response format');
   return body;
 }
 
@@ -148,8 +148,8 @@ async function loadHubModels(hubDir, hub, now = Date.now()) {
     writeCache(file, models, now);
     return { models, line: null };
   } catch (err) {
-    if (cache === null) return { models: null, line: `AivisHub の一覧: 取れなかった (${err.message}。ネットワークを確かめて、開き直す)` };
-    return { models: cache.models, line: `AivisHub の一覧: 取れなかったので、前に取った一覧を出す (${localDate(cache.fetchedAt)} に取ったもの)` };
+    if (cache === null) return { models: null, line: `AivisHub list: failed to load - ${err.message}. Check your network and reopen.` };
+    return { models: cache.models, line: `AivisHub list: failed to load - showing the list from ${localDate(cache.fetchedAt)}.` };
   }
 }
 

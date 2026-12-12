@@ -1,6 +1,6 @@
 /**
  * SessionEnd フック（scripts/session-end.js）を実際に起動するテスト: セッションが終わったことを、すべての見張り役に end で知らせる
- *   node --test test/*.test.js
+ *   npm test
  *
  * 見張り役は、偽の見張り役（test/fixtures/keeper-env.js）を、本物と同じ場所（データフォルダはテストごとの一時フォルダ）で待ち受けさせる。
  * 思いがけない例外は、test/fixtures/keeper-client-rejects.js で起こす。

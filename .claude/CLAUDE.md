@@ -10,7 +10,7 @@
 | UserPromptSubmit | `scripts/work-start.js` | 使う声のエンジンの見張り役に、作業が始まったと知らせる。止まっていれば、見張り役ごと裏で起動する。取り残されたエンジン（Mac）があれば、先に片付ける（バックグラウンドで動く。何も出力しない） |
 | UserPromptExpansion（matcher `^voice-reply:toggle$`） | `scripts/toggle.js` | `/voice-reply:toggle` を受けて、オン・オフを切り替える。オフでは、見張り役が動かしているエンジンを全部止める |
 | UserPromptExpansion（matcher `^voice-reply:setup$`） | `scripts/setup.js` | `/voice-reply:setup` を受けて、読み上げエンジンの一覧・説明・進み具合を出す。`install` では、入れる処理（`scripts/setup-worker.js`）をフックから切り離して起動する |
-| UserPromptExpansion（matcher `^voice-reply:voice$`） | `scripts/voice-fallback.js` | `/voice-reply:voice` を、mod が受けなかったとき（v2.1.333 より古い版や、組織の設定で mod だけが動いていないとき）だけ受けて、声を選ぶ画面を開けない理由を1行で返す（v2.1.333 から v2.1.336 は、mod が受けて、同じ1行を返す）。`claude -p` では mod が受けてペインを置けないわけを返す。`--bare` では、フックは動かず、mod も（組織が管理するプラグインでなければ）読み込まれず、スキルの自動の読み込みも省かれるため、この案内は出ない可能性がある（`--plugin-dir` で読み込んだときは、スキルが1行を返す。通常インストールしたプラグインのスキルが読み込まれるかは、公式の資料に書かれていない。v2.1.341 では読み込まれなかった） |
+| UserPromptExpansion（matcher `^voice-reply:voice$`） | `scripts/voice-fallback.js` | `/voice-reply:voice` を、mod が受けなかったとき（v2.1.333 より古い版や、組織の設定で mod だけが動いていないとき）だけ受けて、声を選ぶ画面を開けない理由を1行で返す（v2.1.333 から v2.1.338 は、mod が受けて、同じ1行を返す）。`claude -p` では mod が受けてペインを置けないわけを返す。`--bare` では、フックは動かず、mod も（組織が管理するプラグインでなければ）読み込まれず、スキルの自動の読み込みも省かれるため、この案内は出ない可能性がある（`--plugin-dir` で読み込んだときは、スキルが1行を返す。通常インストールしたプラグインのスキルが読み込まれるかは、公式の資料に書かれていない。v2.1.341 では読み込まれなかった） |
 | PostToolUse | `scripts/record-touched-file.js` | Read・Edit・Write・NotebookEdit で扱ったファイルのパスを書き留める（バックグラウンドで動く。matcher でこの4つに絞る） |
 | Stop | `scripts/speak.js` | 返事を読み上げる（バックグラウンドで動く）。読む前に、書き留めたファイルから作業の場所を決め、使う声のエンジンを用意する（起動の途中なら待つ）。読み終わったら、見張り役に作業が終わったと知らせる |
 | SessionEnd | `scripts/session-end.js` | セッションが終わったとき（Claude Code を閉じた、`/clear`、`/resume` で移ったなど）に、すべての見張り役に作業が終わったと知らせる（Stop の読み上げが、Claude Code が終わるときに止められて、知らせが届かなかったときのため。async にしない。何も出力しない） |
@@ -18,15 +18,15 @@
 | ファイル・フォルダ | 内容 |
 | :- | :- |
 | `prompts/` | Claude への指示。`speak.md` は要約の指示（セッションの始めと、オンにしたときに渡す）、`no-speak.md` は要約は付けなくてよいという指示（オフにしたときと、オンにしたがこの OS に対応する声がないときに渡す）。指示を直すときは、ここのファイルだけを直します。フックがしたことを知らせる文（切り替えた、切り替えられなかった など）は、スクリプトに書きます |
-| `scripts/lib/` | 読む文章を作る処理、文に分ける処理（`sentences.js`）、WAV を鳴らす処理（`wav-player.js`）、OS の声の速さの倍率を読む処理（`os-speed.js`）、頭で名乗る文を組み立てる処理（`ai-name.js`）、排他制御（差し替え・順番待ち）、読み上げの時間の上限、オン・オフの状態など |
+| `scripts/lib/` | 読む文章を作る処理、文に分ける処理（`sentences.js`）、WAV を鳴らす処理（`wav-player.js`）、OS の声の速さの倍率を読む処理（`os-speed.js`）、頭で名乗る文を組み立てる処理（`ai-name.js`）、大きなファイルを DL する処理（`download.js`。進み具合、60秒何も届かなければやめる、sha256、大きさを照らす、https だけの転送、外からやめる。エンジンを入れる処理と AivisHub の声を入れる処理が使う）、排他制御（差し替え・順番待ち）、読み上げの時間の上限、オン・オフの状態など |
 | `scripts/lib/work-place.js`、`place-reading.js`、`touched-files.js` | 作業の場所を読む処理。`work-place.js` は触ったファイルから場所を決め、`place-reading.js` は場所を読む文字に直す（どちらも OS に依存せず、パスの扱いとファイルを調べる処理を引数で受け取るので、テストでは偽のパスで確かめる）。`touched-files.js` は書き留めの書き足しと取り出し、最後に分かった場所の保存をする |
 | `scripts/lib/terminal-copy-watcher.js` | 読み上げの間だけ、ターミナルでのコピーを見張る処理（Mac は `osascript`、Windows は Windows PowerShell の子プロセスで見張る）。ターミナルとして扱うアプリの一覧（`TERMINAL_APPS`）もここに置きます。アプリを足すときは、この一覧だけを直します |
 | `scripts/voices/` | 声ごとの読み上げ処理（OS の声は `mac-say.js`、`windows-sapi.js`、エンジンの声は `engine-voice.js`）と、倍率から OS の声の速さ（`say -r` の値、Rate）を引く表、速さの設定から1秒に読む文字数を見積もる処理。どの声で読むかは `index.js` で決めます。エンジンの声は、どのエンジンも `engine-voice.js` で読み、エンジンごとの違い（環境変数の名前、初期の声、速さの見積もり）は `scripts/engines/catalog.js` の `voice` から引きます（エンジンの名前で分ける書き方を入れない）。読み上げに使うスタイルの種類（`talk` と `streaming_talk`）は、どのエンジンも同じなので、表には持たず `engine-voice.js` の決まりにしています（根拠はコードの説明）。速さ（`VOICE_REPLY_ENGINE_SPEED`）と文と文の間（`VOICE_REPLY_PAUSE`）も、どのエンジンにも効く1つの設定です（エンジンごとの環境変数は、`VOICE_REPLY_（接頭辞）_URL` と `_STYLE` だけ）。OS の声を足すときは、ここにファイルを足して `index.js` で選べるようにします。1秒に読む文字数（`charsPerSecond()`）を持たない声では、時間の上限を設けません。声を選ぶ画面の OS の声の試し聞きは、`os-preview.js` が画面を開いたときに声ごとに WAV に書いておき（OS の声の `render()`）、先に起動しておいた再生のプロセスで鳴らします（say などは鳴り始めるまでに約2秒かかるため。測った値はファイルの頭の説明）。エンジンの声の試し聞きは、作った1文目を `preview-cache.js` がデータフォルダの `preview-cache/` に取っておき、次からは作らずに鳴らします（見分けに使うもの、大きさの上限、消す決まりは、ファイルの頭の説明） |
 | `scripts/engines/` | 読み上げエンジンを入れる処理（`/voice-reply:setup`）と、プラグインの更新で表の版が上がったときの入れ替え（`replacer.js`。版の読み方と比べ方は `versions.js` で、engine-update も使う）と、自動で起動して止める処理（見張り役。`keeper.js`、入り口は `scripts/engine-keeper.js`、呼ぶ側は `keeper-client.js`、取り残しの記録は `keeper-record.js`。起動したエンジンの扱いは、入れる処理と同じ `launched-engine.js`）。`catalog.js` はエンジンごとの違いの表（版、配布物と sha256、ポート、uuid、要るもの、外に送るもの、ライセンス、読み上げの違い（`voice`）など）、`platforms.js` は OS ごとの違い（tar、パスの長さの上限、手で起動するコマンドの形）。止めるまでの時間（`idleMinutes`）と起動を待つ上限（`startWaitSeconds`）も `catalog.js` に持つ。エンジンを足すときや版を上げるときは `catalog.js` だけを直し、共通の処理に、エンジンの名前で分ける書き方を入れない。文はすべて `setup-text.js` に置く |
 | `skills/toggle/`、`skills/setup/`、`skills/voice/`、`skills/fullvoice/` | `/voice-reply:toggle`、`/voice-reply:setup`、`/voice-reply:voice`、`/voice-reply:fullvoice` コマンド。どれも、フックの結果を Claude がそのまま見せるだけで、Claude はシェルを使わない（`/voice-reply:voice` と `/voice-reply:fullvoice` は、ふだんは mod が先に受けるので、スキルとフックは mod が動かないときだけ動く） |
-| `scripts/hub/` | `/voice-reply:fullvoice`（#68）で、まだ入っていない AivisHub の声を、声を選ぶ画面に並べる処理。一覧を取って取っておく処理（`models.js`）、ライセンスの印と要点の表（`license-notes.js`。AivisHub の全文を読んで手で書く）、試し聞きの音声を落として取っておく処理（`sample-audio.js`）。2つのコマンドの違いは、係（`scripts/voice-picker.js`）が起動の引数で決める一覧の `hub` の有無だけにし、画面は `hub` があれば行を足すだけにする（同じことをするファイルを増やさない） |
+| `scripts/hub/` | `/voice-reply:fullvoice`（#68）で、まだ入っていない AivisHub の声を、声を選ぶ画面に並べる処理。一覧を取って取っておく処理（`models.js`）、ライセンスの印と要点の表（`license-notes.js`。AivisHub の全文を読んで手で書く）、試し聞きの音声を落として取っておく処理（`sample-audio.js`）、声を DL してこの PC のエンジンに入れる処理（`installer.js`。ディスクの空き → DL → 大きさと checksum（SHA-256）を照らす → エンジンの `POST /aivm_models/install` → 入れた記録 `hub/installed.json` → `/speakers` に出たか。記録は、エンジンが入れたと答えたときと、答えが分からなかったとき（係がシグナルで終わるときも）に、`hub/installed.json.lock` の印を持って書く）。2つのコマンドの違いは、係（`scripts/voice-picker.js`）が起動の引数で決める一覧の `hub` の有無だけにし、画面は `hub` があれば行を足すだけにする（同じことをするファイルを増やさない） |
 | `hooks/voice-pane.tsx`、`hooks/voice-pane-logic.ts`、`types/index.d.ts` | 声を選ぶ画面（#29）の mod。`/voice-reply:voice` をスキルより先に受けてペインを開き（mod が足すコマンドの名前には「:」を使えないため）、係（`scripts/voice-picker.js`）を起動してやり取りする。`voice-pane.tsx` は、描く・キー・焦点・係とのやり取りと、見出しの横で回す印のタイマー（`$.clock.every`）だけを持ち、判断（描く行の組み立て、行に描く名前、印を回すか、次の焦点、一覧が届いたあとの焦点と描く key、Esc で何をするか、ペインの幅、試し聞きと保存に送る声、出す文）は `voice-pane-logic.ts` の純粋な関数に置く（mod の TSX はカバレッジを測れず、ui.key はテストの道具から起こせないため）。`types/index.d.ts` は、mod が `$.state` に持つ値と係の答えの形の決まり（`plugin.json` の `types`）。Claude Code v2.1.337 以上で使う（係を起動する `$.process.open` は v2.1.336、一覧をスクロールさせる `overflowY="scroll"` は v2.1.337 から）。v2.1.333 から v2.1.336 は、mod を読み込むが機能が足りないので、mod が開く前に `$.session.version()` で版を確かめ、開かずに代わりのフックと同じ1行を返す（`voice-pane-logic.ts` の `PANE_MIN_VERSION`。版を上げるときは、`scripts/voice-fallback.js`、README、`skills/voice/SKILL.md` の版の文も合わせる）。v2.1.333 より古い版（矢印と Esc を受け取る ui.key がない）は、mod の仕組みがあっても、読み込むときの検査で ui.key を知らずにファイルごと断る（ふつうに入れたプラグインでは、そのわけはデバッグの記録にだけ出る。`--plugin-dir` で開くと会話にも出る）。そのときも読み上げのフックはふだんどおり動き、`/voice-reply:voice` には代わりのフックとスキルが1行で答える |
-| `scripts/voice-picker.js` | 声を選ぶ画面（#29）の係。画面を開いている間だけ動き、1行の JSON で命令（`list`、`preview`、`stop`、`nearby`、`save`、`close`）を受けて答える。エンジンを全部起動して声の一覧を出し、試し聞きを読み、選んだ声を書いて、使うエンジンだけを残す（命令と答えの形は、ファイルの頭の説明）。焦点の近くのキャラクター（画面が `nearby` で送る、上下2人ずつ。AivisSpeech Engine の声は近い2人まで）は、焦点が 500ms 動かず、どのエンジンでも試し聞きの声を作っていない（試し聞きの最後の文を作り終えた）ときだけ、裏でモデルを読み込ませ、試し聞きの1文目を作って取っておく（`scripts/voices/preview-prefetch.js`。エンジンごとに1つずつ進める。始めた段は止めないので、途中で動いた試し聞きはその後ろで待つ。前の、一番上のキャラクターだけを前もって読み込む作りは、これに置き換えた）。そのため、とどまれば隣のキャラクターも初めからすぐ鳴るが、2〜3秒おきに移っていくときは用意が間に合わず、速くならない（裏で始めた段の後ろで待つので、遅くなることもある）。試し聞きは、すぐに鳴らせる声（OS の声で WAV を書き終えたもの、エンジンの声で1文目を取ってあるもの）は待たずに、その場で作る声と、続けて押したとき（前の試し聞きから 300ms のうち）は 150ms 待ってから読む（`Previewer` の説明）。再生のプロセスは、先に起動しておいた控え（`scripts/lib/spare-players.js`）を使う |
+| `scripts/voice-picker.js` | 声を選ぶ画面（#29）の係。画面を開いている間だけ動き、1行の JSON で命令（`list`、`preview`、`stop`、`nearby`、`save`、`install`、`cancel`、`close`）を受けて答える。エンジンを全部起動して声の一覧を出し、試し聞きを読み、選んだ声を書いて、使うエンジンだけを残す（命令と答えの形は、ファイルの頭の説明）。焦点の近くのキャラクター（画面が `nearby` で送る、上下2人ずつ。AivisSpeech Engine の声は近い2人まで）は、焦点が 500ms 動かず、どのエンジンでも試し聞きの声を作っていない（試し聞きの最後の文を作り終えた）ときだけ、裏でモデルを読み込ませ、試し聞きの1文目を作って取っておく（`scripts/voices/preview-prefetch.js`。エンジンごとに1つずつ進める。始めた段は止めないので、途中で動いた試し聞きはその後ろで待つ。前の、一番上のキャラクターだけを前もって読み込む作りは、これに置き換えた）。そのため、とどまれば隣のキャラクターも初めからすぐ鳴るが、2〜3秒おきに移っていくときは用意が間に合わず、速くならない（裏で始めた段の後ろで待つので、遅くなることもある）。試し聞きは、すぐに鳴らせる声（OS の声で WAV を書き終えたもの、エンジンの声で1文目を取ってあるもの）は待たずに、その場で作る声と、続けて押したとき（前の試し聞きから 300ms のうち）は 150ms 待ってから読む（`Previewer` の説明）。再生のプロセスは、先に起動しておいた控え（`scripts/lib/spare-players.js`）を使う |
 
 ### 読み上げエンジンの入れ方（`/voice-reply:setup`）
 
@@ -84,6 +84,42 @@ README の「読み上げの時間の上限」にある上限（読み終わる�
 - **エンジンの声の文と文の間**：速さは文と文の間が 0.1 秒（どちらのエンジンも初期値）のときに測ったもので、間（`VOICE_REPLY_PAUSE`）は見積もりに入れていません。間を長くすると1文あたり「（間 − 0.1）÷ speedScale」秒長くなります（初期の 0.4・速さ 1.4 で約 0.2 秒、一番長い 1.5・一番遅い 0.5 でも 2.8 秒）。上限は見積もりより30秒以上長いので、この分で上限に届くことはありません
 - **見積もりの基準**：見積もりは、初期の声（Mac は Kyoko、Windows は Microsoft Haruka Desktop、AivisSpeech はまお（ノーマル）、VOICEVOX はずんだもん（ノーマル））で測った速さを基にしています
 
+### 声を選ぶ画面のライセンスの画面
+
+- **一番下まで読むまで入れない**（2026-12-12 に持ち主と決めた。ウェブの同意画面で、最後まで読むまで「次へ」が押せない作りと同じ）：ターミナルで全文が窓に収まらないときは、一番下まで読むまで Enter で入れない。読む前の Enter は何もしない（1画面進めることもしない）。下の案内は、読む前が `↓ Scroll to the end to agree · Esc to go back`、読んだあと（と収まっているとき）が `Enter to agree and install · Esc to go back`（読む前の文は、初めて使う人に、スクロールすることと、それが同意のためだということを伝える形にした。前の `↓ Read to the end` では伝わりにくいと、2026-12-12 の持ち主の確かめで分かったため）
+- **一番下に来たかの決め方**：`ui.scroll` イベントで決める（キー、マウスのホイール、トラックパッドのどれで動かしても起きる）。`await next(e)` が止められずに答えたあとに、`offset + bodyRows >= contentRows` なら「読んだ」の印（`PaneState` の `licenseRead`）を立てる（`reachedEnd()`、`markLicenseRead()`）。キーの回数を数える作りにはしない（ホイールとトラックパッドで動かした分は `ui.key` に来ないため）。人が動かしたとき（`origin` が `person`）だけ見る。一覧を切り替えたときに mod が一番上を見せる `$.ui.scroll` は、切り替える前の中身で測られる可能性があるため
+- **収まっているとき**：mod が折り返した全文の行数が、窓の行数（本文に使える行数 `e.props.scroll.bodyRows` から、見出しと空行、知らせ、キーの説明、その下の状態の行を引いたもの）以下なら、はじめから入れられる（`licenseFits()`。全文のないライセンスも、ふつうは収まる）。描くたびに決め直すので、窓が広がって収まったときも入れられる
+- **印の持ち方**：そのライセンスの画面にいる間は消さない（取り消しや失敗でライセンスの画面に戻ったときも残す）。ほかの画面から入り直したら消す（`enterView()`）。`licenseRead` はなくてもよい欄にし、ないときは読んでいないことにする（atom の shape の札を変えずに、読み込み直せる）
+- **判断は純粋な関数**：一番下か（`reachedEnd()`）、収まっているか（`licenseFits()`）、読んだことにできるか（`hasReadLicense()`）、入れられるか（`canStartInstall()`）は、`hooks/voice-pane-logic.ts` に置く（`ui.scroll` と `ui.key` は `claude plugin test` から本物の行数で起こせないため、node:test で確かめる）
+- **Desktop と VS Code は変えない**：「Agree and install」のボタンが全文の一番下にあり、押すには一番下までスクロールするので、もう同じ形になっている
+- **Claude Code の版**：`ui.scroll` は変更履歴に書かれておらず、v2.1.339 が書いた型の定義で確かめた（v2.1.337 と v2.1.338 は確かめられない）。そのため、画面に要る版（`PANE_MIN_VERSION`）を v2.1.339 にした
+
+## 画面に出す文
+
+使う人が目にする文（声を選ぶ画面、ターミナルに出す1行、README）の決まり。2026-12-11 と 2026-12-12 に持ち主と決めた（#78、#81）。同じ指摘を繰り返さないために書く。
+
+- **声を選ぶ画面の文は、英語の短い形にする**（2026-12-12 に、持ち主が画面の文を1つずつ見て決めた）
+  - 対象：画面の作りの文（欄の見出しの名前、見出しの下の案内、絞り込みの欄とボタン、声の情報の「Size:」「License:」、下の案内、一覧の上の知らせ、状態の行、失敗の行、ボタン）と、画面の外に出る文（ペインの題名、声を決めたあとの知らせ、開けないときの1行。`scripts/voice-fallback.js` の1行は、`TOO_OLD_LINE` と同じ文にそろえる。`skills/voice/SKILL.md` と `skills/fullvoice/SKILL.md` の、フックの結果が届かないときに見せる1行も同じ形にする）
+  - 例：`AivisHub voices`、`Run /voice-reply:setup status`、`Filter by name`、`↑↓ to select · Enter to open · Esc to close`、`Loading…`、`Voice: まお (ノーマル)`。Desktop と VS Code では、Esc の所を `‹ Back` にし、ボタンの言葉と案内の言葉を重ねない（`Agree and install · ‹ Back to go back`）
+  - 失敗の文は「何が起きたか - 詳しく. 次にすること.」の形にする（例：`✖ Download failed - HTTP 429. Retry in 30s.`、`Voice list: helper stopped. Close and reopen.`）。やり直しは、もう一度 Enter を押せばできるので `try again` と書き、行の中に Enter とは書かない。エンジンが返した理由やネットワークの失敗の理由など、外から来た文はそのまま入れる。声を入れる失敗の「何が起きたか」は画面の `INSTALL_FAILURE_LABELS` が出すので、係（`scripts/hub/installer.js` の message、`scripts/voice-picker.js` の install の error）は「詳しく. 次にすること.」だけを書く
+  - AivisHub が 429 を返したら、答えの Retry-After（秒数か HTTP の日付。`scripts/lib/download.js` の `retryAfterSeconds()`）から待つ秒数を出す（`Retry in 30s.`）。分からなければ `Try again later.`
+  - 失敗の行の下に足す行（入れた記録を書けなかった、途中のファイルを消せなかった、声の一覧に見つからない）は、`!` の印の黄色（warning）にし、赤の ✖ の失敗の行と見分ける
+  - **日本語のまま残すもの**：欄の見出しに添えるかっこの中の言葉（`ENGINE_NOTES`、`OS_NOTES`、`HUB_NOTES`、「使える声がない」、「DL された回数の多い順」）、声の行の右の印（「試し聞きなし」「営利目的では使えない」「条件あり」）、AivisHub の声のスタイルの一覧の「営利目的では使えない」「条件あり (下の要点を守る)」と要点の行と Custom の行（`UNKNOWN_CUSTOM_LINE`）、声とスタイルの名前、ライセンスの画面の見出しと全文、試し聞きで読む文
+  - 画面の文は、画面の側（`hooks/voice-pane-logic.ts` の定数と表）に置き、2か所に同じ文を書かない
+
+- **状態を表す短い行は、英語の短い形と印にする**：進み具合、終わった、取り消した、失敗した、の行
+  - 印は、入れ終えたときが ✔、取り消したときと失敗したときが ✖、途中は回る印（`hooks/voice-pane-logic.ts` の `spinnerFrame()`。エンジンの起動のときと同じ間隔で回す）
+  - 回る印は、行の頭に付ける。終わったら消して、文字を左に詰める（印の分の幅を空けておかない）。状態の行（`⠋ Downloading …`）も、欄の見出しで起動や一覧の読み込みの途中に回す印（`⠋ AivisSpeech`。`loadingPrefix()`）も同じ。ターミナルでは、回る印を頭に付ける形が多いため（2026-12-12 に持ち主と決めた）
+  - 途中の状態の行は、いつも1行にし、段が進むたびに書き換える（`⠋ Downloading 120 MB / 251 MB` → `⠋ Verifying checksum` → `⠋ Installing to engine (cannot cancel)`）。終わった段を ✔ で残して行を増やさない（行が増えるたびに、ほかの行が動くため）。結果の行も、同じ1行の場所に出す
+  - 言葉は、ターミナルでよく見る短い英語にする。例：`⠋ Downloading 120 MB / 251 MB`、`✔ Installed まお (Enter to select)`、`✖ Cancelled`、`✖ Download failed - HTTP 503. Try again later.`
+  - 色は、入れ終えたとき（✔ の結果）が緑（success）、取り消したときと失敗したとき（✖）が赤（error）、結果の下に足す行（!）が黄色（warning）、途中の段は薄い字（dim）
+  - 色が出ない画面（Desktop、VS Code）でも、✔ と ✖ の印で状態が分かるようにする
+  - 状態の行の場所は、ライセンスの画面では一番下のキーの案内のすぐ下（`paneLayout()` の `foot`）。空行は挟まず、notes もその下に続ける。全文を読む → 案内を見て Enter か Esc を押す → その結果がすぐ下に出る、と読む順と起きる順をそろえるため（2026-12-12 に持ち主と決めた）
+  - 状態の行は、出ているときだけ描き、場所を空けておかない（見出しの下に空けておいた場所が、Enter の前は穴のように見えたため）。出ている間は、その分だけ全文をスクロールする所が狭くなってよい
+  - ほかの画面（入れ終えて移るスタイルの一覧の `✔ Installed …` など）では、見出しのすぐ下の塊に出す。見出し、状態の行、中身（検索欄と一覧の行、ライセンスの全文）の塊の間に、空行を1行ずつ入れる（状態の行がなければ、見出しと中身の間に1行）（`headLines()`）
+- **日本語の文では、ダウンロードを「落とす」ではなく「DL」と書く**：例「DL された回数の多い順」「DL の途中のファイル」
+- **声を選ぶ画面と、その画面の外に出る文のほかは、#81 で見直す**：`/voice-reply:setup` と `/voice-reply:toggle` の文（`scripts/engines/installer.js` の SetupError、`setup-text.js`）、セッションの始めの知らせ、README の「落とす」など。それまでは日本語のままにし、新しく書く文と、直す文にだけ、この決まりを当てる
+
 ## 手元で試す
 
 リポジトリを clone したフォルダを、`--plugin-dir` で読み込みます。
@@ -124,7 +160,7 @@ npm run test:coverage -- --test-reporter=lcov --test-reporter-destination=（書
 - ファイルの指定なしの `node --test` は使わない。Node は、場所の指定がないと `test/` の下の `.js` をすべて拾い、`test/fixtures/` の偽物のスクリプトまでテストとして流して失敗する。
 - `npm run test:coverage` は、Node.js 26.7 以上で流す。テストが一度も読み込まないファイルも表に出すオプション（`--test-coverage-include-all`）が、26.7.0 で入ったため。
 - PR では、GitHub Actions（`.github/workflows/test.yml`）が Mac（`macos-latest`）と Windows（`windows-latest`）で `npm run test:coverage` を流す。Node の版は開発用の PC と同じ 26.13.1 に固定しているので、PC の Node を上げるときは、ワークフローの `node-version` も合わせて上げる。
-- `npm run test:mod` は、同じワークフローの「plugin-test」のジョブが Linux で流す。Claude Code の版は、声を選ぶ画面に要る一番下の版（`hooks/voice-pane-logic.ts` の `PANE_MIN_VERSION`。今は v2.1.337）に固定し、その版で動くことを確かめる（mod の API とテストの道具が版で変わるため）。`PANE_MIN_VERSION` を上げるときは、手元でその版の `npm run test:mod` が通ることを確かめてから、ワークフローの版も合わせて上げる。手元の新しい版でも `npm run test:mod` を流す。
+- `npm run test:mod` は、同じワークフローの「plugin-test」のジョブが Linux で流す。Claude Code の版は、声を選ぶ画面に要る一番下の版（`hooks/voice-pane-logic.ts` の `PANE_MIN_VERSION`。今は v2.1.339）に固定し、その版で動くことを確かめる（mod の API とテストの道具が版で変わるため）。`PANE_MIN_VERSION` を上げるときは、手元でその版の `npm run test:mod` が通ることを確かめてから、ワークフローの版も合わせて上げる。手元の新しい版でも `npm run test:mod` を流す。
 - プラグイン本体は Node.js 18 以上で動くが、古い版でテストを動かす仕組み（テストのファイルを自分で探して並べ、Node に渡すスクリプトなど）は足さない。テストを流すのは開発する人だけなので、新しい版で流せば足りる。`test/run.js` はオプションの順番を並べ直すだけで、ファイルは Node に探させる。
 - Windows の PowerShell から流すときも、`npm test` と `npm run test:coverage` のままで動く。`--` も、引用符で囲まずにそのまま書いてよい（PowerShell 7 で確かめた）。
 - 名前で絞ると、当たるテストがないファイルも、ファイルごとに1件と数えられる（たとえば1件に絞ると、テストは1件だけ流れ、件数は `tests 18` と出る）。

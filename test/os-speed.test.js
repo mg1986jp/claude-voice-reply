@@ -1,6 +1,6 @@
 /**
  * OS の声の速さの倍率（scripts/lib/os-speed.js）のテスト: VOICE_REPLY_OS_SPEED の読み方
- *   node --test test/*.test.js
+ *   npm test
  *
  * 倍率から say -r・Rate への変換は、声ごとのテスト（mac-say.test.js、windows-sapi.test.js）で確かめる。
  */

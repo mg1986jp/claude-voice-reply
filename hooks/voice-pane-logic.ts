@@ -1,7 +1,7 @@
 /**
  * 声を選ぶ画面（hooks/voice-pane.tsx）の判断。どれも純粋な関数で、$ も画面も触らない。
  *   描く行の組み立て（characterRows()、styleRows()、paneLayout()）、キャラクターの一覧の行に描く名前（voiceRowName()）、
- *   回す印（isLoading()、spinnerFrame()）、次の焦点（nextFocusKey()）、Esc で何をするか（escapeAction()）、
+ *   回す印（isLoading()、spinnerFrame()、loadingPrefix()）、次の焦点（nextFocusKey()）、Esc で何をするか（escapeAction()）、
  *   押したときに何をするか（pressAction()）、試し聞きに送る命令（previewRequest()）、裏で用意させる焦点の近くの声（nearbyRequest()）、
  *   行を描くときの key（drawnKey()、positionKey()、rowKeyOf()）、一覧が届いたあとの焦点（focusAfterList()）、
  *   ペインの幅（displayWidth()、contentColumns()）、係の答えの読み方（splitLines()、parseAnswer()）、画面と会話に出す文、
@@ -12,11 +12,22 @@
  * /voice-reply:fullvoice の形では、係が一覧に AivisHub の声（hub）を足す。ここは、hub があれば行を足すだけで、コマンドの名前では分けない（#68）。
  * AivisHub の声は、声の一覧 → スタイルの一覧（hubViewRows()）→ ライセンスの画面（hubLicenseRows()）の順に、同じ窓の中身を切り替える。
  * Esc で 1 つ前に戻る（backOf()）。ライセンスの画面の全文は、Markdown の記号を読める形に直し（licenseLines()）、ターミナルでは、句読点が
- * 行の頭に来ないように折り返す（wrapSpans()）。使うときに守る条件のある声には「条件あり」を出す（hasConditions()）
+ * 行の頭に来ないように折り返す（wrapSpans()）。使うときに守る条件のある声には「条件あり」を出す（hasConditions()）。
+ * ターミナルのライセンスの画面では、全文が窓に収まらないとき、一番下まで読むまで Enter で入れない（収まるかは licenseFits()、一番下に
+ * 来たかは ui.scroll の窓で reachedEnd()、読んだ印は markLicenseRead()、読んだことにできるかは hasReadLicense()）。
+ * ライセンスの画面で Enter を押すと、係に install を送り（installRequest()。送れるかは canStartInstall()）、一番下のキーの説明のすぐ下に、
+ * 状態の行を 1 行出し、段が進むたびに書き換える（installLines()、paneLayout() の foot。状態の行は英語の短い形と印。.claude/CLAUDE.md の
+ * 「画面に出す文」）。全文を読み、キーの説明を見て Enter か Esc を押すと、その結果がすぐ下に出る（読む順と起きる順をそろえる）。
+ * 入れ終えて移るスタイルの一覧では、結果の行を見出しのすぐ下に出す（headLines()。見出し、状態の行、中身の塊の間に空行を 1 行入れる）。
+ * DL している途中は Esc で
+ * 取り消せる（canCancelInstall()）。入れ終えたら、エンジンの声のスタイルの一覧に移り、取り消した、失敗したときは、ライセンスの画面のまま
+ * 結果の行を出す（installOutcome()）
  * mod は、描く・キー・焦点・係とのやり取りだけを持ち、ここを呼ぶ。ui.key は claude plugin test の道具から起こせないので、
  * キーの判断はここで node:test で確かめる
  */
 import type {
+  PaneInstall,
+  PaneInstallProgress,
   PaneState,
   PaneView,
   PickerCurrent,
@@ -24,6 +35,7 @@ import type {
   PickerHub,
   PickerHubStyle,
   PickerHubVoice,
+  PickerInstalled,
   PickerList,
   PickerOsVoice,
   PickerSpeaker,
@@ -31,23 +43,25 @@ import type {
   PickerVoice,
 } from '../types'
 
-export const PANE_TITLE = '声を選ぶ'
+export const PANE_TITLE = 'Voice picker'
 /** AivisHub の声も並べる形で開くコマンド（#68。voice-pane.tsx の COMMANDS にも同じ文字を書く） */
 export const FULLVOICE_COMMAND = 'voice-reply:fullvoice'
 /**
  * 声を選ぶ画面に要る Claude Code の版。v2.1.333 から ui.key を知り、このファイルを読み込むが、係を起動する $.process.open は v2.1.336 から、
- * 一覧をスクロールさせる Box の overflowY="scroll" は v2.1.337 から（Claude Code の変更履歴）。それより古い版では、開く前に TOO_OLD_LINE を返す
+ * 一覧をスクロールさせる Box の overflowY="scroll" は v2.1.337 から（Claude Code の変更履歴）。ライセンスの画面で一番下まで読んだかを知る
+ * ui.scroll は、v2.1.339 が書いた型の定義で確かめた（変更履歴には書かれておらず、v2.1.337 と v2.1.338 は確かめられていない）。
+ * それより古い版では、開く前に TOO_OLD_LINE を返す
  */
-export const PANE_MIN_VERSION = '2.1.337'
-/** 画面に要る版より古いときの 1 行。mod を読み込まない版で代わりのフック（scripts/voice-fallback.js）が返す 1 行と同じ */
-export const TOO_OLD_LINE = `声を選ぶ画面: Claude Code v${PANE_MIN_VERSION} 以上が要る (claude update で新しくする、新しくしても開けないときは組織の設定で mod が止められている)`
+export const PANE_MIN_VERSION = '2.1.339'
+/** 画面に要る版より古いときの 1 行。mod を読み込まない版で代わりのフック（scripts/voice-fallback.js）が返す 1 行と同じ文にする */
+export const TOO_OLD_LINE = `Voice picker: requires Claude Code v${PANE_MIN_VERSION} or later - run claude update. If it still won't open, your organization may have disabled mods.`
 export const SEARCH_KEY = 'search'
 export const BACK_KEY = 'back'
-export const SEARCH_PLACEHOLDER = '名前で絞り込む'
+export const SEARCH_PLACEHOLDER = 'Filter by name'
 /** スタイルの一覧の検索欄に、空のときに薄く出す言葉（欄の作りは、キャラクターの一覧の検索欄と同じ） */
-export const STYLE_SEARCH_PLACEHOLDER = 'スタイルで絞り込む'
-export const SEARCH_SUBMIT_LABEL = '絞り込む'
-export const BACK_LABEL = '‹ 戻る'
+export const STYLE_SEARCH_PLACEHOLDER = 'Filter by style'
+export const SEARCH_SUBMIT_LABEL = 'Filter'
+export const BACK_LABEL = '‹ Back'
 /** 選んでいる声に付ける印（キャラクターの一覧では名前の前、スタイルの一覧では右の端） */
 export const CHECK = '✓'
 /** キャラクターの一覧で、名前の前に空ける幅（✓ と空白の 2 文字。✓ のない行も空けて、名前の書き出しをそろえる） */
@@ -56,8 +70,10 @@ export const NO_CHECK = '  '
 export const MORE = '›'
 /** エンジンの案内の行の頭（名前の書き出し、つまり焦点の印の 1 文字と ✓ の 2 文字のあとにそろえる） */
 export const HINT_INDENT = '   '
-/** AivisHub の声の欄の見出し */
-export const HUB_HEADING = 'AivisHub の声'
+/** AivisHub の声の欄の見出し（かっこの中に添える言葉は、日本語のまま。.claude/CLAUDE.md の「画面に出す文」） */
+export const HUB_HEADING = 'AivisHub voices'
+/** OS の声の欄の見出し */
+const OS_HEADING = 'OS voices'
 /** AivisHub の声の欄の並び順（見出しに添える。係の hub/models.js の hubVoices() が、この順に並べる） */
 export const HUB_ORDER_NOTE = 'DL された回数の多い順'
 /** 試し聞きの音声がない声とスタイルに付ける印（#68 で決めた言葉） */
@@ -78,9 +94,42 @@ const CUSTOM_LICENSE = 'Custom'
 /** 表にない Custom の声のスタイルの一覧に出す 1 行（#68 で決めた言葉） */
 export const UNKNOWN_CUSTOM_LINE = '使う条件が声ごとに違う (スタイルで Enter を押して、全文を読む)'
 /** 全文のないライセンス（ACML、ACML-NC、CC0）の、ライセンスの画面に出す 1 行。下に、AivisHub のモデルのページの URL を出す */
-export const NO_LICENSE_TEXT_LINE = '全文は、AivisHub のこのモデルのページで読める'
-/** ライセンスの画面の上に出す 1 行（#68 の PR 1 の間だけ。入れる処理は PR 2 で足し、この 1 行を消す。それまでは、Enter では何もしない） */
-export const NOT_INSTALLABLE_LINE = '入れる処理は、まだない'
+export const NO_LICENSE_TEXT_LINE = 'Full text on AivisHub:'
+/** ライセンスの画面の一番下に置く、同意して入れるボタン（Esc と Enter の来ない画面だけ。ターミナルは Enter で入れる） */
+export const INSTALL_KEY = 'install'
+export const INSTALL_LABEL = 'Agree and install'
+/** ライセンスの画面で、全文を一番下まで読む前のキーの説明の頭（ターミナルで、全文が窓に収まらないときだけ。読むまで Enter で入れない） */
+export const READ_TO_END_HINT = '↓ Scroll to the end to agree'
+/** キーの説明の行数（truncate-end で 1 行に収めて描く） */
+const FOOTER_ROWS = 1
+/** 状態の行の頭の印（入れ終えたとき、取り消したときと失敗したとき）。色の出ない画面でも、印で分かるようにする */
+export const DONE_MARK = '✔'
+export const FAIL_MARK = '✖'
+/** 結果の下に足す行の頭の印（入れた記録を書けなかった、途中のファイルを消せなかった、声の一覧に見つからない。黄色。失敗の ✖ と見分ける） */
+export const NOTE_MARK = '!'
+/**
+ * 声を入れるのに失敗したときの、状態の言葉（係の install の答えの reason ごと。scripts/hub/installer.js の InstallFailure と、係が
+ * 入れ始めなかったときの refused）。ターミナルでよく見る英語の短い形にし、「 - 」のあとに、係の英語の message（詳しくと、次にすること）を
+ * 出す。表にないもの（refused、unexpected）は Install failed
+ */
+const INSTALL_FAILURE_LABELS: Readonly<Record<string, string>> = {
+  remoteEngine: 'Remote engine not supported',
+  fetch: 'Fetch failed',
+  invalidModel: 'Invalid model info',
+  noAivmx: 'No AIVMX file',
+  diskCheck: 'Disk check failed',
+  diskSpace: 'Not enough disk space',
+  download: 'Download failed',
+  downloadTimeout: 'Download timed out',
+  size: 'Size mismatch',
+  diskFull: 'Disk full',
+  write: 'Write failed',
+  checksum: 'Checksum mismatch',
+  install: 'Install failed',
+  installTimeout: 'Install timed out',
+  notListed: 'Not found after install',
+}
+const INSTALL_FAILED_LABEL = 'Install failed'
 /** AivisHub の声の行の右の印と印の間 */
 export const MARK_GAP = ' '
 /** Claude Code がボタンの左の端に描く、焦点の印（┃）の幅 */
@@ -89,8 +138,9 @@ const FOCUS_MARK_COLUMNS = 1
 const GAP_COLUMNS = 2
 
 /**
- * 一覧の 1 行。見出しと案内と文は焦点に入らない。key のある行（キャラクター、OS の声、スタイル、AivisHub の声とそのスタイル、戻る）は焦点に入る
- *   見出しの isLoading  エンジンが起動の途中か、OS の声の一覧か AivisHub の一覧を取っている途中（見出しの横で印を回す）。note は、見出しに添える言葉
+ * 一覧の 1 行。見出しと案内と文は焦点に入らない。key のある行（キャラクター、OS の声、スタイル、AivisHub の声とそのスタイル、同意して入れる、戻る）は
+ * 焦点に入る
+ *   見出しの isLoading  エンジンが起動の途中か、OS の声の一覧か AivisHub の一覧を取っている途中（見出しの頭で印を回す。loadingPrefix()）。note は、見出しに添える言葉
  *   キャラクターの detail  選んでいる声のキャラクターなら、選んでいるスタイルの名前。ほかのキャラクターは null（スタイルの名前が空のときと分ける）
  *   AivisHub の声の previewStyle  焦点が当たったときに試し聞きするスタイル（音声のある最初のスタイル）。どのスタイルにも音声がなければ null
  *   AivisHub の声のスタイルの view  そのスタイルの一覧（押したときに開くライセンスの画面の、戻り先）
@@ -106,6 +156,7 @@ export type Row =
   | { kind: 'style'; key: string; engine: string; style: PickerStyle; isCurrent: boolean }
   | { kind: 'hub'; key: string; voice: PickerHubVoice; previewStyle: number | null }
   | { kind: 'hubStyle'; key: string; view: Extract<PaneView, { kind: 'hub' }>; style: PickerHubStyle }
+  | { kind: 'install'; key: string }
   | { kind: 'back'; key: string }
 
 /** 焦点に入る行 */
@@ -116,13 +167,22 @@ export type Answer =
   | ({ type: 'list' } & PickerList)
   | { type: 'preview'; voice: PickerVoice; result: string }
   | { type: 'save'; voice: PickerCurrent; notice: string | null; prompt?: string | null }
+  | ({ type: 'install'; voice: PickerVoice } & InstallAnswer)
   | { type: 'done' }
   | { type: 'error'; request: string | null; message: string }
 
-/** 押したときにすること */
+/** 係の install の答えの、state ごとの中身（scripts/voice-picker.js の頭の説明） */
+export type InstallAnswer =
+  | PaneInstallProgress
+  | { state: 'done'; installed: PickerInstalled | null; name: string; recordError: string | null; leftover: string | null }
+  | { state: 'cancelled'; leftover: string | null }
+  | { state: 'failed'; reason: string; message: string; recordError: string | null; leftover: string | null }
+
+/** 押したときにすること。install は、ライセンスの画面の声を入れる（installRequest()） */
 export type PressAction =
   | { kind: 'open'; view: PaneView; focusKey: string | null }
   | { kind: 'save'; voice: PickerVoice }
+  | { kind: 'install' }
   | { kind: 'back' }
 
 /** AivisHub の声の行の、右の印。tone は描く色（muted は薄い字、warning は黄色） */
@@ -143,9 +203,9 @@ export type SearchEdit = { kind: 'append'; text: string } | { kind: 'backspace' 
  */
 export const TYPED_KEY = /^(?:[!-~]|[^\x00-\x1f\x7f]*[^\x00-\x7f][^\x00-\x1f\x7f]*)$/u
 
-/** エンジンの状態（係の EngineState）のうち、起動の途中。見出しの横で印を回す */
+/** エンジンの状態（係の EngineState）のうち、起動の途中。見出しの頭で印を回す */
 const ENGINE_STARTING = 'starting'
-/** OS の声の一覧の状態のうち、取っている途中。見出しの横で印を回す */
+/** OS の声の一覧の状態のうち、取っている途中。見出しの頭で印を回す */
 const OS_LOADING = 'loading'
 
 /** エンジンの状態ごとに、見出しに添える言葉（ready は添えない。起動の途中は、言葉の代わりに印を回す） */
@@ -162,7 +222,7 @@ const OS_NOTES: Readonly<Record<string, string>> = {
   failed: '一覧を取れなかった',
 }
 
-/** AivisHub の一覧の状態（係の HubState）のうち、取っている途中か、エンジンの起動を待っている途中。見出しの横で印を回す */
+/** AivisHub の一覧の状態（係の HubState）のうち、取っている途中か、エンジンの起動を待っている途中。見出しの頭で印を回す */
 const HUB_LOADING = 'loading'
 
 /** AivisHub の一覧の状態ごとに、見出しに添える言葉（ready は並び順。取っている途中は、言葉の代わりに印を回す） */
@@ -437,12 +497,12 @@ export function wrapSpans(spans: readonly LicenseSpan[], columns: number): Licen
   return filled.length === 0 ? [[]] : filled.map(spansOfUnits)
 }
 
-/** 見出しの横で回す印の文字（1 文字ずつ）。この順に入れ替えて、回って見せる */
+/** 見出しと状態の行の頭で回す印の文字（1 文字ずつ）。この順に入れ替えて、回って見せる */
 export const SPINNER_FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 /** 回す印を、次の文字に入れ替えるまでの時間（ミリ秒。10 文字で 1 秒に 1 回りする） */
 export const SPINNER_INTERVAL_MS = 100
 
-export function speakerKey(engine: string, speaker: PickerSpeaker): string {
+export function speakerKey(engine: string, speaker: Pick<PickerSpeaker, 'uuid'>): string {
   return `speaker:${engine}:${speaker.uuid}`
 }
 
@@ -484,7 +544,7 @@ const KATAKANA = /[\u30a1-\u30f6\u30fd\u30fe]/g
 const KATAKANA_OFFSET = 0x60
 
 /**
- * 絞り込むときの比べ方（「名前で絞り込む」と「スタイルで絞り込む」の両方。名前と打った文字の両方を、これでそろえてから比べる）。
+ * 絞り込むときの比べ方（「Filter by name」と「Filter by style」の両方。名前と打った文字の両方を、これでそろえてから比べる）。
  * 全角と半角（「ＡＢＣ」と「ABC」、「ｶﾅ」と「カナ」。NFKC）、英字の大文字と小文字、ひらがなとカタカナ（カタカナをひらがなにする）をそろえる。
  * 漢字は読みに直さず、そのままの文字で比べる（「みぎ」は「右」に当たらない）
  */
@@ -509,8 +569,8 @@ function currentStyleOf(current: PickerCurrent | null, engine: string, speaker: 
 
 /** エンジンの見出しの下に出す案内（入れるコマンド、確かめるコマンド） */
 function engineHints(engine: PickerEngine): Row[] {
-  if (engine.state === 'not-installed') return [{ kind: 'hint', text: `/voice-reply:setup ${engine.engine} install で入れる` }]
-  if (engine.state === 'failed') return [{ kind: 'hint', text: '/voice-reply:setup status で確かめる' }]
+  if (engine.state === 'not-installed') return [{ kind: 'hint', text: `Run /voice-reply:setup ${engine.engine} install` }]
+  if (engine.state === 'failed') return [{ kind: 'hint', text: 'Run /voice-reply:setup status' }]
   return []
 }
 
@@ -569,7 +629,7 @@ export function characterRows(list: PickerList | null, query: string): Row[] {
   }
   const voices = list.os.voices.filter(voice => matches(voice.displayName, q))
   if (q === '' || voices.length > 0) {
-    rows.push({ kind: 'heading', text: 'OS の声', note: OS_NOTES[list.os.state] ?? null, isLoading: list.os.state === OS_LOADING })
+    rows.push({ kind: 'heading', text: OS_HEADING, note: OS_NOTES[list.os.state] ?? null, isLoading: list.os.state === OS_LOADING })
     for (const voice of voices) {
       const isCurrent = list.current?.engine === 'os' && list.current.osVoice === voice.name
       rows.push({ kind: 'os', key: osKey(voice.name), voice, isCurrent })
@@ -611,8 +671,8 @@ export function hasConditions(voice: PickerHubVoice, show = SHOW_CONDITIONS): bo
 }
 
 /**
- * 見出しの横で印を回すか。起動の途中のエンジンか、取っている途中の OS の声の一覧か AivisHub の一覧があるとき。
- * 一覧がまだ届いていないとき（見出しがない。「読み込んでいます」の 1 行を出す）は回さない
+ * 見出しの頭で印を回すか。起動の途中のエンジンか、取っている途中の OS の声の一覧か AivisHub の一覧があるとき。
+ * 一覧がまだ届いていないとき（見出しがない。「Loading…」の 1 行を出す）は回さない
  */
 export function isLoading(list: PickerList | null): boolean {
   return (
@@ -633,7 +693,7 @@ export function findSpeaker(list: PickerList | null, view: Extract<PaneView, { k
 }
 
 /**
- * スタイルの一覧の行。query で絞り込む（スタイルの名前。キャラクターの名前で絞り込むときと同じ比べ方）。withBack なら、一番上に「‹ 戻る」を
+ * スタイルの一覧の行。query で絞り込む（スタイルの名前。キャラクターの名前で絞り込むときと同じ比べ方）。withBack なら、一番上に「‹ Back」を
  * 置く（Esc で戻れない Desktop と VS Code）
  */
 export function styleRows(list: PickerList | null, view: Extract<PaneView, { kind: 'styles' }>, withBack: boolean, query = ''): Row[] {
@@ -642,7 +702,7 @@ export function styleRows(list: PickerList | null, view: Extract<PaneView, { kin
   return [...back, ...(speaker === null ? [] : speakerStyleRows(list, view.engine, speaker, normalize(query)))]
 }
 
-/** そのキャラクターのスタイルの行（「‹ 戻る」を除く）。q（normalize() したもの）で絞り込む。選んでいる声のスタイルの行は isCurrent */
+/** そのキャラクターのスタイルの行（「‹ Back」を除く）。q（normalize() したもの）で絞り込む。選んでいる声のスタイルの行は isCurrent */
 function speakerStyleRows(list: PickerList | null, engine: string, speaker: PickerSpeaker, q: string): Row[] {
   return speaker.styles
     .filter(style => matches(style.name, q))
@@ -659,7 +719,7 @@ export function findHubVoice(list: PickerList | null, view: Extract<PaneView, { 
 
 /** 大きさ（バイト）を、約何 MB かで書く（10 の 6 乗バイトを 1 MB と数える。エンジンの大きさの GB と同じ数え方） */
 export function formatMb(bytes: number): string {
-  return `約 ${Math.round(bytes / 1_000_000)} MB`
+  return `~${Math.round(bytes / 1_000_000)} MB`
 }
 
 /** 文の行（太字のない 1 行） */
@@ -674,9 +734,9 @@ const BLANK_ROW: Row = { kind: 'text', spans: [], emphasis: false }
  * AivisHub の声のスタイルの一覧の行（#68）。スタイルを並べ、空の行を 1 つ空けて、その下に声の情報（大きさと版、ライセンスの種類、
  * 営利目的では使えないか（黄色）か条件ありか、要点、表にない Custom の 1 行。ライセンスの全文は出さない）を短く出す。
  * 行数が声ごとに一番変わる要点を一番下に置き、上の見出し（声の名前）、検索欄、スタイルの位置が、どの声でも同じになるようにする。
- * スタイルは query で絞り込む（当てはまるスタイルがないときも、空の行と声の情報は出す。「見つからない」は、一覧の上の知らせに出る）。
+ * スタイルは query で絞り込む（当てはまるスタイルがないときも、空の行と声の情報は出す。「No matches」は、一覧の上の知らせに出る）。
  * 焦点が当たったら、そのスタイルの試し聞きの音声を鳴らし（音声のないスタイルには印）、Enter でライセンスの画面を開く。
- * withBack なら、一番上に「‹ 戻る」を置く（Esc で戻れない画面）
+ * withBack なら、一番上に「‹ Back」を置く（Esc で戻れない画面）
  */
 export function hubViewRows(list: PickerList | null, view: Extract<PaneView, { kind: 'hub' }>, withBack: boolean, query = ''): Row[] {
   const back: Row[] = withBack ? [{ kind: 'back', key: BACK_KEY }] : []
@@ -689,8 +749,8 @@ export function hubViewRows(list: PickerList | null, view: Extract<PaneView, { k
       .filter(style => matches(style.name, q))
       .map((style): Row => ({ kind: 'hubStyle', key: hubStyleKey(voice.uuid, style.id), view, style })),
     BLANK_ROW,
-    textRow(`大きさ: ${formatMb(voice.size)} (版 ${voice.version})`),
-    textRow(`ライセンス: ${voice.licenseType}`),
+    textRow(`Size: ${formatMb(voice.size)} (v${voice.version})`),
+    textRow(`License: ${voice.licenseType}`),
     ...(voice.nonCommercial ? [textRow(NON_COMMERCIAL, true)] : []),
     ...(hasConditions(voice) ? [textRow(CONDITIONS_LINE)] : []),
     ...voice.points.map(point => textRow(`・${point}`)),
@@ -701,16 +761,192 @@ export function hubViewRows(list: PickerList | null, view: Extract<PaneView, { k
 /**
  * AivisHub の声のライセンスの画面の行（#68）。ライセンスの全文だけを、読める行に直して並べる（licenseLines()）。全文のないライセンス
  * （ACML、ACML-NC、CC0）は、種類の名前と、AivisHub のモデルのページで読めること、その URL を出す。行は焦点に入らないので、↑↓ と
- * PageUp、PageDown で一覧をスクロールして読む（licenseKeyAction()）。withBack なら、一番上に「‹ 戻る」を置く（Esc で戻れない画面）
+ * PageUp、PageDown で一覧をスクロールして読む（licenseKeyAction()）。withBack なら（Esc と Enter の来ない画面）、一番上に「‹ Back」を、
+ * 一番下（全文を読んだあと）に「Agree and install」を置く。ターミナルは Enter で入れる
  */
 export function hubLicenseRows(list: PickerList | null, view: Extract<PaneView, { kind: 'hubLicense' }>, withBack: boolean): Row[] {
   const back: Row[] = withBack ? [{ kind: 'back', key: BACK_KEY }] : []
   const voice = findHubVoice(list, view)
   if (voice === null) return back
-  if (voice.licenseText === null) {
-    return [...back, textRow(`ライセンス: ${voice.licenseType}`), textRow(NO_LICENSE_TEXT_LINE), textRow(voice.pageUrl)]
+  const install: Row[] = withBack ? [{ kind: 'install', key: INSTALL_KEY }] : []
+  const body =
+    voice.licenseText === null
+      ? [textRow(`License: ${voice.licenseType}`), textRow(NO_LICENSE_TEXT_LINE), textRow(voice.pageUrl)]
+      : licenseLines(voice.licenseText).map((line): Row => ({ kind: 'text', spans: line.spans, emphasis: false }))
+  return [...back, ...body, ...install]
+}
+
+/** ペインの本文の大きさ（ui.render の e.props.scroll.bodyRows と e.props.bodyColumns）。rows は、Claude Code の枠やタブの行を除いた、本文に使える行数 */
+export type PaneBody = { rows: number; columns: number }
+
+/** スクロールする窓の位置（ui.scroll の offset、bodyRows、contentRows。どれも行数） */
+export type ScrollWindow = { offset: number; bodyRows: number; contentRows: number }
+
+/**
+ * ライセンスの画面のスクロールする所に描く行数（ターミナル）。文の行は、本文の幅で折り返した行数（wrapSpans()。voice-pane.tsx の描き方と
+ * 同じ）、空の行は 1 行、ほかの行は 1 行と数える
+ */
+export function licenseContentRows(rows: readonly Row[], columns: number): number {
+  return rows.reduce((sum, row) => sum + (row.kind === 'text' && row.spans.length > 0 ? wrapSpans(row.spans, columns).length : 1), 0)
+}
+
+/**
+ * ライセンスの画面の全文が、窓に収まるか（ターミナル）。窓の行数は、本文に使える行数（body.rows）から、スクロールしない行（fixedRows。
+ * 見出しと空行、知らせ、キーの説明、その下の状態の行）を引いたもの。収まらないときは、Claude Code が窓の下に残りを数える行を足すが、
+ * 収まるかを決めるときには数えない
+ */
+export function licenseFits(rows: readonly Row[], fixedRows: number, body: PaneBody): boolean {
+  return licenseContentRows(rows, body.columns) <= body.rows - fixedRows
+}
+
+/**
+ * 窓が一番下まで来たか（ui.scroll で止められずに動いたあとの窓）。窓の最後の位置は contentRows - bodyRows（型の説明）なので、offset に
+ * 窓の行数を足して中身の行数に届けば、一番下の行が見えている。中身が窓に収まっているときも true
+ */
+export function reachedEnd(scroll: ScrollWindow): boolean {
+  return scroll.offset + scroll.bodyRows >= scroll.contentRows
+}
+
+/**
+ * ライセンスの画面に「読んだ」の印を立てた状態（一番下まで来た。reachedEnd()）。ほかの画面と、もう印があるときは、そのまま返す
+ */
+export function markLicenseRead(state: PaneState): PaneState {
+  return state.view.kind === 'hubLicense' && state.licenseRead !== true ? { ...state, licenseRead: true } : state
+}
+
+/**
+ * ライセンスの全文を読んだことにできるか。全文が窓に収まっている（fits。licenseFits()。全文のないライセンスは 3 行なので、ふつうは
+ * 収まる）か、一番下まで読んだ（licenseRead。欄のない古い値は、読んでいないことにする）とき
+ */
+export function hasReadLicense(state: PaneState, fits: boolean): boolean {
+  return fits || state.licenseRead === true
+}
+
+/**
+ * ライセンスの画面で Enter（か「Agree and install」）を押したときに、入れ始められるか。ライセンスの画面で、入れている途中でも保存の途中でもなく、
+ * 全文を読んだことにでき（hasReadLicense()。fits は、最後に描いたときの PaneLayout の licenseFits）、その声がまだ AivisHub の欄にある
+ * （入っていない）とき
+ */
+export function canStartInstall(state: PaneState, list: PickerList | null, fits: boolean): boolean {
+  return state.view.kind === 'hubLicense' && state.phase === 'open' && hasReadLicense(state, fits) && findHubVoice(list, state.view) !== null
+}
+
+/** 入れている途中に、Esc（か「‹ Back」）で取り消せるか。エンジンに渡している間（installing）は、取り消せない */
+export function canCancelInstall(state: PaneState): boolean {
+  return state.phase === 'installing' && state.install?.state !== 'installing'
+}
+
+/** 係に送る、ライセンスの画面の声を入れる命令 */
+export function installRequest(view: Extract<PaneView, { kind: 'hubLicense' }>): { type: 'install'; voice: PickerVoice } {
+  return { type: 'install', voice: { engine: 'hub', model: view.uuid, style: view.style } }
+}
+
+/** 入れ始めたときの状態（係の答えが来る前から、DL している途中として出す。total は一覧の大きさ） */
+export function stateAfterInstallStart(state: PaneState, list: PickerList | null): PaneState {
+  const total = state.view.kind === 'hubLicense' ? (findHubVoice(list, state.view)?.size ?? 0) : 0
+  return { ...state, phase: 'installing', install: { state: 'downloading', downloaded: 0, total }, line: null }
+}
+
+/** 大きさ（バイト）を MB の数にする（進み具合。formatMb() と同じく 10 の 6 乗バイトを 1 MB と数える） */
+function megabytes(bytes: number): number {
+  return Math.round(bytes / 1_000_000)
+}
+
+/** 今の段の行（回る印。薄い字） */
+function currentStep(text: string): StatusLine {
+  return { mark: 'spinner', text, tone: 'dim' }
+}
+
+/**
+ * 声を入れる処理の状態の行（英語の短い形と印）。いつも 1 行で、段が進むたびに、今の段の行に書き換える（回る印）。終わったら、同じ場所に
+ * 結果の 1 行（入れ終えたら緑、取り消したときと失敗したときは赤。失敗は「✖ 何が起きたか - 詳しく. 次にすること.」）を出し、notes が
+ * あれば、その下に ! の印の黄色の行で足す（noteLine()。めったに出ないので、そのときは下の行がずれてよい）
+ *   ⠋ Downloading 120 MB / 251 MB → ⠋ Verifying checksum → ⠋ Installing to engine (cannot cancel)
+ *   ✔ Installed まお (Enter to select)
+ *   ✖ Cancelled
+ *   ✖ Download failed - HTTP 429. Retry in 30s.
+ *   ! Could not remove the partial file - （パス）. Remove it manually.
+ */
+export function installLines(install: PaneInstall): StatusLine[] {
+  switch (install.state) {
+    case 'downloading':
+      return [currentStep(`Downloading ${megabytes(install.downloaded)} MB / ${megabytes(install.total)} MB`)]
+    case 'verifying':
+      return [currentStep('Verifying checksum')]
+    case 'installing':
+      return [currentStep('Installing to engine (cannot cancel)')]
+    case 'installed':
+      return [{ mark: DONE_MARK, text: `Installed ${install.name} (Enter to select)`, tone: 'success' }, ...install.notes.map(noteLine)]
+    case 'cancelled':
+      return [{ mark: FAIL_MARK, text: 'Cancelled', tone: 'error' }, ...install.notes.map(noteLine)]
+    case 'failed': {
+      const label = INSTALL_FAILURE_LABELS[install.reason] ?? INSTALL_FAILED_LABEL
+      return [{ mark: FAIL_MARK, text: `${label} - ${install.message}`, tone: 'error' }, ...install.notes.map(noteLine)]
+    }
   }
-  return [...back, ...licenseLines(voice.licenseText).map((line): Row => ({ kind: 'text', spans: line.spans, emphasis: false }))]
+}
+
+/** 入れている途中か（進み具合の段か。終わった結果でない） */
+export function isInstallProgress(install: PaneInstall | null): install is PaneInstallProgress {
+  return install !== null && (install.state === 'downloading' || install.state === 'verifying' || install.state === 'installing')
+}
+
+/** 印を回すか（起動の途中のエンジンか、取っている途中の一覧があるか、声を入れている途中か） */
+export function isSpinning(state: PaneState, list: PickerList | null): boolean {
+  return isLoading(list) || isInstallProgress(state.install)
+}
+
+/** 結果の下に足す行（入れた記録を書けなかった、途中のファイルを消せなかった。英語の「何が起きたか - 詳しく. 次にすること.」の形） */
+function installNotes(recordError: string | null, leftover: string | null): string[] {
+  return [
+    ...(recordError === null ? [] : [`Could not write the install record - ${recordError}.`]),
+    ...(leftover === null ? [] : [`Could not remove the partial file - ${leftover}. Remove it manually.`]),
+  ]
+}
+
+/** 入れ終えたのに、エンジンの声の一覧に、その声が見つからなかったときに足す行 */
+const NOT_IN_LIST_NOTE = 'Not in the voice list. Reopen.'
+
+/** 係が入れ始めなかった（error の答え。入れている途中、一覧にない声など）ときの結果 */
+export function refusedInstall(answer: Extract<Answer, { type: 'error' }>): PaneInstall {
+  return { state: 'failed', reason: 'refused', message: answer.message, notes: [] }
+}
+
+/**
+ * 係の install の答えで、画面がすること
+ *   progress  進み具合を書き換える
+ *   done      入れ終えた。view の一覧（エンジンの声のスタイルの一覧。焦点は、ライセンスの画面を開いたスタイル）に移り、結果（install）を出す。
+ *             焦点を置くエンジンの声が分からないとき（installed が null）は、キャラクターの一覧の検索欄に移る
+ *   back      取り消した、失敗した。ライセンスの画面のまま、結果（install）を出す
+ */
+export type InstallOutcome =
+  | { kind: 'progress'; install: PaneInstallProgress }
+  | { kind: 'done'; view: PaneView; focusKey: string; install: PaneInstall }
+  | { kind: 'back'; install: PaneInstall }
+
+/** 係の install の答えで、画面がすること（InstallOutcome） */
+export function installOutcome(answer: InstallAnswer): InstallOutcome {
+  switch (answer.state) {
+    case 'done': {
+      const installed = answer.installed
+      const notes = installNotes(answer.recordError, answer.leftover)
+      if (installed === null) {
+        return { kind: 'done', view: { kind: 'characters' }, focusKey: SEARCH_KEY, install: { state: 'installed', name: answer.name, notes: [NOT_IN_LIST_NOTE, ...notes] } }
+      }
+      return {
+        kind: 'done',
+        view: { kind: 'styles', engine: installed.engine, speakerKey: speakerKey(installed.engine, { uuid: installed.speakerUuid }), speakerName: installed.speakerName },
+        focusKey: styleKey(installed.engine, installed.styleId),
+        install: { state: 'installed', name: answer.name, notes },
+      }
+    }
+    case 'cancelled':
+      return { kind: 'back', install: { state: 'cancelled', notes: installNotes(null, answer.leftover) } }
+    case 'failed':
+      return { kind: 'back', install: { state: 'failed', reason: answer.reason, message: answer.message, notes: installNotes(answer.recordError, answer.leftover) } }
+    default:
+      return { kind: 'progress', install: { state: answer.state, downloaded: answer.downloaded, total: answer.total } }
+  }
 }
 
 /**
@@ -771,11 +1007,21 @@ export function withSearch(state: PaneState, value: string): PaneState {
 }
 
 /**
- * 一覧を切り替えたあとの状態（Enter で進む、Esc か ‹ 戻る で戻る）。キャラクターの一覧からスタイルの一覧を開くときは、スタイルの検索欄を
- * 空にする（前に開いた声の絞り込みを持ち越さない）。スタイルの一覧とライセンスの画面の行き来では残す（戻ったら、絞り込んだ一覧のまま）
+ * 一覧を切り替えたあとの状態（Enter で進む、Esc か ‹ Back で戻る、声を入れ終えた）。キャラクターの一覧からスタイルの一覧を開くときと、
+ * 声を入れ終えてエンジンの声のスタイルの一覧に移るときは、スタイルの検索欄を空にする（前に開いた声の絞り込みを持ち越さない）。
+ * AivisHub の声のスタイルの一覧とライセンスの画面の行き来では残す（戻ったら、絞り込んだ一覧のまま）。声を入れた結果の行は消す
+ * （入れ終えたときは、切り替えたあとに出す）。ライセンスの画面の「読んだ」の印も消す（ほかの画面から入り直したら、読み直す。取り消しや
+ * 失敗でライセンスの画面に戻るときは、一覧を切り替えないので残る）
  */
 export function enterView(state: PaneState, view: PaneView, focusKey: string | null): PaneState {
-  return { ...state, view, focusKey, styleQuery: state.view.kind === 'characters' ? '' : state.styleQuery }
+  return {
+    ...state,
+    view,
+    focusKey,
+    styleQuery: state.view.kind === 'characters' || view.kind === 'styles' ? '' : state.styleQuery,
+    install: isInstallProgress(state.install) ? state.install : null,
+    licenseRead: false,
+  }
 }
 
 /**
@@ -832,7 +1078,7 @@ export function backOf(view: PaneView): { view: PaneView; focusKey: string } | n
 /**
  * 押したときにすること。キャラクターはスタイルの一覧を開き、OS の声とスタイルは決めて保存する。
  * AivisHub の声はスタイルの一覧を開き（焦点は、音声のある最初のスタイル。なければ最初のスタイル）、そのスタイルはライセンスの画面を開く
- * （行は焦点に入らないので、焦点を置かない）
+ * （行は焦点に入らないので、焦点を置かない）。「Agree and install」は、その声を入れる
  */
 export function pressAction(row: FocusRow, list: PickerList | null): PressAction {
   switch (row.kind) {
@@ -854,9 +1100,19 @@ export function pressAction(row: FocusRow, list: PickerList | null): PressAction
       return { kind: 'open', view, focusKey: first?.key ?? null }
     }
     case 'hubStyle': {
-      const view = { kind: 'hubLicense' as const, rowKey: row.view.rowKey, uuid: row.view.uuid, name: row.view.name, styleKey: row.key, styleName: row.style.name }
+      const view = {
+        kind: 'hubLicense' as const,
+        rowKey: row.view.rowKey,
+        uuid: row.view.uuid,
+        name: row.view.name,
+        styleKey: row.key,
+        styleName: row.style.name,
+        style: row.style.id,
+      }
       return { kind: 'open', view, focusKey: null }
     }
+    case 'install':
+      return { kind: 'install' }
     case 'back':
       return { kind: 'back' }
   }
@@ -892,7 +1148,7 @@ export function previewVoice(row: Row | undefined): PickerVoice | null {
 export type PreviewRequest = { type: 'preview'; voice: PickerVoice } | { type: 'stop' }
 
 /**
- * 焦点が移った先で、係に送る命令。声の行なら、その声で試し聞きする。声のない所（検索欄、‹ 戻る）なら、どの声も選んでいないので、
+ * 焦点が移った先で、係に送る命令。声の行なら、その声で試し聞きする。声のない所（検索欄、‹ Back）なら、どの声も選んでいないので、
  * 読まずに、読んでいる途中の試し聞き（読み始める前のものも）を止める。row は、焦点の行（検索欄は一覧の行でないので undefined）
  */
 export function previewRequest(row: Row | undefined): PreviewRequest {
@@ -910,7 +1166,7 @@ export type NearbyRequest = { type: 'nearby'; voices: PickerVoice[] }
  * 焦点の近くの声を、用意する順（すぐ下、すぐ上、2 つ下、2 つ上。NEARBY_REACH まで）に並べた命令。声の行（キャラクター、スタイル、OS の声、
  * AivisHub の声）だけを数え、見出しと案内の行は飛ばす。OS の声は数えるが、送らない（係が、画面を開いたときに書いておくため）。
  * AivisHub の声も数えるが、送らない（試し聞きの音声は、焦点が来たときだけ落とす。#68 で決めた）。
- * key は焦点の行の key。声のない所（検索欄、‹ 戻る）か null なら、一覧の一番上の声より上にあるものとする（どちらも一覧の上にある）
+ * key は焦点の行の key。声のない所（検索欄、‹ Back）か null なら、一覧の一番上の声より上にあるものとする（どちらも一覧の上にある）
  */
 export function nearbyRequest(rows: readonly Row[], key: string | null): NearbyRequest {
   // 声の行だけにする（ここで、key と声を持つ形に決まる）
@@ -1000,39 +1256,117 @@ function focusTarget(rows: readonly Row[], view: PaneView, focused: string | nul
   return current ?? (view.kind === 'characters' ? SEARCH_KEY : firstFocusKey(rows))
 }
 
+/**
+ * 一覧の上に出す 1 行。mark は行の頭の印（spinner は回る印で、描くときに spinnerFrame() のコマにする。null は印なし）。
+ * tone は色（dim は薄い字。ふだんの知らせと、入れている途中の段。success は緑で、入れ終えたとき。error は赤で、取り消したときと失敗したとき。
+ * warning は黄色で、結果の下に足す行）
+ */
+export type StatusLine = {
+  mark: typeof DONE_MARK | typeof FAIL_MARK | typeof NOTE_MARK | 'spinner' | null
+  text: string
+  tone: 'dim' | 'success' | 'error' | 'warning'
+}
+
+/** 結果の下に足す行（! の印の黄色。失敗の ✖ の赤と見分ける） */
+function noteLine(text: string): StatusLine {
+  return { mark: NOTE_MARK, text, tone: 'warning' }
+}
+
+/** 印なしの、薄い字の 1 行（ふだんの知らせ） */
+function plainLine(text: string): StatusLine {
+  return { mark: null, text, tone: 'dim' }
+}
+
+/** 状態の行の文（印と文。回る印は tick のコマ） */
+export function statusLineText(line: StatusLine, tick: number): string {
+  if (line.mark === null) return line.text
+  return `${line.mark === 'spinner' ? spinnerFrame(tick) : line.mark} ${line.text}`
+}
+
+/**
+ * 一覧より上に描く 1 行（上から順に描く）。title は見出し（太字）、status は状態の行、blank は塊の間の空行
+ */
+export type HeadLine = { kind: 'title'; text: string } | { kind: 'status'; line: StatusLine } | { kind: 'blank' }
+
+/**
+ * 一覧より上の行。見出しの塊と、状態の行の塊（声を入れる状態の 1 行と、その下の notes。塊の中には空行を入れない）を、この順に並べ、
+ * 塊と塊の間と、最後の塊と中身（検索欄と一覧の行、ライセンスの全文）の間に、空行を 1 行入れる。見出しも状態の行もなければ空
+ * （キャラクターの一覧は、検索欄から始まる）。見出しのない一覧（キャラクターの一覧）に状態の行があるときは、状態の行の塊から始める
+ */
+export function headLines(title: string | null, status: readonly StatusLine[]): HeadLine[] {
+  const blocks: HeadLine[][] = [
+    ...(title === null ? [] : [[{ kind: 'title' as const, text: title }]]),
+    ...(status.length === 0 ? [] : [status.map(line => ({ kind: 'status' as const, line }))]),
+  ]
+  return blocks.flatMap((block): HeadLine[] => [...block, { kind: 'blank' }])
+}
+
+/** 声を入れる処理の状態の行（入れていない、結果を消したあとは空）。出す場所は paneLayout() が決める */
+function installStatus(state: PaneState): StatusLine[] {
+  return state.install === null ? [] : installLines(state.install)
+}
+
 /** 描く形（ui.render がそのまま描く） */
 export type PaneLayout = {
-  /** 一番上の見出し（viewTitle()。検索欄より上に描く）。キャラクターの一覧では null */
+  /** 一番上の見出し（viewTitle()）。キャラクターの一覧では null。描くのは head の title */
   title: string | null
+  /** 一覧より上に描く行（見出し、状態の行、塊の間の空行。headLines()）。検索欄より上に描く。ライセンスの画面では、状態の行を入れない */
+  head: HeadLine[]
   /** 一覧の上の検索欄（searchOf()。キャラクターの一覧では一番上、スタイルの一覧では見出しの下に描く）。ない一覧（ライセンスの画面）では null */
   search: SearchField | null
-  /** 一覧の上に出す 1 行ずつの知らせ */
-  lines: string[]
+  /** 検索欄と一覧の行の間に出す 1 行ずつの知らせ（読み込み中、係のエラー、オフ、見つからないなど。声を入れる処理の状態の行は head に出す） */
+  lines: StatusLine[]
   /** 一覧の全部の行（全部を描く。ターミナルでは、Claude Code がスクロールする Box に入れる） */
   rows: Row[]
   /** 焦点に入る行の key の並び（上下の矢印で、この順に動く。検索欄も入る） */
   keys: string[]
   /** 一番下のキーの説明 */
   footer: string
+  /**
+   * キーの説明のすぐ下に描く行（ライセンスの画面の、声を入れる状態の行と、その下の notes。空行は挟まない）。出ているときだけ描き、
+   * 場所は空けておかない（出ている間は、その分だけ一覧のスクロールする所が狭くなる）。ほかの画面と、状態の行がないときは空
+   */
+  foot: StatusLine[]
+  /**
+   * ライセンスの画面の全文が、窓に収まっているか（licenseFits()）。収まっていれば、一番下まで読まなくても Enter で入れられる。
+   * ターミナルでない画面（ボタンが全文の一番下にある）、本文の大きさが分からないとき、ほかの画面では true
+   */
+  licenseFits: boolean
 }
 
 /**
  * 画面の描く形を決める。一覧の行は全部描く（ターミナルでは、ui.render が一覧を overflowY="scroll" の Box に入れ、Claude Code が
  * マウスのホイール、トラックパッド、PageUp などで、その Box の中だけをスクロールする。見出し、検索欄、知らせ、キーの説明は動かない）。
- * ほかの画面（Desktop、VS Code）は ui.key が来ないので、スタイルの一覧の行の一番上（検索欄の下）に「‹ 戻る」を置く
+ * ほかの画面（Desktop、VS Code）は ui.key が来ないので、スタイルの一覧の行の一番上（検索欄の下）に「‹ Back」を置く。
+ * body は本文の大きさ（ライセンスの画面の全文が窓に収まるかを決める。分からないときは null で、収まっていることにする）
  */
-export function paneLayout(state: PaneState, list: PickerList | null, terminal: boolean): PaneLayout {
+export function paneLayout(state: PaneState, list: PickerList | null, terminal: boolean, body: PaneBody | null = null): PaneLayout {
   const view = state.view
   const search = searchOf(state)
   const rows = viewRows(state, list, terminal)
   const focusKeys = rows.filter(isFocusRow).map(row => row.key)
+  const title = viewTitle(view)
+  // 声を入れる状態の行は、ライセンスの画面ではキーの説明のすぐ下（Enter か Esc を押した結果が、すぐ下に出る）、ほかの画面（入れ終えて移る
+  // スタイルの一覧など）では見出しのすぐ下に出す
+  const status = installStatus(state)
+  const statusAtFoot = view.kind === 'hubLicense'
+  const head = headLines(title, statusAtFoot ? [] : status)
+  const lines = statusLines(state, list, rows)
+  const foot = statusAtFoot ? status : []
+  // ライセンスの画面の全文が窓に収まるか（ターミナルだけ測る。ほかの画面は、ボタンが全文の一番下にあるので測らない）。スクロールしない行
+  // （見出しと空行、知らせ、キーの説明、その下の状態の行）は、どれも 1 行ずつ描く
+  const fits = view.kind !== 'hubLicense' || !terminal || body === null || licenseFits(rows, head.length + lines.length + FOOTER_ROWS + foot.length, body)
+  const focusedKind = rows[indexOfKey(rows, state.focusKey)]?.kind
   return {
-    title: viewTitle(view),
+    title,
+    head,
     search,
-    lines: statusLines(state, list, rows),
+    lines,
     rows,
     keys: search !== null ? [SEARCH_KEY, ...focusKeys] : focusKeys,
-    footer: footer(view, rows[indexOfKey(rows, state.focusKey)]?.kind, state.focusKey === SEARCH_KEY, terminal, state.phase),
+    footer: footer(view, focusedKind, state.focusKey === SEARCH_KEY, terminal, state.phase, state.install, !hasReadLicense(state, fits)),
+    foot,
+    licenseFits: fits,
   }
 }
 
@@ -1055,7 +1389,7 @@ function viewTitle(view: PaneView): string | null {
 
 /**
  * 今の一覧（キャラクターの一覧、スタイルの一覧、AivisHub の声のスタイルの一覧、ライセンスの画面）の全部の行。キャラクターの一覧のほかは、
- * ターミナル以外の画面では、一番上に「‹ 戻る」を置く
+ * ターミナル以外の画面では、一番上に「‹ Back」を置く
  */
 export function viewRows(state: PaneState, list: PickerList | null, terminal: boolean): Row[] {
   switch (state.view.kind) {
@@ -1071,24 +1405,24 @@ export function viewRows(state: PaneState, list: PickerList | null, terminal: bo
 }
 
 /**
- * 一覧の上に出す知らせ（読み込み中、オフ、係のエラー、絞り込んで何もない、AivisHub の一覧のこと、ライセンスの画面ではまだ入れられないこと）
+ * 検索欄と一覧の行の間に出す知らせ（読み込み中、オフ、係のエラー、絞り込んで何もない、AivisHub の一覧のこと）。声を入れる処理の状態の行は、
+ * ここでなく、ライセンスの画面ではキーの説明のすぐ下、ほかの画面では見出しのすぐ下の塊に出す（installStatus()、paneLayout()）
  */
-function statusLines(state: PaneState, list: PickerList | null, rows: readonly Row[]): string[] {
-  const lines: string[] = []
-  if (state.line !== null) lines.push(state.line)
+function statusLines(state: PaneState, list: PickerList | null, rows: readonly Row[]): StatusLine[] {
+  const lines: StatusLine[] = []
+  if (state.line !== null) lines.push(plainLine(state.line))
   if (list === null) {
-    if (state.line === null) lines.push('読み込んでいます')
+    if (state.line === null) lines.push(plainLine('Loading…'))
     return lines
   }
-  if (!list.enabled) lines.push('読み上げ: オフ (声を決めるとオンになる)')
+  if (!list.enabled) lines.push(plainLine('Speech: off (turns on when you pick a voice)'))
   if (state.view.kind === 'characters') {
     const hubLine = list.hub?.line ?? null
-    if (hubLine !== null) lines.push(hubLine)
+    if (hubLine !== null) lines.push(plainLine(hubLine))
   }
-  // 絞り込んで、当てはまる行（声かスタイル。‹ 戻る は数えない）が 1 つもない
+  // 絞り込んで、当てはまる行（声かスタイル。‹ Back は数えない）が 1 つもない
   const search = searchOf(state)
-  if (search !== null && search.value.trim() !== '' && !rows.some(row => isFocusRow(row) && row.kind !== 'back')) lines.push('見つからない')
-  if (state.view.kind === 'hubLicense') lines.push(NOT_INSTALLABLE_LINE)
+  if (search !== null && search.value.trim() !== '' && !rows.some(row => isFocusRow(row) && row.kind !== 'back')) lines.push(plainLine('No matches'))
   return lines
 }
 
@@ -1096,22 +1430,37 @@ function statusLines(state: PaneState, list: PickerList | null, rows: readonly R
  * 一番下のキーの説明（/config の「↑/↓ to navigate · Enter to open · Esc to close」と同じ形）。
  * 使うキーは、↑↓ で選ぶ、Enter で進む・決める、Esc で戻る・閉じる、だけ（← と → は何もしない）。
  * Enter は、OS の声とスタイルでは決める、キャラクター、AivisHub の声、検索欄では進む（スタイルの一覧へ、絞り込んだ一覧へ）。
- * AivisHub の声のスタイルの一覧では、Enter でライセンスの画面を開き、ライセンスの画面では、Enter で同意して入れる（#68 の PR 2 で足す。
- * PR 1 の間は何もせず、上に NOT_INSTALLABLE_LINE を出す）。スタイルの一覧で焦点が検索欄にあるとき（onSearch）は、キャラクターの一覧の
- * 検索欄と同じく、Enter で（絞り込んだ一覧へ）進む
+ * AivisHub の声のスタイルの一覧では、Enter でライセンスの画面を開き、ライセンスの画面では、Enter で同意して入れる（Esc と Enter の来ない
+ * 画面では、一番下の「Agree and install」）。入れている途中は、DL している間は Esc（か ‹ Back）でやめられ、エンジンに渡している間は
+ * やめられない。スタイルの一覧で焦点が検索欄にあるとき（onSearch）は、キャラクターの一覧の検索欄と同じく、Enter で（絞り込んだ一覧へ）進む。
+ * ライセンスの画面で、全文をまだ一番下まで読んでいないとき（unread。ターミナルで、全文が窓に収まらないときだけ）は、Enter で入れられない
+ * ので、一番下まで読むことを案内する（READ_TO_END_HINT）
  */
-function footer(view: PaneView, focusedKind: Row['kind'] | undefined, onSearch: boolean, terminal: boolean, phase: PaneState['phase']): string {
-  if (phase === 'saving') return '保存しています'
-  const back = `${terminal ? 'Esc' : BACK_LABEL} で戻る`
+function footer(
+  view: PaneView,
+  focusedKind: Row['kind'] | undefined,
+  onSearch: boolean,
+  terminal: boolean,
+  phase: PaneState['phase'],
+  install: PaneInstall | null = null,
+  unread = false,
+): string {
+  // ターミナルでないとき（Desktop、VS Code）は、Esc の代わりに「‹ Back」のボタンを押す
+  const escape = terminal ? 'Esc' : BACK_LABEL
+  if (phase === 'saving') return 'Saving…'
+  if (phase === 'installing') return install?.state === 'installing' ? 'Installing… (cannot cancel)' : `${escape} to cancel`
+  const back = `${escape} to go back`
   switch (view.kind) {
     case 'styles':
-      return `↑↓ で選ぶ · Enter で${onSearch ? '進む' : '決める'} · ${back}`
+      return `↑↓ to select · Enter to ${onSearch ? 'open' : 'select'} · ${back}`
     case 'hub':
-      return `↑↓ で試し聞き · Enter で${onSearch ? '進む' : 'ライセンスを読む'} · ${back}`
+      return `↑↓ to preview · Enter to ${onSearch ? 'open' : 'view license'} · ${back}`
     case 'hubLicense':
-      return `Enter で同意して入れる · ${back}`
+      if (unread) return `${READ_TO_END_HINT} · ${back}`
+      // ターミナルでない画面は、ボタンの言葉（Agree and install）そのものを書く（「Agree and install to agree and install」と重ねない）
+      return `${terminal ? 'Enter to agree and install' : INSTALL_LABEL} · ${back}`
     case 'characters':
-      return `↑↓ で選ぶ · Enter で${focusedKind === 'os' ? '決める' : '進む'} · Esc で閉じる`
+      return `↑↓ to select · Enter to ${focusedKind === 'os' ? 'select' : 'open'} · Esc to close`
   }
 }
 
@@ -1131,12 +1480,20 @@ export function displayWidth(text: string): number {
   return width
 }
 
+/**
+ * 見出しの頭に描く、回す印（印 1 文字と空白 1 文字）。状態の行（statusLineText()）と同じく、印を行の頭に付ける。読み込みの途中でない見出しは
+ * 空（印の分の幅を空けず、見出しの文字を左に詰める）
+ */
+export function loadingPrefix(row: Extract<Row, { kind: 'heading' }>, tick: number): string {
+  return row.isLoading ? `${spinnerFrame(tick)} ` : ''
+}
+
 /** 1 行を描く桁数（ui.render の描き方に合わせる）。焦点に入る行は、左の端に Claude Code が描く焦点の印の幅を足す */
 export function rowColumns(row: Row): number {
   switch (row.kind) {
     case 'heading':
-      // 名前、回す印（空白と 1 文字）、添える言葉（空白とかっこ）。見出しには焦点の印がない
-      return displayWidth(row.text) + (row.isLoading ? displayWidth(` ${spinnerFrame(0)}`) : 0) + (row.note !== null ? displayWidth(` (${row.note})`) : 0)
+      // 回す印（読み込みの途中だけ、1 文字と空白）、名前、添える言葉（空白とかっこ）。見出しには焦点の印がない
+      return displayWidth(loadingPrefix(row, 0)) + displayWidth(row.text) + (row.note !== null ? displayWidth(` (${row.note})`) : 0)
     case 'hint':
       return displayWidth(`${HINT_INDENT}${row.text}`)
     case 'text':
@@ -1160,6 +1517,8 @@ export function rowColumns(row: Row): number {
     case 'hubStyle':
       // 名前、名前と印の間、試し聞きなしの印（音声のあるスタイルにも、印の幅を取っておく）
       return FOCUS_MARK_COLUMNS + displayWidth(row.style.name) + GAP_COLUMNS + displayWidth(NO_SAMPLE)
+    case 'install':
+      return FOCUS_MARK_COLUMNS + displayWidth(INSTALL_LABEL)
     case 'back':
       return FOCUS_MARK_COLUMNS + displayWidth(BACK_LABEL)
   }
@@ -1178,7 +1537,9 @@ export function contentColumns(state: PaneState, list: PickerList | null): numbe
   const texts = [
     SEARCH_PLACEHOLDER,
     STYLE_SEARCH_PLACEHOLDER,
-    ...statusLines({ ...state, view: { kind: 'characters' }, query: '' }, list, characters),
+    ...statusLines({ ...state, view: { kind: 'characters' }, query: '' }, list, characters).map(line => statusLineText(line, 0)),
+    // 声を入れる処理の状態の行（ライセンスの画面ではキーの説明の下、ほかの画面では見出しの下に出す。どこに出しても同じ行）
+    ...installStatus(state).map(line => statusLineText(line, 0)),
     footer({ kind: 'characters' }, 'speaker', false, true, 'open'),
     footer({ kind: 'characters' }, 'os', false, true, 'open'),
     footer({ kind: 'styles', engine: '', speakerKey: '', speakerName: '' }, 'style', false, true, 'open'),
@@ -1186,7 +1547,7 @@ export function contentColumns(state: PaneState, list: PickerList | null): numbe
   const widths = [...texts.map(displayWidth), ...characters.map(rowColumns), ...viewColumns(state, list)]
   for (const engine of list?.engines ?? []) {
     for (const speaker of engine.speakers) {
-      // スタイルの一覧：見出し（キャラクターの名前）と、スタイルの行（ターミナルには「‹ 戻る」がない。絞り込む前の全部の行）。キャラクターは
+      // スタイルの一覧：見出し（キャラクターの名前）と、スタイルの行（ターミナルには「‹ Back」がない。絞り込む前の全部の行）。キャラクターは
       // もう分かっているので、一覧から探し直さない（styleRows() と同じ行を作り、同じ rowColumns() で測る）
       widths.push(displayWidth(speaker.name), ...speakerStyleRows(list, engine.engine, speaker, '').map(rowColumns))
     }
@@ -1206,8 +1567,22 @@ function viewColumns(state: PaneState, list: PickerList | null): number[] {
   const rows = viewRows(whole, list, true)
   const measured = view.kind === 'hub' ? rows.filter(row => row.kind !== 'text') : rows
   // 見出し（この 2 つの画面では、いつも声の名前がある。型の上で null を除く）、知らせ、キーの説明
-  const texts = [viewTitle(view), ...statusLines(whole, list, rows), footer(view, 'hubStyle', false, true, 'open')].filter((text): text is string => text !== null)
-  return [...texts.map(displayWidth), ...measured.map(rowColumns)]
+  const status = statusLines(whole, list, rows).map(line => statusLineText(line, 0))
+  // ライセンスの画面は、読む前のキーの説明も測る（一番下まで読んで切り替わったときに幅を変えない）
+  const unreadFooter = view.kind === 'hubLicense' ? [footer(view, undefined, false, true, 'open', null, true)] : []
+  const texts = [viewTitle(view), ...status, footer(view, 'hubStyle', false, true, 'open'), ...unreadFooter].filter((text): text is string => text !== null)
+  // ライセンスの画面は、入れている途中の状態の行とキーの説明も測る（入れ始めたときに幅を変えない）
+  const installing = view.kind === 'hubLicense' ? installTexts(view, findHubVoice(list, view)?.size ?? 0) : []
+  return [...[...texts, ...installing].map(displayWidth), ...measured.map(rowColumns)]
+}
+
+/** ライセンスの画面で、入れている途中に出す状態の行とキーの説明（幅を測るため。進み具合は、DL し終えたときの一番長いもの） */
+function installTexts(view: PaneView, total: number): string[] {
+  const steps: PaneInstallProgress['state'][] = ['downloading', 'verifying', 'installing']
+  return steps.flatMap(state => {
+    const install = { state, downloaded: total, total }
+    return [...installLines(install).map(line => statusLineText(line, 0)), footer(view, undefined, false, true, 'installing', install)]
+  })
 }
 
 /** 係の標準出力の切れ端を、行に分ける。rest は、まだ改行が来ていない残り（最後の改行のあと） */
@@ -1222,7 +1597,7 @@ export function parseAnswer(line: string): Answer | null {
   try {
     const answer: unknown = JSON.parse(line)
     if (answer === null || typeof answer !== 'object' || !('type' in answer)) return null
-    return ['list', 'preview', 'save', 'done', 'error'].includes(String(answer.type)) ? (answer as Answer) : null
+    return ['list', 'preview', 'save', 'install', 'done', 'error'].includes(String(answer.type)) ? (answer as Answer) : null
   } catch {
     return null
   }
@@ -1234,28 +1609,34 @@ export function toList(answer: Extract<Answer, { type: 'list' }>): PickerList {
 }
 
 /**
- * 声を決めたあとに会話に出す知らせの行。ターミナルの表示の形で、「見出し: 中身 (補足)」と書く（全角の空白と全角のかっこは使わない。
- * この画面の 1 行の知らせは、すべてこの形）。ターミナルは知らせの 1 行目しか描かないので、1 行ずつ別の知らせにする
+ * 声を決めたあとに会話に出す知らせの行。ターミナルの表示の形で、英語の「見出し: 中身」と書く（声の名前は、そのまま）。
+ * ターミナルは知らせの 1 行目しか描かないので、1 行ずつ別の知らせにする
  */
 export function savedNotices(answer: Extract<Answer, { type: 'save' }>): string[] {
   const voice = answer.voice
   const name = voice.engine === 'os' ? (voice.osVoice ?? '') : `${voice.speakerName ?? ''} (${voice.styleName ?? ''})`
-  return [`声: ${name}`, ...(answer.notice ? [answer.notice] : [])]
-}
-
-/** 係が命令を受けられなかったときに、画面に出す 1 行。save なら声を決められなかったこと、命令によらないもの（request が null）は一覧のこと */
-export function errorLine(answer: Extract<Answer, { type: 'error' }>): string {
-  return `${answer.request === 'save' ? '声' : '声の一覧'}: ${answer.message}`
+  return [`Voice: ${name}`, ...(answer.notice ? [answer.notice] : [])]
 }
 
 /**
- * ペインを描けないときに出す 1 行。わけ（$.ui.open の reason）は英語の文なので、そのままは出さない。
+ * 係が命令を受けられなかったときの 1 行の見出し（命令の type ごと）。表にない命令と、命令によらないもの（request が null）は、一覧のこと。
+ * install は、この 1 行でなく、失敗の状態の行で出す（refusedInstall()）
+ */
+const ERROR_HEADINGS: Readonly<Record<string, string>> = { save: 'Voice' }
+
+/** 係が命令を受けられなかったときに、画面に出す 1 行。save なら声を決められなかったこと */
+export function errorLine(answer: Extract<Answer, { type: 'error' }>): string {
+  return `${ERROR_HEADINGS[answer.request ?? ''] ?? 'Voice list'}: ${answer.message}`
+}
+
+/**
+ * ペインを描けないときに出す 1 行。わけ（$.ui.open の reason）は Claude Code の文なので、そのままは出さない。
  * no-surface で始まるのは、描く画面がつながっていないとき（claude -p、SDK）。ほかは、つないでいる画面がペインを出さないとき
  */
 export function notPlacedLine(reason: string): string {
   return reason.startsWith('no-surface')
-    ? '声を選ぶ画面: 画面のない実行では開けない (claude -p など)'
-    : '声を選ぶ画面: 今つないでいる画面では開けない (ペインを出さない画面)'
+    ? 'Voice picker: cannot open without a UI (e.g. claude -p).'
+    : 'Voice picker: this surface cannot show panes.'
 }
 
 /** 版を比べるための数（「2.1.337」の 3 つの数を、桁をずらして 1 つの数にする。どの数も 100000 より小さい） */
@@ -1275,8 +1656,8 @@ export function isPaneSupported(version: { version: string; base?: string }): bo
 
 /** 係を起動できなかったときに、画面に出す 1 行 */
 export function helperFailedLine(message: string): string {
-  return `声の一覧: 出す処理を起動できなかった (${message})`
+  return `Voice list: helper failed to start - ${message}.`
 }
 
 /** 係が done を返さずに終わったときに、画面に出す 1 行 */
-export const HELPER_STOPPED_LINE = '声の一覧: 出す処理が止まった (画面を閉じて開き直す)'
+export const HELPER_STOPPED_LINE = 'Voice list: helper stopped. Close and reopen.'
