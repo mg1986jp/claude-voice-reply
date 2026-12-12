@@ -10,6 +10,7 @@
  *                      入れ替え（engines/replacer.js）も、新しい版を起動して確かめる間だけ持つ（その間は、見張り役が古い版を起動しない）
  *   install.lock.（pid）.stale  残った印を回収している途中のもの（acquireLockFile()）。回収の途中で処理が止まると残るが、次の install の邪魔はしない。
  *                      印を取れたプロセスが、pid のプロセスが動いていないものを片付ける
+ *   install.lock.（pid）.tmp  印を作るために pid を書いたもの（acquireLockFile()）。すぐに消す。消せずに残っても、次の install の邪魔はしない
  *   engine.log         エンジンの標準エラー出力。起動のたびに作り直す（標準出力は捨てる。アクセスログに、読んだ文章が入るため）
  *   keeper.json        見張り役（engines/keeper.js）の記録（engines/keeper-record.js）。書くのは見張り役だけ
  *   keeper.lock        見張り役が、待ち受けを始めるまでの短い間だけ置く印（中身は pid）。2 つの見張り役が、残ったソケットのファイルを
@@ -296,6 +297,9 @@ function takeLock(lockFile, temp) {
  * 3 つ以上のプロセスが同時に回収したときと、pid が使い回されたときは防げない。くわしくは reclaimStaleLock() のコメント）。
  * 印を作れたら、回収の途中で止まったプロセスが残した .stale を片付ける（removeAbandonedStale()）。
  * 印を作れないとき（ハードリンクを作れないディスクなど）は、例外を投げる。
+ * 別の名前のファイル（（印の名前）.（pid）.tmp）を消せないだけなら、例外を投げず、印を取れたかをそのまま返す（取れているのに例外を投げると、
+ * 呼んだ側は取れなかったと受け取り、消さない印が残るため）。残ったファイルは、同じプロセスが次に印を取るときに、同じ名前で書き直す。
+ * これは、下の「使うところ」のどの印でも同じ。
  * 使うところ：入れている途中の印（install.lock。acquireLock()）、見張り役が待ち受けを始める間の印（keeper.lock。engines/keeper.js）、
  * 入れ替えている途中の印（replace.lock。engines/replacer.js）、AivisHub の声を入れた記録を書く間の印（hub/installed.json.lock。hub/installer.js）
  */
@@ -307,7 +311,11 @@ function acquireLockFile(lockFile) {
   try {
     acquired = takeLock(lockFile, temp);
   } finally {
-    fs.rmSync(temp, { force: true });
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      // Windows で、ほかのプロセスが開いているときなど。印を取れたかの答え（取れなかった理由の例外も）を変えない
+    }
   }
   if (acquired) removeAbandonedStale(lockFile);
   return acquired;
