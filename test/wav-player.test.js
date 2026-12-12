@@ -1,6 +1,6 @@
 /**
  * WAV を鳴らす処理（scripts/lib/wav-player.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  *
  * child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えてから読み込むので、本物の音は出ない。
  * Mac の osascript は、偽の osascript（test/fixtures/fake-osascript.js）に受け答えさせる。

@@ -1,6 +1,6 @@
 /**
  * コマンドの出力を読む部品（scripts/lib/command-output.js）のテスト: 成功、0 以外で終わる、時間が来て止める（止めても終わらないときも）、出力が大きすぎる、起動できない
- *   node --test test/*.test.js
+ *   npm test
  *
  * child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えるので、コマンドは起動しない。
  *

@@ -1,6 +1,6 @@
 /**
  * 読み上げのオン・オフ（scripts/lib/state.js）のテスト: データフォルダの disabled ファイルで決まる
- *   node --test test/*.test.js
+ *   npm test
  *
  * /voice-reply:toggle で切り替えたときのふるまいは、toggle.test.js で確かめる。
  */

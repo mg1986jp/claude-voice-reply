@@ -1,7 +1,7 @@
 /**
  * 1 つのファイルを落として、開いたファイルに書き足す部品（scripts/lib/download.js）のテスト: 転送、止まった、大きさの違い、書けない、取り消し、
  * HTTP の失敗、Retry-After
- *   node --test test/*.test.js
+ *   npm test
  *
  * 本物の GitHub や AivisHub にはつながない。落とす先は偽の AivisHub（test/fixtures/fake-aivishub.js の plan）で、転送先の https の URL も、
  * fetch の行き先を差し替えて（test/fixtures/route-fetch.js）、そこに届ける。60 秒の待ちは、t.mock.timers で進める。

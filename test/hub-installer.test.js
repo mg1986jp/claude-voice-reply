@@ -1,7 +1,7 @@
 /**
  * AivisHub の声を DL してエンジンに入れる処理（scripts/hub/installer.js）のテスト: 手順ごとの成功、失敗の種類ごとの英語の文、
  * 入れた記録（hub/installed.json）を書くときと書かないとき、記録の印（installed.json.lock）、取り消し、途中のファイルの片付け
- *   node --test test/*.test.js
+ *   npm test
  *
  * 本物の AivisHub にも、本物のエンジンにもつながない。fetch の行き先を差し替え（test/fixtures/route-fetch.js）、AivisHub への要求は
  * 偽の AivisHub（test/fixtures/fake-aivishub.js）に、エンジンへの要求は偽のエンジン（test/fixtures/fake-engine.js）に届ける。

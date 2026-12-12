@@ -1,7 +1,7 @@
 /**
  * 選んだ声（scripts/lib/voice-settings.js）のテスト: current-voice.json の読み方と、setup の worker の書き方（上書きしない）と、
  * 声を選ぶ画面の書き方（置き換える）
- *   node --test test/*.test.js
+ *   npm test
  *
  * worker と画面が同時に書くときは、画面の書き方（writeVoice()。別の名前に書いてから rename で置き換える。lib/voice-settings.js の
  * 頭の説明）を、このテストの中で 2 つの段に分けて真似て、worker の書き方と入り混じっても、画面で選んだ声が残ることを確かめる

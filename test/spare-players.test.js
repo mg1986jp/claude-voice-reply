@@ -1,7 +1,7 @@
 /**
  * 再生のプロセスの控え（scripts/lib/spare-players.js）のテスト: 控えの数、渡す順、代わりの起動、閉じたあと、対応していない OS、
  * 初期の作り方（Mac では音の装置を 60 秒つかむ。Windows ではつかまない）
- *   node --test test/*.test.js
+ *   npm test
  *
  * 控えは、このテストの偽物（作った順の番号と、閉じたか）にする。初期の作り方は、child_process.spawn を偽物（test/fixtures/fake-spawn.js）に
  * 差し替えてから読み込んで確かめるので、本物の再生のプロセスは起動しない。

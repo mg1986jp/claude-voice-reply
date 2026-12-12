@@ -1,6 +1,6 @@
 /**
  * 読み上げの時間の上限（scripts/lib/speech-limit.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  */
 'use strict';
 

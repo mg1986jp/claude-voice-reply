@@ -1,6 +1,6 @@
 /**
  * エンジンを入れるときの OS ごとの違い（scripts/engines/platforms.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  *
  * tar --version は child_process.spawnSync を偽物にして確かめる（どの OS でも、Mac と Windows の tar の出力を確かめるため）。
  */

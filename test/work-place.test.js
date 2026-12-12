@@ -1,6 +1,6 @@
 /**
  * 触ったファイルから作業の場所を決める処理（scripts/lib/work-place.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  *
  * workPlaces() のパスはすべて偽のもの（例の値）。.git があるか（exists）と本当のパス（realPath）も偽物を渡すので、
  * Mac の形と Windows の形の両方を、どちらの OS でも確かめられる。シンボリックリンク（Mac のグーグルドライブのショートカットなど）は、

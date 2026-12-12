@@ -1,6 +1,6 @@
 /**
  * /voice-reply:voice の代わりのフック（scripts/voice-fallback.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  *
  * mod が動いていないときに、声を選ぶ画面を開けない理由を 1 行で返す。
  *

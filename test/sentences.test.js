@@ -1,6 +1,6 @@
 /**
  * 文に分ける処理（scripts/lib/sentences.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  */
 'use strict';
 

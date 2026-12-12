@@ -1,6 +1,6 @@
 /**
  * エンジンを入れる処理（scripts/engines/installer.js）のテスト: 前提の確かめ、落とす、照らす、展開する、起動して確かめる、止める、失敗したときの片付け
- *   node --test test/*.test.js
+ *   npm test
  *
  * 本物の GitHub やエンジンにはつながない。
  * - fetch の行き先を差し替え（test/fixtures/route-fetch.js）、https://github.com への要求は偽の GitHub（test/fixtures/fake-github.js）に、

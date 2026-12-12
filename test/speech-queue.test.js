@@ -1,6 +1,6 @@
 /**
  * SpeechQueue のテスト（短い時間で終わるもの）
- *   node --test test/*.test.js
+ *   npm test
  */
 'use strict';
 

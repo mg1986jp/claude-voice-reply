@@ -1,7 +1,7 @@
 /**
  * テストの偽のエンジン（test/fixtures/fake-engine.js）のテスト: OS が選んだポートが、エンジンの表のポートなら選び直し、表の外なら
  * そのまま使うこと（表のポートで待ち受けると、test/fixtures/no-real-engine.js が、偽のエンジンへのつなぎまで止めるため）
- *   node --test test/*.test.js
+ *   npm test
  *
  * OS が表のポートを選ぶのは、まれにしか起きないので、enginePorts を差し替えて、表のポートを引いた場合を起こす（engine-ports.js の
  * firstPickIsEnginePort() と noPickIsEnginePort()）。選び直す処理そのもののテストは、test/engine-ports.test.js。

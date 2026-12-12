@@ -1,6 +1,6 @@
 /**
  * 声を選ぶ画面の係（scripts/voice-picker.js）を実際に起動するテスト: 命令と答え、エンジンの状態、試し聞きの結果、保存、閉じ方、終わり方
- *   node --test test/*.test.js
+ *   npm test
  *
  * 係は、画面と同じく、子プロセスとして起動し、標準入力に 1 行の JSON で命令を書き、標準出力の答えを読む。
  * 本物の見張り役、エンジン、OS の声、音は使わない（test/fixtures/picker-env.js）。

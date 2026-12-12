@@ -1,7 +1,7 @@
 /**
  * データフォルダの中のエンジンのファイル（scripts/engines/engine-files.js）のテスト: 置き場所、setup の状態、入れている途中の印、
  * 入れ替え（engines/replacer.js）の間に起動する版と、入れ替えている途中の印
- *   node --test test/*.test.js
+ *   npm test
  *
  * ほかのプロセスが動いているか（process.kill(pid, 0)）は、process.kill を偽物にして決める（どの OS でも同じに確かめるため）。
  */

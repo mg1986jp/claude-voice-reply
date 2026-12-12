@@ -1,7 +1,7 @@
 /**
  * Mac の声（scripts/voices/mac-say.js）のテスト: 速さの倍率から say -r の値と 1 秒に読む文字数を決める、say の起動のしかた。
  * 声を選ぶ画面に出す日本語の声の一覧（say -v '?' の出力の読み方、表示名と名乗る名前）と、試し聞きを WAV に書く render() も確かめる
- *   node --test test/*.test.js
+ *   npm test
  *
  * child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えてから読み込むので、say は起動せず、声も出ない。Mac 以外でも動く。
  */

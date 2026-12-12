@@ -1,6 +1,6 @@
 /**
  * /voice-reply:setup のフック（scripts/setup.js）を実際に起動するテスト: 引数の読み方、一覧・説明・進み具合、入れ始める前の確かめと、入れる処理の起動
- *   node --test test/*.test.js
+ *   npm test
  *
  * フックは、偽の PC（test/fixtures/fake-setup.js）の上で動かす。OS、CPU、ディスクの空き、メモリ、tar --version は偽物にし、
  * fetch の行き先は差し替える（エンジンのポートへの要求は、テストの中で動く偽のエンジンか、何も待ち受けていないポートに届く）。

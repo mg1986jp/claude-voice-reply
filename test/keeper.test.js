@@ -1,6 +1,6 @@
 /**
  * 見張り役（scripts/engines/keeper.js）のテスト: 動かせるか、待ち受け、エンジンの起動、命令、時間の数え方、止め方、記録、取り残しの片付け
- *   node --test test/*.test.js
+ *   npm test
  *
  * 見張り役は、テストのプロセスの中で動かす（EngineKeeper を作って run() を呼ぶ）。待ち受けは本物と同じ場所（Mac はデータフォルダの中の
  * ソケット、Windows は名前付きパイプ）で、データフォルダはテストごとの一時フォルダ（test/fixtures/keeper-env.js）。

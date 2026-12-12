@@ -1,6 +1,6 @@
 /**
  * /voice-reply:setup が出す文（scripts/engines/setup-text.js）のテスト: 一覧、説明、進み具合、入れ始めなどの文と、次に打つコマンド
- *   node --test test/*.test.js
+ *   npm test
  *
  * エンジンの様子（EngineView）は、テストの中で組み立てる（setup.js が集めた様子と、同じ形）。
  */

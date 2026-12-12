@@ -1,6 +1,6 @@
 /**
  * 声を選ぶ画面の判断（hooks/voice-pane-logic.ts）のテスト: 描く行、焦点の置き直し、ペインの幅、キー、係の答えの読み方、出す文
- *   node --test test/*.test.js
+ *   npm test
  *
  * voice-pane-logic.ts は、Node の型を外す機能（Node 22.18 から既定で動く）で、そのまま require する。
  * mod（hooks/voice-pane.tsx）の動きは、hooks/voice-pane.test.tsx（claude plugin test）で確かめる。

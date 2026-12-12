@@ -1,6 +1,6 @@
 /**
  * 見張り役の記録と、取り残されたエンジンの見分け方・止め方（scripts/engines/keeper-record.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  *
  * プロセスは起動しない。プロセスが動いているか（process.kill(pid, 0)）と、止めること（process.kill(pid, 'SIGTERM')）は
  * process.kill を差し替えて決め、Mac の ps（child_process.spawnSync）も差し替える（どの OS でも、Mac の見分け方を確かめるため）。

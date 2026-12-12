@@ -1,6 +1,6 @@
 /**
  * エンジンの声（scripts/voices/engine-voice.js）のテスト
- *   node --test test/*.test.js
+ *   npm test
  *
  * 読み方（文に分ける、作りながら鳴らす、止める、失敗したとき、WAV の片付け）は、どのエンジンも同じ処理なので、AivisSpeech Engine の表で確かめる。
  * エンジンの表やエンジン共通の決まりで変わるところ（使うスタイルの種類、選んだ声のスタイルの探し方、初期の声、速さ、URL）は、

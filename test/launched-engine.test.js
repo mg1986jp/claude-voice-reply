@@ -1,6 +1,6 @@
 /**
  * 起動したエンジン（scripts/engines/launched-engine.js）のテスト: 起動のしかた、終わったときの様子、止め方
- *   node --test test/*.test.js
+ *   npm test
  *
  * エンジンは、child_process.spawn を偽物（test/fixtures/fake-spawn.js）にして、起動したことにする（本物のエンジンは起動しない）。
  * 止めてから終わるのを待つ上限（15 秒）は、t.mock.timers で進める。
