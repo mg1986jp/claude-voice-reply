@@ -105,6 +105,15 @@ async function finishWithFastDate(t, running) {
   return running.value;
 }
 
+/** path への要求だけ、respond() の答えを返すようにする（ほかは、setUp() の偽物に届ける） */
+function answerAt(t, target, respond) {
+  const routed = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (input, options) => h.lookup({ [target]: respond }, new URL(input).pathname, () => routed(input, options))());
+}
+
+/** 本文を捨てるとき（cancel()）に onCancel を呼ぶ、429（30 秒後）の答え */
+const busyAnswer = (onCancel) => async () => new Response(new ReadableStream({ cancel: onCancel }), { status: 429, headers: { 'Retry-After': '30' } });
+
 /** 失敗の結果 */
 const failed = (reason, message, rest = {}) => ({ outcome: 'failed', reason, message, recordError: null, leftover: null, ...rest });
 /** 進み具合の段の並び（続けて同じ段は 1 つにまとめる） */
@@ -228,6 +237,48 @@ test('installHubModel: 声の情報を取れない、使えない答えのとき
   }
 });
 
+test('installHubModel: 声の情報の答えを JSON として読めなければ、ネットワークの失敗（fetch）でなく invalidModel。DL しない', async (t) => {
+  const unreadable = failed('invalidModel', 'AivisHub returned an unreadable response. Try again later.');
+  // [説明, 届いた本文]
+  const cases = [
+    ['HTML', '<!doctype html><title>Maintenance</title>'],
+    ['途中までの JSON', JSON.stringify(DETAILS).slice(0, -10)],
+    ['空', ''],
+  ];
+  for (const [label, text] of cases) {
+    const ctx = await setUp(t, { hubPlan: { [DETAILS_PATH]: ({ res }) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(text) } });
+    assert.deepEqual(await ctx.run(), unreadable, label);
+    assert.deepEqual([ctx.hubRequests(), ctx.progress, ctx.record()], [[DETAILS_PATH], [], null], `${label}: DL しない、記録を書かない`);
+  }
+
+  const broken = await setUp(t, { hubPlan: { [DETAILS_PATH]: aivishub.cut(Buffer.from(JSON.stringify(DETAILS))) } });
+  const result = await broken.run();
+  assert.equal(result.reason, 'fetch', '本文の途中でつながりが切れたときは、今のとおり');
+  assert.match(result.message, /^.+\. Check your network and try again\.$/);
+});
+
+test('installHubModel: 失敗の答えの本文を捨てられなくても、状態の番号と待つ秒数を知らせる（声の情報を取るときと、DL のとき）。捨てている間に取り消したら cancelled', async (t) => {
+  // [説明, 429 を返す path, 失敗の種類]
+  const cases = [
+    ['声の情報', DETAILS_PATH, 'fetch'],
+    ['DL の入り口', DOWNLOAD_PATH, 'download'],
+  ];
+  for (const [label, target, reason] of cases) {
+    const ctx = await setUp(t);
+    answerAt(t, target, busyAnswer(() => {
+      throw h.fsError('ECONNRESET');
+    }));
+    assert.deepEqual(await ctx.run(), failed(reason, 'HTTP 429. Retry in 30s.'), label);
+  }
+
+  for (const [label, target] of cases) {
+    const ctx = await setUp(t);
+    const abort = new AbortController();
+    answerAt(t, target, busyAnswer(() => abort.abort()));
+    assert.deepEqual(await ctx.run({ signal: abort.signal }), { outcome: 'cancelled', leftover: null }, label);
+  }
+});
+
 test('installHubModel: 声の情報を取るときに、つながらない、15 秒のあいだ答えないときの英語の文', async (t) => {
   const refused = await setUp(t);
   delete refused.routes[HUB_API];
@@ -236,14 +287,21 @@ test('installHubModel: 声の情報を取るときに、つながらない、15 
   assert.match(result.message, /^connect ECONNREFUSED 127\.0\.0\.1:\d+\. Check your network and try again\.$/);
 
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const slow = await setUp(t, { hubPlan: { [DETAILS_PATH]: aivishub.hold } });
-  const running = h.track(slow.run());
-  await waitWithMockedTimers(() => slow.hubRequests().length === 1, '問い合わせる');
-  t.mock.timers.tick(15 * 1000 - 1);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(running.settled, false, '15 秒までは待つ');
-  t.mock.timers.tick(1);
-  assert.deepEqual(await running.promise, failed('fetch', 'no response in 15s. Check your network and try again.'));
+  // [説明, 偽の AivisHub の応え]
+  const cases = [
+    ['答えない', aivishub.hold],
+    ['本文の途中で止まる', aivishub.stall(Buffer.from(JSON.stringify(DETAILS)))],
+  ];
+  for (const [label, answer] of cases) {
+    const slow = await setUp(t, { hubPlan: { [DETAILS_PATH]: answer } });
+    const running = h.track(slow.run());
+    await waitWithMockedTimers(() => slow.hubRequests().length === 1, `${label}: 問い合わせる`);
+    t.mock.timers.tick(15 * 1000 - 1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(running.settled, false, `${label}: 15 秒までは待つ`);
+    t.mock.timers.tick(1);
+    assert.deepEqual(await running.promise, failed('fetch', 'no response in 15s. Check your network and try again.'), label);
+  }
 });
 
 test('installHubModel: ディスクの空きが、大きさの 2 倍より少なければ DL しない。空きを確かめられない（古い Node.js）ときも DL しない', async (t) => {
@@ -321,6 +379,63 @@ test('installHubModel: DL したものを書けないときの英語の文（空
     assert.deepEqual(result, failed(reason, message), label);
     assert.deepEqual(ctx.engine.requests, [], label);
   }
+});
+
+test('installHubModel: 途中のファイルのフォルダを作れない、ファイルを開けないときは write。DL し始めない', async (t) => {
+  const denied = failed('write', 'EACCES: injected by test. Check that the data folder is writable.');
+  const noFolder = await setUp(t);
+  const restore = h.hookFs('mkdirSync', { [path.dirname(noFolder.partial)]: { other: h.throws('EACCES') } });
+  const result = await noFolder.run();
+  restore();
+  assert.deepEqual(result, denied, 'フォルダを作れない');
+
+  const notOpened = await setUp(t);
+  const open = t.mock.method(fs.promises, 'open', async () => {
+    throw h.fsError('EACCES');
+  });
+  assert.deepEqual(await notOpened.run(), denied, 'ファイルを開けない');
+  open.mock.restore();
+
+  // hub がフォルダでなくファイルなので、その下に書けない（理由の文は OS が決める）
+  const blocked = await setUp(t);
+  fs.writeFileSync(path.join(blocked.dataDir, 'hub'), '');
+  const { reason, message } = await blocked.run();
+  assert.equal(reason, 'write');
+  assert.match(message, /^E[A-Z]+: .+\. Check that the data folder is writable\.$/);
+
+  for (const ctx of [noFolder, notOpened, blocked]) assert.deepEqual([ctx.hubRequests(), ctx.engine.requests], [[DETAILS_PATH], []]);
+});
+
+test('installHubModel: 途中のファイルを閉じられないときは write。DL がもう失敗している（取り消した）ときは、その理由のまま', async (t) => {
+  const realOpen = fs.promises.open;
+  // 閉じるときに失敗するファイル（開いたものを残さないよう、本当に閉じてから失敗させる）
+  t.mock.method(fs.promises, 'open', async (...args) => {
+    const handle = await realOpen(...args);
+    return {
+      write: (...rest) => handle.write(...rest),
+      close: async () => {
+        await handle.close();
+        throw h.fsError('EIO');
+      },
+    };
+  });
+  // [説明, setUp の options, 結果]
+  const cases = [
+    ['DL は成功した', {}, failed('write', 'EIO: injected by test. Check that the data folder is writable.')],
+    ['DL も失敗した', { hubPlan: { [FILE_PATH]: aivishub.fail(503) } }, failed('download', 'HTTP 503. Try again later.')],
+  ];
+  for (const [label, options, expected] of cases) {
+    const ctx = await setUp(t, options);
+    assert.deepEqual(await ctx.run(), expected, label);
+    assert.deepEqual([ctx.engine.requests, ctx.hubFiles()], [[], []], `${label}: 渡さない、途中のファイルも記録も残さない`);
+  }
+
+  const ctx = await setUp(t, { hubPlan: { [FILE_PATH]: aivishub.stall(CONTENT) } });
+  const abort = new AbortController();
+  const running = ctx.run({ signal: abort.signal });
+  await h.waitFor(() => ctx.hubRequests().length === 3, 5000, 'DL の途中');
+  abort.abort();
+  assert.deepEqual(await running, { outcome: 'cancelled', leftover: null }, '取り消した');
 });
 
 test('installHubModel: エンジンがはっきり失敗を返した、エンジンにつながらないときの英語の文。入っていないので、記録を書かない', async (t) => {
@@ -538,6 +653,20 @@ test('入れた記録: 消せなかったと覚えていない自分の印（使
   assert.deepEqual([ctx.record().map(({ uuid }) => uuid), fs.readFileSync(ctx.lockFile, 'utf8')], [[UUID], String(process.pid)]);
 });
 
+test('入れた記録: 印を作るための作業用のファイルを消せなくても、記録を書いて印を消す。同じプロセスで次の声も書ける', async (t) => {
+  const ctx = await setUp(t);
+  const temp = `${ctx.lockFile}.${process.pid}.tmp`;
+  const restore = h.hookFs('rmSync', { [temp]: { 1: h.throws('EBUSY') } });
+  const first = await ctx.run();
+  assert.deepEqual([first.outcome, first.recordError], ['done', null]);
+  assert.deepEqual(ctx.hubFiles().sort(), ['installed.json', path.basename(temp)], '印は残らない');
+  const next = await ctx.run({ uuid: NEXT_UUID });
+  restore();
+  assert.deepEqual([next.outcome, next.recordError], ['done', null]);
+  assert.deepEqual(ctx.record().map(({ uuid }) => uuid), [UUID, NEXT_UUID]);
+  assert.deepEqual(ctx.hubFiles(), ['installed.json'], '作業用のファイルも片付く');
+});
+
 test('入れた記録: 印を作れなければ（ハードリンクを作れないディスクなど）、その理由を recordError に添える', async (t) => {
   const noLink = await setUp(t);
   const restoreLink = h.hookFs('linkSync', { [noLink.lockFile]: { other: h.throws('ENOTSUP') } }, { argIndex: 1 });
@@ -652,11 +781,11 @@ test('installHubModel: 途中のファイルを消せなければ、そのパス
   }
 });
 
-test('installHubModel: 思いがけない失敗（hub フォルダを作れないなど）は、reject せずに unexpected', async (t) => {
+test('installHubModel: 思いがけない失敗（DL したファイルが、エンジンに渡す前になくなったなど）は、reject せずに unexpected', async (t) => {
   const ctx = await setUp(t);
-  // hub がフォルダでなくファイルなので、その下に書けない
-  fs.writeFileSync(path.join(ctx.dataDir, 'hub'), '');
-  const result = await ctx.run();
+  const onProgress = ({ step }) => h.lookup({ [InstallStep.INSTALLING]: () => fs.rmSync(ctx.partial) }, step, () => {})();
+  const result = await ctx.run({ onProgress });
   assert.deepEqual([result.outcome, result.reason], ['failed', InstallFailure.UNEXPECTED]);
   assert.match(result.message, /^unexpected error: .+\. Try again\.$/);
+  assert.deepEqual([ctx.engine.requests, ctx.record()], [[], null], 'エンジンに渡していないので、記録を書かない');
 });

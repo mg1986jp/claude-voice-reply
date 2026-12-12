@@ -408,6 +408,56 @@ test('acquireLock は、印を作れないとき（ハードリンクを作れ�
   assert.deepEqual(fs.readdirSync(paths.base), []);
 });
 
+test('acquireLockFile は、作業用のファイル（.tmp）を消せなくても例外を投げず、印を取れたかをそのまま返す（どの印でも同じ）。残った .tmp は、次に印を取る邪魔をしない', (t) => {
+  fakeKill(t, { 4242: 'ESRCH' });
+  // [説明, 前からある印の pid（null なら、ない）, 印を取れるか]
+  const cases = [
+    ['印がない', null, true],
+    ['止まった処理の印が残っている', '4242', true],
+    ['動いている処理の印がある', '4141', false],
+  ];
+  for (const name of ['lock', 'keeperLock', 'replaceLock']) {
+    for (const [label, owner, expected] of cases) {
+      const at = `${name}: ${label}`;
+      const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+      const lockFile = paths[name];
+      const temp = `${lockFile}.${process.pid}.tmp`;
+      fs.mkdirSync(paths.base, { recursive: true });
+      h.lookup({ null: () => {} }, String(owner), () => fs.writeFileSync(lockFile, owner))();
+      const restore = h.hookFs('rmSync', { [temp]: { other: h.throws('EBUSY') } });
+      let acquired;
+      try {
+        acquired = files.acquireLockFile(lockFile);
+      } finally {
+        restore();
+      }
+      assert.equal(acquired, expected, at);
+      assert.equal(fs.readFileSync(lockFile, 'utf8'), h.lookup({ true: `${process.pid}` }, String(expected), owner), at);
+      assert.equal(fs.existsSync(temp), true, `${at}: .tmp が残る`);
+      files.releaseLockFile(lockFile);
+      assert.equal(fs.existsSync(lockFile), !expected, `${at}: 取った印は消せる。ほかの処理の印は消さない`);
+
+      // 印が空けば、.tmp が残っていても、次に取れる
+      fs.rmSync(lockFile, { force: true });
+      assert.equal(files.acquireLockFile(lockFile), true, `${at}: 次に印を取る`);
+      assert.deepEqual(fs.readdirSync(paths.base), [path.basename(lockFile)], `${at}: .tmp も片付く`);
+    }
+  }
+});
+
+test('acquireLockFile は、印を作れず、作業用のファイルも消せないときは、印を作れなかった理由の例外を投げる', (t) => {
+  const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
+  t.mock.method(fs, 'linkSync', () => {
+    throw h.fsError('EPERM');
+  });
+  const restore = h.hookFs('rmSync', { [`${paths.lock}.${process.pid}.tmp`]: { other: h.throws('EBUSY') } });
+  try {
+    assert.throws(() => files.acquireLockFile(paths.lock), { code: 'EPERM' });
+  } finally {
+    restore();
+  }
+});
+
 test('releaseLock は、このプロセスの印だけを消す', (t) => {
   const paths = files.enginePaths(h.makeWorkDir(t), AIVISSPEECH, 'darwin');
   files.releaseLock(paths);

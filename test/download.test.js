@@ -150,6 +150,35 @@ test('downloadFile: 2xx でない答えと転送の答えの本文は、読ま�
   }
 });
 
+test('downloadFile: 答えの本文を捨てられなくても、network の失敗に変えない。2xx でない答えは状態の番号と Retry-After、転送の答えは転送の失敗を知らせ、転送先があればたどる', async (t) => {
+  /** 本文を捨てられない（cancel() が失敗する）答え */
+  const uncancellable = (status, headers = {}) => {
+    const body = new ReadableStream({
+      cancel() {
+        throw h.fsError('ECONNRESET');
+      },
+    });
+    return new Response(body, { status, headers });
+  };
+  // [説明, 答え, 失敗]
+  const cases = [
+    ['429', uncancellable(429, { 'Retry-After': '30' }), { kind: 'http', status: 429, retryAfter: '30' }],
+    ['転送先がない', uncancellable(307), { kind: 'redirect', reason: 'HTTP 307 で、転送先（Location）がない', redirect: 'noLocation', status: 307 }],
+  ];
+  for (const [label, answer, failure] of cases) {
+    const ctx = await setUp(t);
+    t.mock.method(globalThis, 'fetch', async () => answer);
+    assert.deepEqual(await ctx.failure(), failure, label);
+  }
+
+  const ctx = await setUp(t);
+  const routed = globalThis.fetch;
+  const entry = ctx.url('/entry');
+  const redirecting = { [entry]: async () => uncancellable(307, { Location: ctx.url('/file.bin') }) };
+  t.mock.method(globalThis, 'fetch', (input, options) => h.lookup(redirecting, String(input), routed)(input, options));
+  assert.equal(await downloadFile(entry, CONTENT.length, ctx.handle), sha256(CONTENT), '転送先をたどる');
+});
+
 test('downloadFile: 60 秒のあいだ何も届かなければ stalled。答え（転送も）や中身が届くたびに、数え直す', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   assert.equal(STALL_TIMEOUT_MS, 60 * 1000);
