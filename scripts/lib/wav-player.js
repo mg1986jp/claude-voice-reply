@@ -29,9 +29,13 @@
  *   短い間に続くと、それが積み重なって、Mac 全体の音が途切れ、coreaudiod の CPU が上がったままになる（#82。2026-12-12 に、
  *   試し聞きを 0.15〜0.3 秒おきに続けて止めて起きた）。自分で音を止めたプロセスと、ふつうに終わったプロセスの流れは残らない
  *
- * Windows: Windows PowerShell 5.1 を 1 つ起動したままにし、標準入力で受け取った WAV を WPF の MediaPlayer（PresentationCore）で順に鳴らす。
- *          文ごとに PowerShell を起動すると、起動にかかる時間（0.2〜1 秒）が文と文の間に挟まり、1 回ごとに CPU を約 0.44 秒使うため。
- *          System.Media.SoundPlayer は、鳴らし終えるまで戻らず（PlaySync()）、その間に stop を読めないので使わない
+ * Windows: Windows PowerShell 5.1 を 1 つ起動したままにし、標準入力で受け取った WAV を、1 つの System.Media.SoundPlayer を使い回して
+ *          順に鳴らす（WAV だけ）。文ごとに PowerShell を起動すると、起動にかかる時間（0.2〜1 秒）が文と文の間に挟まり、1 回ごとに CPU を
+ *          約 0.44 秒使うため。Play()（非同期）で鳴らし、鳴っている間も stop を読んで、Stop() で止める（PlaySync() は鳴らし終えるまで戻らず、
+ *          その間に stop を読めない）。SoundPlayer は鳴り終わりを知らせないので、WAV の長さと余白で知る（PLAY_SCRIPT の上の説明）。
+ *          WPF の MediaPlayer は使わない（2026-12-12 に測った値）。WAV を 1 回鳴らすごとに、音の仕組み（audiodg.exe）のハンドルが約 37 増え
+ *          （SoundPlayer は約 10。どちらも、再生のプロセスを終えても戻らない）、開くのに時間がかかるので、文と文の間が約 370 ミリ秒空く
+ *          （SoundPlayer は約 90 ミリ秒）
  * Mac:     osascript（JavaScript for Automation）を 1 つ起動したままにし、標準入力で受け取った WAV を
  *          AVFoundation の AVAudioPlayer で順に鳴らす。WAV ごとに再生のプロセスを起動すると、1 回ごとに約 1 秒、
  *          音を鳴らす準備と片付けの時間が文と文の間に挟まるため（起動したままなら、1 回ごとに増えるのは約 0.1 秒）。
@@ -206,72 +210,107 @@ const WIN_READY_TIMEOUT_MS = 15 * 1000;
  * - 次の 1 行を、いつも先に ReadLineAsync() で頼んでおく（$read）。鳴らしていない間は、$read.Result で、行が来るまで待つ。鳴らしている間は、
  *   $read が終わったかを見るだけで、待たない（[Console]::In の ReadLineAsync() と Peek() は、行が来るまで止まるので使わない）
  * - stop と、標準入力が閉じたことは、鳴らしている間に見つけても取り出さず、音を止めて戻る。stopped と書くのも、終わるのも、一番下のループだけ
- * - MediaPlayer の知らせ（MediaOpened、MediaEnded、MediaFailed）は、このスレッドの Dispatcher に届く。Receive-MediaEvents で、たまっている分を受け取る。
- *   ファイルごとに MediaPlayer を作り、知らせを書く先（$state）も分ける（閉じたあとに届いた前のファイルの知らせを、次のファイルのものと
- *   取り違えないため）
- * - MediaPlayer は、読み込みながら鳴らし始めるので、読み込めた知らせ（MediaOpened）で started と書く。読み込めないファイル（ない、
- *   音声でない）は MediaFailed になり、started を書かずに failed と書く
- * - 音量の初期値は 0.5 なので、1 にする（ファイルのままの大きさで鳴らす）
- * - 鳴らし終えたら（止めたときも）、played か stopped を書く前に Close() する（WAV を開いたままにすると、呼んだ側が消せないため）
+ * - SoundPlayer は 1 つを使い回し、WAV ごとに SoundLocation を替えて Load() する。Play()（非同期）で鳴らし、Stop() で止める
+ * - WAV の頭（RIFF と WAVE、fmt の形式と byteRate、data の大きさ）は自分で読む。WAV でないとき、SoundPlayer が鳴らせない形式（PCM、ADPCM、
+ *   IEEE float のほか）のときは、鳴らさずに failed と書く。読めたら started と書いてから、Play() で鳴らす（Play() は、すぐに戻る）
+ * - SoundPlayer は鳴り終わりを知らせないので、WAV の長さ（data の大きさ ÷ byteRate。ファイルが途中で切れていれば、ある分だけ）に、
+ *   余白（$tailMarginMs、100 ミリ秒）を足した時間がたったら、played と書く。2026-12-12 に測ると、Play() が戻ってから音の流れが動き出すまで
+ *   約 50 ミリ秒かかり、余白がないと、その分だけ played が早くなった。呼んだ側はすぐに次の WAV を鳴らすので、前の WAV の最後が切れる
+ *   （1〜2 秒の WAV を続けて鳴らすと、余白なしでは 12 回すべてで切れ、100 ミリ秒の余白では 0 回）
+ * - PlaySync() を別のスレッドで動かせば、鳴り終わりは分かるが、Stop() で止まらない（2026-12-12。stop のあと、WAV の終わりまで鳴り続けた）ので
+ *   使わない
+ * - 鳴らしている途中でも、played か stopped を書いたすぐあとでも、呼んだ側は WAV を消せる（2026-12-12 に確かめた）
  * スクリプトの中では、バッククォートと「$」に続く「{」を使わない（JavaScript のテンプレートの記号と重なるため）
  */
 const PLAY_SCRIPT = `
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-Add-Type -AssemblyName WindowsBase, PresentationCore
 $reader = [System.IO.StreamReader]::new([Console]::OpenStandardInput(), [System.Text.UTF8Encoding]::new($false))
-$dispatcher = [System.Windows.Threading.Dispatcher]::CurrentDispatcher
+$player = [System.Media.SoundPlayer]::new()
+$ascii = [System.Text.Encoding]::ASCII
+# played を書く前に、WAV の長さに足して待つ余白（ミリ秒）。Play() が戻ってから音が流れ出すまでの遅れの分、早く書くと、次の WAV が前の最後を切る
+$tailMarginMs = 100
 
 function Write-Message($message) {
   [Console]::Out.WriteLine($message)
   [Console]::Out.Flush()
 }
 
-function Receive-MediaEvents {
-  [void]$dispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [System.Action]{ })
-}
-
 function Test-StopRequested {
   return $read.IsCompleted -and ($null -eq $read.Result -or $read.Result -eq 'stop')
 }
 
-function Invoke-Play($file) {
-  $state = @{ opened = $false; ended = $false; failure = $null }
-  $started = $false
-  $player = [System.Windows.Media.MediaPlayer]::new()
+function Get-WavMilliseconds($file) {
+  $stream = [System.IO.File]::Open($file, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]'ReadWrite, Delete')
   try {
-    $player.add_MediaOpened({ $state.opened = $true }.GetNewClosure())
-    $player.add_MediaEnded({ $state.ended = $true }.GetNewClosure())
-    $player.add_MediaFailed({ param($from, $info) $state.failure = $info.ErrorException }.GetNewClosure())
-    if (Test-StopRequested) { return }
-    $player.Volume = 1
-    $player.Open([System.Uri]::new($file))
-    $player.Play()
-    while (-not $state.ended -and $null -eq $state.failure) {
-      Start-Sleep -Milliseconds 5
-      Receive-MediaEvents
-      if ($state.opened -and -not $started) {
-        $started = $true
-        Write-Message 'started'
+    $wav = [System.IO.BinaryReader]::new($stream)
+    $head = $wav.ReadBytes(12)
+    if ($head.Length -lt 12 -or $ascii.GetString($head, 0, 4) -ne 'RIFF' -or $ascii.GetString($head, 8, 4) -ne 'WAVE') {
+      throw [System.IO.InvalidDataException]::new()
+    }
+    $riffEnd = 8 + [long][BitConverter]::ToUInt32($head, 4)
+    $byteRate = [long]0
+    while ($stream.Position + 8 -le $stream.Length) {
+      $id = $ascii.GetString($wav.ReadBytes(4))
+      $size = [long]$wav.ReadUInt32()
+      $start = $stream.Position
+      if ($start + $size -gt $riffEnd) { throw [System.IO.InvalidDataException]::new() }
+      if ($id -eq 'fmt ') {
+        if ($size -lt 16) { throw [System.IO.InvalidDataException]::new() }
+        $format = $wav.ReadUInt16()
+        if ($format -ne 1 -and $format -ne 2 -and $format -ne 3) { throw [System.NotSupportedException]::new() }
+        [void]$wav.ReadUInt16()
+        [void]$wav.ReadUInt32()
+        $byteRate = [long]$wav.ReadUInt32()
+      } elseif ($id -eq 'data') {
+        if ($byteRate -le 0) { throw [System.IO.InvalidDataException]::new() }
+        $available = [Math]::Min($size, $stream.Length - $start)
+        return [long][Math]::Ceiling($available * 1000.0 / $byteRate)
       }
-      if (Test-StopRequested) { return }
+      $stream.Position = $start + $size + ($size % 2)
+    }
+    throw [System.IO.InvalidDataException]::new()
+  } finally {
+    $stream.Dispose()
+  }
+}
+
+function Invoke-Play($file) {
+  $failure = $null
+  try {
+    $playMs = (Get-WavMilliseconds $file) + $tailMarginMs
+    $player.SoundLocation = $file
+    $player.Load()
+    if (Test-StopRequested) { return }
+    Write-Message 'started'
+    $player.Play()
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($clock.ElapsedMilliseconds -lt $playMs) {
+      Start-Sleep -Milliseconds 5
+      if (Test-StopRequested) {
+        $player.Stop()
+        return
+      }
     }
   } catch {
-    $state.failure = $_.Exception.GetBaseException()
-  } finally {
-    $player.Stop()
-    $player.Close()
+    $failure = $_.Exception.GetBaseException()
   }
-  if ($null -eq $state.failure) { Write-Message 'played' }
-  else { Write-Message ('failed {0} 0x{1:X8}' -f $state.failure.GetType().Name, $state.failure.HResult) }
+  if ($null -eq $failure) {
+    Write-Message 'played'
+  } else {
+    Write-Message ('failed {0} 0x{1:X8}' -f $failure.GetType().Name, $failure.HResult)
+  }
 }
 
 $read = $reader.ReadLineAsync()
 Write-Message 'ready'
 while ($null -ne ($line = $read.Result)) {
   $read = $reader.ReadLineAsync()
-  if ($line -eq 'stop') { Write-Message 'stopped' }
-  elseif ($line -ne '') { Invoke-Play $line }
+  if ($line -eq 'stop') {
+    Write-Message 'stopped'
+  } elseif ($line -ne '') {
+    Invoke-Play $line
+  }
 }
 `;
 

@@ -6,8 +6,9 @@
  * 取っておく（次からは落とさずに鳴らす）。焦点の近くの声を、裏で落としておくことはしない。
  *
  *   isPlayableSample(url, platform)  その OS で鳴らせる音声か（url が null なら false）。鳴らすのは、先に起動しておいた再生のプロセス
- *                                    （lib/wav-player.js）で、Mac は AVAudioPlayer なので WAV も m4a も鳴らせる。Windows は MediaPlayer で、
- *                                    m4a は、実機で確かめるまで（#80）、音声のないものと同じに扱う（#68 で決めた）
+ *                                    （lib/wav-player.js）で、Mac は AVAudioPlayer なので WAV も m4a も鳴らせる。Windows は
+ *                                    System.Media.SoundPlayer なので WAV だけ。Windows の m4a は、実機で確かめるまで（#80）、
+ *                                    音声のないものと同じに扱う（#68 で決めた）
  *   new SampleAudio(hubDir)  hubDir（lib/paths.js の getHubDir()）の下の samples/ に取っておく
  *     has(url)   落として取ってあるか（すぐに鳴らせるか）
  *     file(url)  取ってある音声のパス。なければ落として取っておく（同じ URL を落としている途中なら、それを待つ）。
