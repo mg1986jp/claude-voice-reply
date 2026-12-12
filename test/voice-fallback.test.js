@@ -30,7 +30,7 @@ test('画面を開けない理由（Claude Code の版、組織の設定）を�
     hookSpecificOutput: {
       hookEventName: 'UserPromptExpansion',
       additionalContext:
-        '声を選ぶ画面: Claude Code v2.1.337 以上が要る (claude update で新しくする、新しくしても開けないときは組織の設定で mod が止められている)',
+        "Voice picker: requires Claude Code v2.1.339 or later - run claude update. If it still won't open, your organization may have disabled mods.",
     },
   });
   // mod を読み込むが機能が足りない版で、mod が返す 1 行と同じ
