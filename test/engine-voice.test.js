@@ -235,7 +235,7 @@ test('1 文目を鳴らしたあと、2 文目を osascript が読み込めな�
   assert.deepEqual(listDir(env.audioDir), []);
 });
 
-test('鳴らしている途中で kill() すると、osascript を SIGKILL で止め、作りかけの次の文の要求を取りやめて STOPPED', async (t) => {
+test('鳴らしている途中で kill() すると、osascript に stop と書いて音を止め、作りかけの次の文の要求を取りやめて STOPPED。osascript は強制終了せず、標準入力を閉じて終わらせる', async (t) => {
   const env = await setup(t, { plan: { '/synthesis': { 2: hold } } });
   const held = [];
   useOsascript(holdPlaying(held));
@@ -245,7 +245,10 @@ test('鳴らしている途中で kill() すると、osascript を SIGKILL で�
   env.voice.kill();
 
   assert.equal(await speaking, SpeakOutcome.STOPPED);
-  assert.deepEqual(held[0].child.kills, ['SIGKILL']);
+  const [{ file, child }] = held;
+  assert.equal(child.input, `${file}\nstop\n`);
+  await h.waitFor(() => child.exitCode === 0, 5000, 'osascript が自分で終わる');
+  assert.deepEqual(child.kills, []);
   await h.waitFor(() => env.engine.aborted.length === 1, 5000, 'エンジンに、要求の取りやめが届く');
   assert.deepEqual(env.engine.aborted.map(({ path: target, n }) => [target, n]), [['/synthesis', 2]]);
   assert.deepEqual(listDir(env.audioDir), []);
@@ -270,12 +273,12 @@ test('エンジンの応えを待っている間に kill() すると、その要
   }
 });
 
-test('kill() してから speak() すると、エンジンに問い合わせずに STOPPED（起動した osascript はすぐに止め、WAV は渡さない）', async (t) => {
+test('kill() してから speak() すると、エンジンに問い合わせず、osascript も起動せずに STOPPED', async (t) => {
   const env = await setup(t);
   env.voice.kill();
   assert.equal(await env.voice.speak('読みます。'), SpeakOutcome.STOPPED);
   assert.deepEqual(env.engine.requests, []);
-  assert.deepEqual(fake.spawned.map((child) => [child.command, child.kills, child.input]), [['osascript', ['SIGKILL'], '']]);
+  assert.deepEqual(fake.spawned, []);
 });
 
 test('次の文に取りかかるとき（onSegment の中）に kill() すると、もうできていたその文の WAV を消して STOPPED', async (t) => {
@@ -1036,27 +1039,92 @@ test('isLoaded() は、使うスタイルの声のモデルを、エンジンが
   assert.equal(await closed.isLoaded(), null, '応答しない');
 });
 
-test('takePlayer を渡すと、読むたびに、そこから再生のプロセスを 1 つ受け取って鳴らし、読み終えたら閉じる', async (t) => {
-  const env = await setupPreview(t);
-  const players = [];
-  const takePlayer = () => {
-    const player = { files: [], closed: 0, stopped: 0 };
-    player.play = async (file) => {
-      player.files.push(fs.readFileSync(file, 'utf8'));
-      return { played: true, started: true };
-    };
-    player.stop = () => {
-      player.stopped += 1;
-    };
-    player.close = () => {
-      player.closed += 1;
-    };
-    players.push(player);
+/**
+ * 偽の再生のプロセス 1 つを使い回す players（声を選ぶ画面の係では lib/spare-players.js）。返すもの:
+ *   player  { files（鳴らした WAV の中身）, stops（stop() の回数）, closes（close() の回数） }。play() は playAs(player) の結果で応える
+ *   calls   take() と giveBack() を、呼ばれた順に: [名前, 返されたプロセス（take は null）]
+ */
+function sharedPlayers(playAs) {
+  const calls = [];
+  const player = { files: [], stops: 0, closes: 0, onStop: () => {} };
+  player.play = async (file) => {
+    player.files.push(fs.readFileSync(file, 'utf8'));
+    return playAs(player);
+  };
+  player.stop = () => {
+    player.stops += 1;
+    player.onStop();
+  };
+  player.close = () => {
+    player.closes += 1;
+  };
+  const take = () => {
+    calls.push(['take', null]);
     return player;
   };
-  assert.equal(await env.make({ takePlayer }).speak(PREVIEW_TEXT), SpeakOutcome.FINISHED);
-  assert.deepEqual(players.map(({ files, closed, stopped }) => [files, closed, stopped]), [[[`WAV:${FIRST_SENTENCE}`, 'WAV:よろしくお願いします。'], 1, 0]]);
-  assert.equal(fake.spawned.length, 0, '自分では起動しない');
+  return { player, calls, take, giveBack: (returned) => calls.push(['giveBack', returned]) };
+}
+
+test('players を渡すと、読むたびに、そこから再生のプロセスを受け取って鳴らし、読み終えたとき、止められたとき、失敗したときに、終わらせずに返す。読む前に止められた声は、受け取らない', async (t) => {
+  const PLAYED = async () => ({ played: true, started: true });
+  const untilStopped = (player) => new Promise((resolve) => {
+    player.onStop = () => resolve({ played: false, started: true });
+  });
+  const BOTH_SENTENCES = [`WAV:${FIRST_SENTENCE}`, 'WAV:よろしくお願いします。'];
+  // [説明, plan, 鳴らし方, 読ませ方（(声, プロセス) => speak() の結果）, 結果, 鳴らした WAV, stop() の回数, 受け取って返したか]
+  const cases = [
+    ['読み終えた', {}, PLAYED, (voice) => voice.speak(PREVIEW_TEXT), SpeakOutcome.FINISHED, BOTH_SENTENCES, 0, true],
+    [
+      '鳴らしている途中に止めた',
+      {},
+      untilStopped,
+      async (voice, player) => {
+        const speaking = voice.speak(PREVIEW_TEXT);
+        await h.waitFor(() => player.files.length === 1, 5000, '1 文目を鳴らし始める');
+        voice.kill();
+        return speaking;
+      },
+      SpeakOutcome.STOPPED,
+      BOTH_SENTENCES.slice(0, 1),
+      1,
+      true,
+    ],
+    ['1 文目を作れない', { '/synthesis': { 1: fail(500) } }, PLAYED, (voice) => voice.speak(PREVIEW_TEXT), SpeakOutcome.FAILED_BEFORE_START, [], 0, true],
+    [
+      '読む前に止めた',
+      {},
+      PLAYED,
+      (voice) => {
+        voice.kill();
+        return voice.speak(PREVIEW_TEXT);
+      },
+      SpeakOutcome.STOPPED,
+      [],
+      0,
+      false,
+    ],
+  ];
+  for (const [label, plan, playAs, read, outcome, files, stops, taken] of cases) {
+    const env = await setupPreview(t, { plan });
+    const players = sharedPlayers(playAs);
+    const voice = env.make({ players });
+    assert.equal(await read(voice, players.player), outcome, label);
+    assert.deepEqual(players.calls, h.lookup({ true: [['take', null], ['giveBack', players.player]] }, String(taken), []), `${label}: 受け取ったプロセスを返す`);
+    voice.kill();
+    assert.deepEqual([players.player.files, players.player.stops, players.player.closes], [files, stops, 0], `${label}: 終わらせない。返したあとの kill() では、プロセスに触らない`);
+    assert.equal(fake.spawned.length, 0, `${label}: 自分では起動しない`);
+  }
+});
+
+test('players を渡さなければ、読むたびに再生のプロセスを起動し、読み終えたら、標準入力を閉じて終わらせる', async (t) => {
+  const env = await setup(t);
+  for (const count of [1, 2]) {
+    assert.equal(await env.voice.speak('一文目です。二文目です。'), SpeakOutcome.FINISHED);
+    assert.equal(fake.spawned.length, count, `${count} 回目: 文の数によらず、1 つ起動する`);
+    const child = fake.spawned.at(-1);
+    await h.waitFor(() => child.exitCode === 0, 5000, `${count} 回目: 標準入力を閉じられて、自分で終わる`);
+    assert.deepEqual(child.kills, [], `${count} 回目: 強制終了しない`);
+  }
 });
 
 test('activity を渡すと、作ったときに begin() し、最後の文を作り終えたときに 1 回だけ end() する（前の文を鳴らしている途中でも、鳴らし終えるのを待たない）', async (t) => {

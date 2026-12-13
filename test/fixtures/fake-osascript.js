@@ -1,21 +1,26 @@
 /**
- * テスト用の偽の osascript（Mac の再生のプロセス。scripts/lib/wav-player.js の OsascriptPlayer が起動するもの）
+ * テスト用の偽の osascript（Mac の再生のプロセス。scripts/lib/wav-player.js の PersistentPlayer が起動するもの）
  *
- * 偽の子プロセス（fake-spawn.js の FakeChild）に、本物の再生のスクリプト（MAC_PLAY_SCRIPT）と同じ受け答えをさせる。
+ * 偽の子プロセス（fake-spawn.js の FakeChild）に、本物の再生のスクリプト（MAC_PLAY_SCRIPT）と同じ受け答えをさせる（やり取りの決まりは、
+ * wav-player.js の頭の説明。Windows の PowerShell も同じ決まりなので、Windows の鳴らし方のテストでも使う）。
  * 本物と同じく、ready と書いてから標準入力を読む（ready を書かないときは、標準入力を読まずに固まる）。
  *
- *   runOsascript(child, { ready, onFile })
+ *   runOsascript(child, { ready, onFile, onStop })
  *     ready   起動したら ready と書くか（初期値 true）。false なら何も書かず、標準入力も読まずに固まる（ready を待つ上限を確かめるため）
  *     onFile  WAV のパスを 1 行読むたびに onFile(file, child) を呼び、返した応え方（下の表）で応える。初期値は、いつも PLAY
- *   標準入力が閉じられたら（close()）、読んだ行に応えてから終わる（終了コード 0）。止められていれば、何もしない
+ *     onStop  stop を 1 行読むたびに呼ぶ応え方（下の表）。初期値は STOPPED
+ *   標準入力が閉じられたら（close()）、読んだ行に応えてから終わる（終了コード 0）。もう終わっていれば、何もしない
  *
- * 応え方（onFile が返すもの。どれも (child) => void）:
+ * WAV への応え方（onFile が返すもの。どれも (child) => void）:
  *   PLAY               started と played を書く（最後まで鳴らした）
  *   FAIL               failed と書く（読み込めない。何も鳴らさず、次の行を待つ）
- *   HOLD               started だけを書き、鳴らし続ける（テストが finishPlaying(child) を呼ぶか、止めるまで）
- *   SILENT             何も書かない（テストが child.stdout に書くか、失敗させるまで）
+ *   HOLD               started だけを書き、鳴らし続ける（テストが finishPlaying(child) を呼ぶか、stop で止めるまで）
+ *   SILENT             何も書かない（テストが child.stdout に書くか、失敗させるまで）。onStop に渡すと、stop に答えない（固まった）
  *   EXIT_BEFORE_START  何も書かずに終わる（終了コード 1）
  *   EXIT_AFTER_START   started を書いてから終わる（終了コード 1。鳴らしている途中で終わった）
+ * stop への応え方（onStop に渡すもの。どれも (child) => void）:
+ *   STOPPED              stopped と書く（鳴らしている音を止めた。鳴らしていなくても書く）
+ *   PLAYED_THEN_STOPPED  played と stopped を書く（stop を読む前に、鳴らし終えていた）
  *
  *   writeLines(child, ...lines)  偽の osascript の標準出力に、1 行ずつ書く
  *   finishPlaying(child)         HOLD で鳴らしている WAV を鳴らし終えたことにする（played と書く）
@@ -24,6 +29,8 @@
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く）。
  */
 'use strict';
+
+const { lookup } = require('../helpers');
 
 /** FAIL が書く行（本物の osascript が、ないファイルを渡されたときに書くもの） */
 const FAILED_LINE = "failed NSOSStatusErrorDomain 'wht?'";
@@ -43,6 +50,8 @@ const EXIT_AFTER_START = (child) => {
   writeLines(child, 'started');
   setImmediate(() => finishIfRunning(child, 1));
 };
+const STOPPED = (child) => writeLines(child, 'stopped');
+const PLAYED_THEN_STOPPED = (child) => writeLines(child, 'played', 'stopped');
 
 /** ready を書くか: true なら、spawn() から戻ったあとに ready と書いてから読み始める。false なら、いつまでも読み始めない */
 const READY = {
@@ -53,18 +62,18 @@ const READY = {
   false: () => {},
 };
 
-function runOsascript(child, { ready = true, onFile = () => PLAY } = {}) {
+function runOsascript(child, { ready = true, onFile = () => PLAY, onStop = STOPPED } = {}) {
   const reading = new Promise((startReading) => READY[String(ready)](child, startReading));
   let pending = '';
   child.on('input', (text) => {
     const lines = (pending + text).split('\n');
     pending = lines.pop();
-    for (const file of lines) reading.then(() => onFile(file, child)(child));
+    for (const line of lines) reading.then(() => lookup({ stop: () => onStop }, line, () => onFile(line, child))()(child));
   });
   child.once('input-end', () => reading.then(() => setImmediate(() => finishIfRunning(child, 0))));
 }
 
 module.exports = {
   runOsascript, writeLines, finishPlaying, FAILED_LINE,
-  PLAY, FAIL, HOLD, SILENT, EXIT_BEFORE_START, EXIT_AFTER_START,
+  PLAY, FAIL, HOLD, SILENT, EXIT_BEFORE_START, EXIT_AFTER_START, STOPPED, PLAYED_THEN_STOPPED,
 };

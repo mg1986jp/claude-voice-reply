@@ -1,10 +1,10 @@
 /**
- * 再生のプロセスの控え（scripts/lib/spare-players.js）のテスト: 控えの数、渡す順、代わりの起動、閉じたあと、対応していない OS、
- * 初期の作り方（Mac では音の装置を 60 秒つかむ。Windows ではつかまない）
+ * 試し聞きで使い回す再生のプロセス（scripts/lib/spare-players.js）のテスト: 1 つだけ起動して使い回す、終わっていたら起動し直す、閉じたあと、
+ * 対応していない OS、初期の作り方
  *   npm test
  *
- * 控えは、このテストの偽物（作った順の番号と、閉じたか）にする。初期の作り方は、child_process.spawn を偽物（test/fixtures/fake-spawn.js）に
- * 差し替えてから読み込んで確かめるので、本物の再生のプロセスは起動しない。
+ * 再生のプロセスは、このテストの偽物（作った順の番号と、閉じた回数）にする。初期の作り方は、child_process.spawn を偽物
+ * （test/fixtures/fake-spawn.js）に差し替えてから読み込んで確かめるので、本物の再生のプロセスは起動しない。
  *
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く）。
  */
@@ -18,13 +18,14 @@ const fake = require('./fixtures/fake-spawn').install();
 const { SparePlayers } = require('../scripts/lib/spare-players');
 const { WIN_POWERSHELL } = require('../scripts/lib/windows');
 
-/** 偽の控えを作る。made に、作った順に入る（usable を false にすると、終わった控えになる） */
+/** 偽の再生のプロセスを作る。made に、作った順に入る（usable を false にすると、終わったプロセスになる。close() でも終わる） */
 function fakeCreate() {
   const made = [];
   const create = () => {
-    const player = { id: made.length + 1, closed: false, usable: true };
+    const player = { id: made.length + 1, closes: 0, usable: true };
     player.close = () => {
-      player.closed = true;
+      player.closes += 1;
+      player.usable = false;
     };
     made.push(player);
     return player;
@@ -32,53 +33,64 @@ function fakeCreate() {
   return { made, create };
 }
 
-test('fill() は控えを 2 つ起動し、2 つあれば起動しない', () => {
+test('fill() は再生のプロセスを 1 つだけ起動する。作っただけでは起動せず、鳴らせるプロセスがあれば、もう起動しない', () => {
   const { made, create } = fakeCreate();
   const spares = new SparePlayers(create);
   assert.equal(made.length, 0, '作っただけでは起動しない');
   spares.fill();
   spares.fill();
-  assert.deepEqual(made.map(({ id }) => id), [1, 2]);
+  assert.equal(made.length, 1);
 });
 
-test('take() は一番先に起動した控えを渡し、代わりを起動する。控えがなければ、その場で起動して渡し、そのあと控えを 2 つにする', () => {
+test('take() は、いつも同じプロセスを渡す（まだなければ、起動してから）。giveBack() で返したあとも、終わらせずに使い回す', () => {
   const { made, create } = fakeCreate();
   const spares = new SparePlayers(create);
-  assert.equal(spares.take().id, 1, '控えがないので、その場で起動したもの');
-  assert.equal(made.length, 3, 'その場の 1 つと、控えの 2 つ');
-  assert.equal(spares.take().id, 2, '一番先に起動した控え');
-  assert.equal(spares.take().id, 3);
-  assert.equal(made.length, 5, '渡すたびに代わりを起動する');
-  assert.equal(made.some(({ closed }) => closed), false, '渡したものも、控えも、閉じない');
+  for (const turn of ['1 回目（fill() の前）', '2 回目', '3 回目']) {
+    const player = spares.take();
+    assert.equal(player.id, 1, turn);
+    spares.giveBack(player);
+  }
+  assert.deepEqual(made.map(({ id, closes }) => [id, closes]), [[1, 0]], '1 つだけ起動し、閉じない');
 });
 
-test('take() は、終わった控え（起動に失敗した、ready を待ちきれずに止めた）を閉じて捨て、使える控えを渡す。使える控えがなければ、その場で起動して渡す', () => {
-  const { made, create } = fakeCreate();
-  const spares = new SparePlayers(create);
-  spares.fill();
-  made[0].usable = false;
-  assert.equal(spares.take().id, 2, '終わった 1 つ目を飛ばす');
-  assert.deepEqual(made.map(({ id, closed }) => [id, closed]), [[1, true], [2, false], [3, false], [4, false]], '終わった控えは閉じ、代わりを 2 つにする');
-  made[2].usable = false;
-  made[3].usable = false;
-  assert.equal(spares.take().id, 5, '使える控えがないので、その場で起動したもの');
-  assert.deepEqual(made.slice(2).map(({ id, closed }) => [id, closed]), [[3, true], [4, true], [5, false], [6, false], [7, false]]);
+test('プロセスが終わっていたら（起動に失敗した、固まって強制終了した）、fill() と take() と giveBack() のどれでも、起動し直す', () => {
+  // [説明, 起動し直すもの]
+  const cases = [
+    ['fill()', (spares) => spares.fill()],
+    ['take()', (spares) => spares.take()],
+    ['giveBack()', (spares) => spares.giveBack()],
+  ];
+  for (const [label, restart] of cases) {
+    const { made, create } = fakeCreate();
+    const spares = new SparePlayers(create);
+    spares.take().usable = false;
+    assert.equal(made.length, 1, `${label}: 終わっても、すぐには起動しない`);
+    restart(spares);
+    assert.equal(made.length, 2, `${label}: 起動し直す`);
+    assert.equal(spares.take().id, 2, `${label}: そのあとは、起動し直したものを使い回す`);
+    assert.equal(made.length, 2, `${label}: もう起動しない`);
+  }
 });
 
-test('close() は控えを全部閉じる（渡したものは、受け取った側が閉じる）。そのあとは控えを起動せず、take() はその場で起動して渡す', () => {
+test('close() は、プロセスを終わらせる（受け取ったままの声があっても）。このあとは起動せず、take() は終わらせたものを渡す。起動する前に close() したら、take() は null', () => {
   const { made, create } = fakeCreate();
   const spares = new SparePlayers(create);
   const taken = spares.take();
   spares.close();
-  assert.deepEqual(made.map(({ id, closed }) => [id, closed]), [[1, false], [2, true], [3, true]]);
+  assert.equal(taken.closes, 1);
+  spares.giveBack(taken);
   spares.fill();
-  assert.equal(made.length, 3, 'fill() は何もしない');
-  assert.equal(spares.take().id, 4, 'その場で起動したもの');
-  assert.equal(made.length, 4, '代わりは起動しない');
-  assert.equal(taken.closed, false);
+  assert.equal(spares.take(), taken, '終わらせたもの（play() は、鳴らさずに終わる）');
+  assert.equal(made.length, 1, '起動しない');
+
+  const unused = fakeCreate();
+  const neverFilled = new SparePlayers(unused.create);
+  neverFilled.close();
+  assert.equal(neverFilled.take(), null);
+  assert.equal(unused.made.length, 0, '起動する前に閉じた');
 });
 
-test('対応していない OS（作り方が null を返す）では、控えも渡すものも null で、close() は何もしない', () => {
+test('対応していない OS（作り方が null を返す）では、渡すものも null で、close() は何もしない', () => {
   const spares = new SparePlayers(() => null);
   spares.fill();
   assert.equal(spares.take(), null);
@@ -86,26 +98,27 @@ test('対応していない OS（作り方が null を返す）では、控え�
   assert.equal(spares.take(), null);
 });
 
-test('初期の作り方: Mac では、起動してから 60 秒、音の装置をつかむ再生のプロセス。Windows では、つかまない再生のプロセス。ほかの OS では null', async (t) => {
+test('初期の作り方は、その OS の再生のプロセス（createWavPlayer()）。ほかの OS では null', async (t) => {
   const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
   t.after(() => Object.defineProperty(process, 'platform', realPlatform));
-  // [OS, 起動するコマンド, 音の装置をつかむ時間（60000）を、再生のスクリプトに渡すか]
+  // [OS, 起動するコマンド]
   const cases = [
-    ['darwin', 'osascript', true],
-    ['win32', WIN_POWERSHELL, false],
+    ['darwin', 'osascript'],
+    ['win32', WIN_POWERSHELL],
   ];
-  for (const [platform, command, holds] of cases) {
+  for (const [platform, command] of cases) {
     Object.defineProperty(process, 'platform', { value: platform });
     fake.spawned.length = 0;
     const spares = new SparePlayers();
     spares.fill();
-    assert.deepEqual(fake.spawned.map((child) => [child.command, child.args.includes('60000')]), [[command, holds], [command, holds]], platform);
-    const ended = fake.spawned.map((child) => once(child, 'input-end'));
+    assert.deepEqual(fake.spawned.map((child) => child.command), [command], platform);
+    const [child] = fake.spawned;
+    const ended = once(child, 'input-end');
     spares.close();
     // 標準入力を閉じる（再生のプロセスは、閉じられたら終わる）
-    await Promise.all(ended);
+    await ended;
     // 終わったことにして、ready を待つタイマーを止める
-    for (const child of fake.spawned) child.finish(0, null);
+    child.finish(0, null);
   }
   Object.defineProperty(process, 'platform', { value: 'linux' });
   const spares = new SparePlayers();

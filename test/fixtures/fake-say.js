@@ -7,7 +7,7 @@
  *   <PID>.killed   途中で止められた
  *
  * AivisSpeech の音を鳴らす osascript も偽物（fake-osascript.js）にする。鳴らした WAV の中身を、鳴らした順に 1 行ずつ <PID>.osascript に書き、
- * FAKE_VOICE_MS ミリ秒で鳴らし終えたことにする（止められたら、そこで終わる）。
+ * FAKE_VOICE_MS ミリ秒で鳴らし終えたことにする（stop で止められたら、そこで鳴らすのをやめる）。
  *
  * ターミナルでのコピーを見張る osascript（scripts/lib/terminal-copy-watcher.js）も偽物にする。どちらの osascript かは、
  * 渡されたスクリプト（最後の引数）で分ける（クリップボードを読む NSPasteboard があれば見張り）。偽の見張りは、起動したら
@@ -43,7 +43,7 @@ const { EventEmitter } = require('node:events');
 const { Writable } = require('node:stream');
 const speechLimit = require('../../scripts/lib/speech-limit');
 const { FakeChild } = require('./fake-spawn');
-const { runOsascript, writeLines, finishPlaying } = require('./fake-osascript');
+const { runOsascript, writeLines, finishPlaying, STOPPED } = require('./fake-osascript');
 
 Object.defineProperty(process, 'platform', { value: 'darwin' });
 const dir = process.env.FAKE_VOICE_DIR;
@@ -133,24 +133,28 @@ function fakeSay() {
 }
 
 /**
- * 偽の osascript の応え方: started と書き、FAKE_VOICE_MS ミリ秒で played と書く（止められたら書かない）。
+ * 偽の osascript（AivisSpeech の音）。鳴らした WAV の中身を <PID>.osascript に書き足して started と書き、FAKE_VOICE_MS ミリ秒で played と書く
+ * （stop で止められたら、代わりに stopped と書く）。
  * 待つタイマーは本物の setTimeout で作る（speak.js のタイマーとして <PID>.timers に書かないため）
  */
-const playForDuration = (child) => {
-  writeLines(child, 'started');
-  const timer = realSetTimeout(() => finishPlaying(child), duration);
-  child.once('close', () => clearTimeout(timer));
-};
-
-/** 偽の osascript（AivisSpeech の音）。鳴らした WAV の中身を <PID>.osascript に書き足し、FAKE_VOICE_MS ミリ秒で鳴らし終えたことにする */
 function fakeOsascript(args) {
   const child = new FakeChild('osascript', args, {});
+  let timer;
+  const playForDuration = () => {
+    writeLines(child, 'started');
+    timer = realSetTimeout(() => finishPlaying(child), duration);
+  };
   runOsascript(child, {
     onFile: (file) => {
       fs.appendFileSync(path.join(dir, `${process.pid}.osascript`), `${fs.readFileSync(file, 'utf8')}\n`);
       return playForDuration;
     },
+    onStop: () => {
+      clearTimeout(timer);
+      STOPPED(child);
+    },
   });
+  child.once('close', () => clearTimeout(timer));
   return child;
 }
 
