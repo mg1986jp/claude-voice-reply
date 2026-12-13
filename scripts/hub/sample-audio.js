@@ -5,10 +5,10 @@
  * キーが要るので使わない。#68 で決めた）。音声は、声を選ぶ画面で、その行に焦点が来て鳴らすときだけ落とし、URL ごとに 1 回だけ落として
  * 取っておく（次からは落とさずに鳴らす）。焦点の近くの声を、裏で落としておくことはしない。
  *
- *   isPlayableSample(url, platform)  その OS で鳴らせる音声か（url が null なら false）。鳴らすのは、先に起動しておいた再生のプロセス
- *                                    （lib/wav-player.js）で、Mac は AVAudioPlayer なので WAV も m4a も鳴らせる。Windows は
- *                                    waveOut なので WAV だけ。Windows の m4a は、#80 で別の鳴らし方を確かめるまで、
- *                                    音声のないものと同じに扱う（#68 で決めた）
+ *   isPlayableSample(url, canPlayM4a)  この PC で鳴らせる音声か（url が null なら false）。鳴らすのは、先に起動しておいた再生のプロセス
+ *                                    （lib/wav-player.js）で、WAV は、いつも鳴らせる。m4a を鳴らせるか（canPlayM4a）は、再生のプロセスが
+ *                                    答える（Mac は、いつも鳴らせる。Windows は、N エディションなどで Media Feature Pack がないと鳴らせない）。
+ *                                    鳴らせない m4a は、音声のないものと同じに扱う（#68、#80 で決めた）
  *   new SampleAudio(hubDir)  hubDir（lib/paths.js の getHubDir()）の下の samples/ に取っておく
  *     has(url)   落として取ってあるか（すぐに鳴らせるか）
  *     file(url)  取ってある音声のパス。なければ落として取っておく（同じ URL を落としている途中なら、それを待つ）。
@@ -21,11 +21,6 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-/** OS ごとに、鳴らせる音声の拡張子 */
-const PLAYABLE_EXTENSIONS = {
-  darwin: ['.wav', '.m4a'],
-  win32: ['.wav'],
-};
 /** 取っておくフォルダ（hubDir の下） */
 const SAMPLE_DIR = 'samples';
 /** 1 つの音声を落とすのを待つ上限 */
@@ -33,7 +28,7 @@ const DOWNLOAD_TIMEOUT_MS = 15 * 1000;
 /** 1 つの音声の大きさの上限（試し聞きの音声は数百 KB。これを超えるものは落とさない） */
 const MAX_BYTES = 20 * 1024 * 1024;
 
-/** URL の拡張子（小文字。クエリは見ない）。URL として読めなければ空 */
+/** URL の拡張子（小文字。クエリは見ない）。URL として読めなければ（null のときも）空 */
 function extensionOf(url) {
   try {
     return path.extname(new URL(url).pathname).toLowerCase();
@@ -57,9 +52,10 @@ async function readLimited(response) {
   return Buffer.concat(chunks, bytes);
 }
 
-/** その OS で鳴らせる音声か（ファイルの頭の説明） */
-function isPlayableSample(url, platform) {
-  return url !== null && (PLAYABLE_EXTENSIONS[platform] ?? []).includes(extensionOf(url));
+/** この PC で鳴らせる音声か（ファイルの頭の説明） */
+function isPlayableSample(url, canPlayM4a) {
+  const extension = extensionOf(url);
+  return extension === '.wav' || (extension === '.m4a' && canPlayM4a);
 }
 
 /** 試し聞きの音声を、落として取っておくもの（ファイルの頭の説明） */

@@ -28,7 +28,7 @@ export type PickerCurrent = {
   osVoice?: string | null
 }
 
-/** AivisHub の声のスタイル。id は、その声の styles の中の番号。hasSample は、この OS で鳴らせる試し聞きの音声があるか */
+/** AivisHub の声のスタイル。id は、その声の styles の中の番号。hasSample は、この PC で鳴らせる試し聞きの音声があるか */
 export type PickerHubStyle = { id: number; name: string; hasSample: boolean }
 
 /**
