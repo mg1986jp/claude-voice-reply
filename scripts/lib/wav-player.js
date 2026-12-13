@@ -221,7 +221,8 @@ const WIN_READY_TIMEOUT_MS = 15 * 1000;
  * - WAV でない、読めない、waveOut が鳴らせない形式のときは、鳴らさずに failed と書く。started は、waveOutWrite() で音を渡したあとに書く。
  *   ファイルが途中で切れていれば、ある分だけ鳴らす
  * - PCM でない形式は、あとに続く説明の長さ（cbSize）が、ファイルにある分に収まっているかも確かめる。waveOutOpen() は cbSize を信じて読むので、
- *   足りないまま渡すと、形式の外のメモリまで読まれることがあるため。16 バイトの PCM は cbSize を持たないので、そのまま受け入れる
+ *   足りないまま渡すと、形式の外のメモリまで読まれることがあるため。形式が 16 バイトの WAV（PCM のほか、IEEE float にもある）は cbSize を
+ *   持たないので、確かめずに受け入れる（足りない分を 0 で埋めるので、cbSize は 0 になり、追加の説明はないものとして読まれる）
  * - 後始末（waveOutReset()、waveOutUnprepareHeader()、waveOutClose()）のどれかに失敗したら、failed と、失敗した関数の名前と番号を書いて、
  *   プロセスを終わらせる（終了コード 1）。OS がまだ WAV のメモリを使っているかもしれないので、片付けずに終わる（片付けると、使っている途中の
  *   メモリを壊す）。開いたままの装置を抱えて次を鳴らすこともない。プロセスが終わればどちらも OS が片付け、次に鳴らすときに起動し直す
@@ -301,12 +302,12 @@ function Read-Wav($file) {
     $available = [Math]::Min($size, $bytes.Length - $start)
     if ($id -eq 'fmt ') {
       if ($available -lt 16) { throw [System.IO.InvalidDataException]::new() }
-      # PCM（1）でない形式は、18 バイトのあとに cbSize バイトの説明が続く。その分がそろっていなければ、渡さない
-      if ([BitConverter]::ToUInt16($bytes, $start) -ne 1 -and
-          ($available -lt 18 -or [BitConverter]::ToUInt16($bytes, $start + 16) -gt ($available - 18))) {
+      # PCM（1）でない形式で、cbSize まで（18 バイト）あれば、そのあとに cbSize バイトの説明が続く。その分がそろっていなければ、渡さない
+      if ([BitConverter]::ToUInt16($bytes, $start) -ne 1 -and $available -ge 18 -and
+          [BitConverter]::ToUInt16($bytes, $start + 16) -gt ($available - 18)) {
         throw [System.IO.InvalidDataException]::new()
       }
-      # WAVEFORMATEX の大きさ（18 バイト）に足りないときは、0 で埋める
+      # WAVEFORMATEX の大きさ（18 バイト）に足りないときは、0 で埋める（cbSize が 0 になり、追加の説明はないものとして読まれる）
       $format = [byte[]]::new([Math]::Max(18, $available))
       [Array]::Copy($bytes, $start, $format, 0, $available)
     } elseif ($id -eq 'data') {

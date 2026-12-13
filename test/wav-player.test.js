@@ -386,9 +386,11 @@ test('Windows の再生のスクリプト: 鳴らす手順と、行を読むル�
   const cases = [
     ['形式を確かめる', script.slice(script.indexOf("if ($id -eq 'fmt ') {"), script.indexOf("} elseif ($id -eq 'data') {")), [
       'if ($available -lt 16) { throw',
-      'if ([BitConverter]::ToUInt16($bytes, $start) -ne 1 -and', // PCM（1）は、16 バイトのまま受け入れる
-      '($available -lt 18 -or [BitConverter]::ToUInt16($bytes, $start + 16) -gt ($available - 18))) {', // cbSize の分がそろっているか
+      // PCM（1）でなく、cbSize まであるときだけ、cbSize の分がそろっているかを見る（16 バイトの IEEE float は受け入れる）
+      'if ([BitConverter]::ToUInt16($bytes, $start) -ne 1 -and $available -ge 18 -and',
+      '[BitConverter]::ToUInt16($bytes, $start + 16) -gt ($available - 18)) {',
       'throw [System.IO.InvalidDataException]::new()',
+      '$format = [byte[]]::new([Math]::Max(18, $available))', // 足りない分は 0 で埋める（cbSize が 0 になる）
       '[Array]::Copy($bytes, $start, $format, 0, $available)',
     ]],
     ['後始末に失敗したとき', script.slice(script.indexOf('function Assert-Cleanup'), script.indexOf('function Invoke-Play')), [
