@@ -29,10 +29,12 @@
  *   短い間に続くと、それが積み重なって、Mac 全体の音が途切れ、coreaudiod の CPU が上がったままになる（#82。2026-12-12 に、
  *   試し聞きを 0.15〜0.3 秒おきに続けて止めて起きた）。自分で音を止めたプロセスと、ふつうに終わったプロセスの流れは残らない
  *
- * Windows: Windows PowerShell 5.1 を 1 つ起動したままにし、標準入力で受け取った WAV を、1 つの System.Media.SoundPlayer を使い回して
- *          順に鳴らす（WAV だけ）。文ごとに PowerShell を起動すると、起動にかかる時間（0.2〜1 秒）が文と文の間に挟まり、1 回ごとに CPU を
- *          約 0.44 秒使うため。Play()（非同期）で鳴らし、鳴っている間も stop を読んで、Stop() で止める（PlaySync() は鳴らし終えるまで戻らず、
- *          その間に stop を読めない）。SoundPlayer は鳴り終わりを知らせないので、WAV の長さと余白で知る（PLAY_SCRIPT の上の説明）。
+ * Windows: Windows PowerShell 5.1 を 1 つ起動したままにし、標準入力で受け取った WAV を、waveOut（winmm.dll）で順に鳴らす（WAV だけ）。
+ *          文ごとに PowerShell を起動すると、起動にかかる時間（0.2〜1 秒）が文と文の間に挟まり、1 回ごとに CPU を約 0.44 秒使うため。
+ *          鳴り終わりは、OS が付ける印（WHDR_DONE）で知る。鳴っている間も stop を読んで、waveOutReset() で止める。
+ *          しばらく音を出していないと、音の装置が休み、次の音が流れ出すまで約 1 秒かかるので、WAV の前に短い無音を鳴らして起こす。
+ *          SoundPlayer の Play() は、鳴り終わりを知らせず、WAV の長さで見積もると、装置が休んだあとに前の文を切るので使わない
+ *          （測った値は、PLAY_SCRIPT の上の説明）。
  *          WPF の MediaPlayer は使わない（2026-12-12 に測った値）。WAV を 1 回鳴らすごとに、音の仕組み（audiodg.exe）のハンドルが約 37 増え
  *          （SoundPlayer は約 10。どちらも、再生のプロセスを終えても戻らない）、開くのに時間がかかるので、文と文の間が約 370 ミリ秒空く
  *          （SoundPlayer は約 90 ミリ秒）
@@ -210,27 +212,65 @@ const WIN_READY_TIMEOUT_MS = 15 * 1000;
  * - 次の 1 行を、いつも先に ReadLineAsync() で頼んでおく（$read）。鳴らしていない間は、$read.Result で、行が来るまで待つ。鳴らしている間は、
  *   $read が終わったかを見るだけで、待たない（[Console]::In の ReadLineAsync() と Peek() は、行が来るまで止まるので使わない）
  * - stop と、標準入力が閉じたことは、鳴らしている間に見つけても取り出さず、音を止めて戻る。stopped と書くのも、終わるのも、一番下のループだけ
- * - SoundPlayer は 1 つを使い回し、WAV ごとに SoundLocation を替えて Load() する。Play()（非同期）で鳴らし、Stop() で止める
- * - WAV の頭（RIFF と WAVE、fmt の形式と byteRate、data の大きさ）は自分で読む。WAV でないとき、SoundPlayer が鳴らせない形式（PCM、ADPCM、
- *   IEEE float のほか）のときは、鳴らさずに failed と書く。読めたら started と書いてから、Play() で鳴らす（Play() は、すぐに戻る）
- * - SoundPlayer は鳴り終わりを知らせないので、WAV の長さ（data の大きさ ÷ byteRate。ファイルが途中で切れていれば、ある分だけ）に、
- *   余白（$tailMarginMs、100 ミリ秒）を足した時間がたったら、played と書く。2026-12-12 に測ると、Play() が戻ってから音の流れが動き出すまで
- *   約 50 ミリ秒かかり、余白がないと、その分だけ played が早くなった。呼んだ側はすぐに次の WAV を鳴らすので、前の WAV の最後が切れる
- *   （1〜2 秒の WAV を続けて鳴らすと、余白なしでは 12 回すべてで切れ、100 ミリ秒の余白では 0 回）
- * - PlaySync() を別のスレッドで動かせば、鳴り終わりは分かるが、Stop() で止まらない（2026-12-12。stop のあと、WAV の終わりまで鳴り続けた）ので
- *   使わない
- * - 鳴らしている途中でも、played か stopped を書いたすぐあとでも、呼んだ側は WAV を消せる（2026-12-12 に確かめた）
+ * - waveOut（winmm.dll）で鳴らす。WAV を全部読み込み、WAVEHDR と形式と音を、メモリの 1 続きの場所に写して渡す。鳴らし終えると、OS が WAVEHDR に
+ *   WHDR_DONE の印を付けるので、5 ミリ秒おきに見て、付いたら played と書く。止めるときは waveOutReset() を呼ぶ
+ * - waveOut を呼ぶための宣言は、DefineDynamicAssembly で、メモリの上にだけ作る。Add-Type は、起動のたびに csc.exe を動かしてファイルを
+ *   書くので使わない（2026-12-13 に測ると、ready までが約 0.23 秒延びた）
+ * - 鳴らすのは読み込んだ写しなので、鳴っている途中でも、played か stopped を書いたすぐあとでも、呼んだ側は WAV を消せる（2026-12-13 に確かめた）
+ * - WAV でない、読めない、waveOut が鳴らせない形式のときは、鳴らさずに failed と書く。started は、waveOutWrite() で音を渡したあとに書く。
+ *   ファイルが途中で切れていれば、ある分だけ鳴らす
+ * - 音を出さない時間が約 10 秒以上続くと、音の装置が休み、次の音が流れ出すまで約 0.9〜1.25 秒かかる（2026-12-13 に測った値）。そのため、起動した
+ *   ときと、5 秒以上（$wakeAfterMs）音を出していなかったときは、先に 50 ミリ秒の無音を鳴らして装置を起こす。無音は、SoundPlayer の PlaySync() で
+ *   鳴らす（鳴り終わるまで戻らないので、戻れば装置が起きている）。PlaySync() は別のスレッドで呼び、戻るのを待つ間も stop を見る
+ *   （起きる途中の装置に WAV を渡してしまうと、止めるにも、起きるまで待たされるため。測ると、stop から stopped まで、先に起こせば 1〜4 ミリ秒、
+ *   起こさずに渡すと最長で約 0.86 秒）
+ * - WAV を SoundPlayer の Play()（非同期）で鳴らし、WAV の長さに余白を足した時間で鳴り終わりを見積もる形は使わない（2026-12-13 に測った値）。
+ *   装置が休んだあとは、流れ出すのが遅れる分だけ played が約 0.9 秒早く届き、呼んだ側がすぐに次の文を鳴らすので、前の文が切れた（6 回中 6 回）。
+ *   装置が起きる途中の stop にも、最長で約 0.85 秒かかった（STOP_TIMEOUT_MS を過ぎると、強制終了になる）
+ * - WAV を SoundPlayer の PlaySync() で鳴らす形は、鳴り終わりは分かるが、別のスレッドで動かしても Stop() で止まらない（2026-12-12。stop のあと、
+ *   WAV の終わりまで鳴り続けた）ので使わない
  * スクリプトの中では、バッククォートと「$」に続く「{」を使わない（JavaScript のテンプレートの記号と重なるため）
  */
 const PLAY_SCRIPT = `
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $reader = [System.IO.StreamReader]::new([Console]::OpenStandardInput(), [System.Text.UTF8Encoding]::new($false))
-$player = [System.Media.SoundPlayer]::new()
 $ascii = [System.Text.Encoding]::ASCII
-# played を書く前に、WAV の長さに足して待つ余白（ミリ秒）。Play() が戻ってから音が流れ出すまでの遅れの分、早く書くと、次の WAV が前の最後を切る
-$tailMarginMs = 100
-
+$marshal = [System.Runtime.InteropServices.Marshal]
+# winmm.dll の waveOut を呼ぶための宣言だけを、メモリの上に作る（Add-Type と違い、csc.exe を動かさず、ファイルも書かない）
+$winmm = [AppDomain]::CurrentDomain.DefineDynamicAssembly([System.Reflection.AssemblyName]::new('VoiceReplyWinmm'), 'Run').DefineDynamicModule('VoiceReplyWinmm').DefineType('VoiceReplyWinmm', 'Public')
+foreach ($native in @(
+    @('waveOutOpen', [IntPtr], [uint32], [IntPtr], [IntPtr], [IntPtr], [uint32]),
+    @('waveOutPrepareHeader', [IntPtr], [IntPtr], [uint32]),
+    @('waveOutWrite', [IntPtr], [IntPtr], [uint32]),
+    @('waveOutReset', [IntPtr]),
+    @('waveOutUnprepareHeader', [IntPtr], [IntPtr], [uint32]),
+    @('waveOutClose', [IntPtr])
+  )) {
+  $method = $winmm.DefinePInvokeMethod($native[0], 'winmm.dll', 'Public, Static, PinvokeImpl', 'Standard', [uint32], [Type[]]$native[1..6], 'Winapi', 'Auto')
+  $method.SetImplementationFlags('PreserveSig')
+}
+$winmm = $winmm.CreateType()
+# WAVEHDR の中の位置と大きさ（64bit と 32bit で違う）
+$flagsAt = 2 * [IntPtr]::Size + 8
+$headerSize = 4 * [IntPtr]::Size + 16
+$doneFlag = 1
+# 前に音を出してから、これより長くたっていたら、装置が休んでいるかもしれないので、先に無音を鳴らして起こす（ミリ秒）
+$wakeAfterMs = 5000
+# 起こすための無音（PCM 16bit、モノラル、8000 Hz、50 ミリ秒）。PlaySync() は、鳴り終わるまで（装置が起きるまで）戻らないので、別のスレッドで呼ぶ
+$silence = [byte[]]::new(44 + 800)
+$ascii.GetBytes('RIFF').CopyTo($silence, 0)
+[BitConverter]::GetBytes([int]836).CopyTo($silence, 4)
+$ascii.GetBytes('WAVEfmt ').CopyTo($silence, 8)
+[BitConverter]::GetBytes([int]16).CopyTo($silence, 16)
+[byte[]](1, 0, 1, 0, 0x40, 0x1F, 0, 0, 0x80, 0x3E, 0, 0, 2, 0, 16, 0) | ForEach-Object { $i = 20 } { $silence[$i++] = $_ }
+$ascii.GetBytes('data').CopyTo($silence, 36)
+[BitConverter]::GetBytes([int]800).CopyTo($silence, 40)
+$waker = [System.Media.SoundPlayer]::new([System.IO.MemoryStream]::new($silence))
+$waker.Load()
+$wake = [Delegate]::CreateDelegate([Action], $waker, 'PlaySync')
+$waking = $null
+$quiet = [System.Diagnostics.Stopwatch]::StartNew()
 function Write-Message($message) {
   [Console]::Out.WriteLine($message)
   [Console]::Out.Flush()
@@ -240,60 +280,85 @@ function Test-StopRequested {
   return $read.IsCompleted -and ($null -eq $read.Result -or $read.Result -eq 'stop')
 }
 
-function Get-WavMilliseconds($file) {
-  $stream = [System.IO.File]::Open($file, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]'ReadWrite, Delete')
-  try {
-    $wav = [System.IO.BinaryReader]::new($stream)
-    $head = $wav.ReadBytes(12)
-    if ($head.Length -lt 12 -or $ascii.GetString($head, 0, 4) -ne 'RIFF' -or $ascii.GetString($head, 8, 4) -ne 'WAVE') {
-      throw [System.IO.InvalidDataException]::new()
-    }
-    $riffEnd = 8 + [long][BitConverter]::ToUInt32($head, 4)
-    $byteRate = [long]0
-    while ($stream.Position + 8 -le $stream.Length) {
-      $id = $ascii.GetString($wav.ReadBytes(4))
-      $size = [long]$wav.ReadUInt32()
-      $start = $stream.Position
-      if ($start + $size -gt $riffEnd) { throw [System.IO.InvalidDataException]::new() }
-      if ($id -eq 'fmt ') {
-        if ($size -lt 16) { throw [System.IO.InvalidDataException]::new() }
-        $format = $wav.ReadUInt16()
-        if ($format -ne 1 -and $format -ne 2 -and $format -ne 3) { throw [System.NotSupportedException]::new() }
-        [void]$wav.ReadUInt16()
-        [void]$wav.ReadUInt32()
-        $byteRate = [long]$wav.ReadUInt32()
-      } elseif ($id -eq 'data') {
-        if ($byteRate -le 0) { throw [System.IO.InvalidDataException]::new() }
-        $available = [Math]::Min($size, $stream.Length - $start)
-        return [long][Math]::Ceiling($available * 1000.0 / $byteRate)
-      }
-      $stream.Position = $start + $size + ($size % 2)
-    }
+function Read-Wav($file) {
+  $bytes = [System.IO.File]::ReadAllBytes($file)
+  if ($bytes.Length -lt 12 -or $ascii.GetString($bytes, 0, 4) -ne 'RIFF' -or $ascii.GetString($bytes, 8, 4) -ne 'WAVE') {
     throw [System.IO.InvalidDataException]::new()
-  } finally {
-    $stream.Dispose()
   }
+  $format = $null
+  $at = [long]12
+  while ($at + 8 -le $bytes.Length) {
+    $id = $ascii.GetString($bytes, $at, 4)
+    $size = [long][BitConverter]::ToUInt32($bytes, $at + 4)
+    $start = $at + 8
+    $available = [Math]::Min($size, $bytes.Length - $start)
+    if ($id -eq 'fmt ') {
+      if ($available -lt 16) { throw [System.IO.InvalidDataException]::new() }
+      # WAVEFORMATEX の大きさ（18 バイト）に足りないときは、0 で埋める
+      $format = [byte[]]::new([Math]::Max(18, $available))
+      [Array]::Copy($bytes, $start, $format, 0, $available)
+    } elseif ($id -eq 'data') {
+      if ($null -eq $format) { throw [System.IO.InvalidDataException]::new() }
+      $block = [Math]::Max(1, [BitConverter]::ToUInt16($format, 12))
+      return @{ Bytes = $bytes; Format = $format; Start = [int]$start; Length = [int]($available - $available % $block) }
+    }
+    $at = $start + $size + ($size % 2)
+  }
+  throw [System.IO.InvalidDataException]::new()
+}
+
+function Start-Wake {
+  $script:waking = [System.Threading.Tasks.Task]::Run($wake)
+  $quiet.Restart()
+}
+
+function Assert-Wave($code) {
+  if ($code -ne 0) { throw [System.ComponentModel.Win32Exception]::new([int]$code, "waveOut $code") }
 }
 
 function Invoke-Play($file) {
   $failure = $null
+  $device = [IntPtr]::Zero
+  $memory = [IntPtr]::Zero
+  $prepared = $false
   try {
-    $playMs = (Get-WavMilliseconds $file) + $tailMarginMs
-    $player.SoundLocation = $file
-    $player.Load()
-    if (Test-StopRequested) { return }
-    Write-Message 'started'
-    $player.Play()
-    $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($clock.ElapsedMilliseconds -lt $playMs) {
+    $wav = Read-Wav $file
+    # 1 続きの場所に、WAVEHDR、ハンドルの受け取り口、形式、音の順に置く
+    $formatAt = $headerSize + [IntPtr]::Size
+    $dataAt = $formatAt + $wav.Format.Length
+    $memory = $marshal::AllocHGlobal($dataAt + $wav.Length)
+    $marshal::Copy([byte[]]::new($formatAt), 0, $memory, $formatAt)
+    $marshal::Copy($wav.Format, 0, [IntPtr]::Add($memory, $formatAt), $wav.Format.Length)
+    $marshal::Copy($wav.Bytes, $wav.Start, [IntPtr]::Add($memory, $dataAt), $wav.Length)
+    $marshal::WriteIntPtr($memory, [IntPtr]::Add($memory, $dataAt))
+    $marshal::WriteInt32($memory, [IntPtr]::Size, $wav.Length)
+    if ($waking.IsCompleted -and $quiet.ElapsedMilliseconds -gt $wakeAfterMs) { Start-Wake }
+    while (-not $waking.IsCompleted) {
+      if (Test-StopRequested) { return }
       Start-Sleep -Milliseconds 5
-      if (Test-StopRequested) {
-        $player.Stop()
-        return
-      }
+    }
+    if (Test-StopRequested) { return }
+    Assert-Wave ($winmm::waveOutOpen([IntPtr]::Add($memory, $headerSize), [uint32]::MaxValue, [IntPtr]::Add($memory, $formatAt), [IntPtr]::Zero, [IntPtr]::Zero, 0))
+    $device = $marshal::ReadIntPtr($memory, $headerSize)
+    Assert-Wave ($winmm::waveOutPrepareHeader($device, $memory, $headerSize))
+    $prepared = $true
+    Assert-Wave ($winmm::waveOutWrite($device, $memory, $headerSize))
+    Write-Message 'started'
+    # 鳴らし終えると、OS が WAVEHDR に WHDR_DONE の印を付ける
+    while (($marshal::ReadInt32($memory, $flagsAt) -band $doneFlag) -eq 0) {
+      Start-Sleep -Milliseconds 5
+      if (Test-StopRequested) { return }
     }
   } catch {
     $failure = $_.Exception.GetBaseException()
+  } finally {
+    if ($device -ne [IntPtr]::Zero) {
+      [void]$winmm::waveOutReset($device)
+      if ($prepared) { [void]$winmm::waveOutUnprepareHeader($device, $memory, $headerSize) }
+      [void]$winmm::waveOutClose($device)
+      $quiet.Restart()
+    }
+    if ($memory -ne [IntPtr]::Zero) { $marshal::FreeHGlobal($memory) }
   }
   if ($null -eq $failure) {
     Write-Message 'played'
@@ -301,8 +366,8 @@ function Invoke-Play($file) {
     Write-Message ('failed {0} 0x{1:X8}' -f $failure.GetType().Name, $failure.HResult)
   }
 }
-
 $read = $reader.ReadLineAsync()
+Start-Wake
 Write-Message 'ready'
 while ($null -ne ($line = $read.Result)) {
   $read = $reader.ReadLineAsync()
