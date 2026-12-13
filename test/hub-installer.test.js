@@ -92,8 +92,9 @@ async function finishWithMockedTimers(t, running) {
 }
 
 /**
- * 時刻（Date）だけを速く進めながら、running（h.track() したもの）が終わるまで待つ。同じ相手に続けて何度もつなぐテストで使う
- * （setTimeout も止めると、Node.js の止めた時計が、fetch の中のタイマーを片付けるときに例外を投げることがあるため）。
+ * 時刻（Date）だけを速く進めながら、running（h.track() したもの）が終わるまで待つ。印を待つ上限（Date で数える）を過ぎさせるテストと、
+ * 同じ相手に続けて何度もつなぐテストで使う。setTimeout は止めない。止めて速く進めると、偽のサーバーとの本物の通信が少し遅れただけで、
+ * 答えを待つ上限（setTimeout で数える）が先に過ぎるため。Node.js の止めた時計が、fetch の中のタイマーを片付けるときに例外を投げることもある。
  * Date を止めている間は、ctx.run() をそのまま待たずに、これで待つ（時刻が進まないと、印を待つ上限が来ず、終わらないことがあるため）
  */
 async function finishWithFastDate(t, running) {
@@ -575,7 +576,7 @@ test('入れた記録: ほかのプロセスが印（installed.json.lock）を�
 });
 
 test('入れた記録: 印を 3 秒待っても取れなければ、書かずに理由を recordError に添える（入れ終えたときも、答えが途中で切れたときも）。持ち主のいない印は回収して書く', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const recordError = 'another process is still writing it';
   // [説明, エンジンの install の応え, 結果]
   const cases = [
@@ -585,7 +586,7 @@ test('入れた記録: 印を 3 秒待っても取れなければ、書かずに
   for (const [label, answers, outcome] of cases) {
     const ctx = await setUp(t, { enginePlan: { [INSTALL_PATH]: answers } });
     holdRecordLock(ctx);
-    const result = await finishWithMockedTimers(t, h.track(ctx.run()));
+    const result = await finishWithFastDate(t, h.track(ctx.run()));
     assert.deepEqual([result.outcome, result.recordError], [outcome, recordError], label);
     assert.deepEqual([ctx.record(), ctx.hubFiles()], [null, ['installed.json.lock']], `${label}: ほかのプロセスの印は消さない`);
   }
@@ -598,7 +599,7 @@ test('入れた記録: 印を 3 秒待っても取れなければ、書かずに
     throw h.fsError('ESRCH');
   };
   t.mock.method(process, 'kill', (pid, signal) => h.lookup({ [process.ppid]: gone }, pid, () => realKill(pid, signal))());
-  const result = await finishWithMockedTimers(t, h.track(abandoned.run()));
+  const result = await finishWithFastDate(t, h.track(abandoned.run()));
   assert.deepEqual([result.outcome, result.recordError, abandoned.record().length], ['done', null, 1]);
 });
 
