@@ -372,7 +372,7 @@ test('Windows の再生のスクリプト: 標準入力を UTF-8 で先読みし
   }
   // 使わないと決めたもの（wav-player.js の PLAY_SCRIPT の上の説明）。スクリプトの中のコメントは除いて確かめる
   const code = script.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n');
-  for (const unused of ['Add-Type', '[Console]::In.', '.Play()', 'MediaPlayer']) {
+  for (const unused of ['Add-Type', '[Console]::In.', '.Play()', 'MediaPlayer', '[Environment]::Exit']) {
     assert.equal(code.includes(unused), false, `${unused} は使わない`);
   }
 });
@@ -396,7 +396,7 @@ test('Windows の再生のスクリプト: 鳴らす手順と、行を読むル�
     ['後始末に失敗したとき', script.slice(script.indexOf('function Assert-Cleanup'), script.indexOf('function Invoke-Play')), [
       'if ($code -ne 0) {',
       'Write-Message "failed $name $code"', // 理由を書いてから終わる
-      '[Environment]::Exit(1)',
+      'exit 1',
     ]],
     ['WAV を 1 つ鳴らす', script.slice(script.indexOf('function Invoke-Play'), loopAt), [
       '$wav = Read-Wav $file', // 読み込んで、WAV の形を確かめる
