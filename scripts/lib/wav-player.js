@@ -18,7 +18,7 @@
  *   標準出力   ready            鳴らす用意ができた（起動したあとに 1 回だけ）
  *              started          鳴らし始めた
  *              played           最後まで鳴らした
- *              failed （理由）  鳴らせなかった。プロセスは終わらず、次の行を待つ
+ *              failed （理由）  鳴らせなかった。プロセスは終わらず、次の行を待つ（Windows で、音の後始末に失敗したときだけは、書いてから終わる）
  *              stopped          stop を読んだ。stop 1 つに、いつも 1 つ返す（読んだときに、もう鳴らし終えていても）
  *   WAV のパスを書くのは、ready が届いたあとで、stop の返事（stopped）を待っていないときだけ。鳴り終わりと stop がすれ違っても、
  *   前の WAV への返事を、次の WAV への返事と取り違えないため
@@ -220,6 +220,11 @@ const WIN_READY_TIMEOUT_MS = 15 * 1000;
  * - 鳴らすのは読み込んだ写しなので、鳴っている途中でも、played か stopped を書いたすぐあとでも、呼んだ側は WAV を消せる（2026-12-13 に確かめた）
  * - WAV でない、読めない、waveOut が鳴らせない形式のときは、鳴らさずに failed と書く。started は、waveOutWrite() で音を渡したあとに書く。
  *   ファイルが途中で切れていれば、ある分だけ鳴らす
+ * - PCM でない形式は、あとに続く説明の長さ（cbSize）が、ファイルにある分に収まっているかも確かめる。waveOutOpen() は cbSize を信じて読むので、
+ *   足りないまま渡すと、形式の外のメモリまで読まれることがあるため。16 バイトの PCM は cbSize を持たないので、そのまま受け入れる
+ * - 後始末（waveOutReset()、waveOutUnprepareHeader()、waveOutClose()）のどれかに失敗したら、failed と、失敗した関数の名前と番号を書いて、
+ *   プロセスを終わらせる（終了コード 1）。OS がまだ WAV のメモリを使っているかもしれないので、片付けずに終わる（片付けると、使っている途中の
+ *   メモリを壊す）。開いたままの装置を抱えて次を鳴らすこともない。プロセスが終わればどちらも OS が片付け、次に鳴らすときに起動し直す
  * - 音を出さない時間が約 10 秒以上続くと、音の装置が休み、次の音が流れ出すまで約 0.9〜1.25 秒かかる（2026-12-13 に測った値）。そのため、起動した
  *   ときと、5 秒以上（$wakeAfterMs）音を出していなかったときは、先に 50 ミリ秒の無音を鳴らして装置を起こす。無音は、SoundPlayer の PlaySync() で
  *   鳴らす（鳴り終わるまで戻らないので、戻れば装置が起きている）。PlaySync() は別のスレッドで呼び、戻るのを待つ間も stop を見る
@@ -296,6 +301,11 @@ function Read-Wav($file) {
     $available = [Math]::Min($size, $bytes.Length - $start)
     if ($id -eq 'fmt ') {
       if ($available -lt 16) { throw [System.IO.InvalidDataException]::new() }
+      # PCM（1）でない形式は、18 バイトのあとに cbSize バイトの説明が続く。その分がそろっていなければ、渡さない
+      if ([BitConverter]::ToUInt16($bytes, $start) -ne 1 -and
+          ($available -lt 18 -or [BitConverter]::ToUInt16($bytes, $start + 16) -gt ($available - 18))) {
+        throw [System.IO.InvalidDataException]::new()
+      }
       # WAVEFORMATEX の大きさ（18 バイト）に足りないときは、0 で埋める
       $format = [byte[]]::new([Math]::Max(18, $available))
       [Array]::Copy($bytes, $start, $format, 0, $available)
@@ -316,6 +326,14 @@ function Start-Wake {
 
 function Assert-Wave($code) {
   if ($code -ne 0) { throw [System.ComponentModel.Win32Exception]::new([int]$code, "waveOut $code") }
+}
+
+# 後始末に失敗したら、理由を書いて、プロセスを終わらせる（OS がまだ使っているかもしれないので、WAV のメモリは片付けない）
+function Assert-Cleanup($name, $code) {
+  if ($code -ne 0) {
+    Write-Message "failed $name $code"
+    [Environment]::Exit(1)
+  }
 }
 
 function Invoke-Play($file) {
@@ -355,9 +373,9 @@ function Invoke-Play($file) {
     $failure = $_.Exception.GetBaseException()
   } finally {
     if ($device -ne [IntPtr]::Zero) {
-      [void]$winmm::waveOutReset($device)
-      if ($prepared) { [void]$winmm::waveOutUnprepareHeader($device, $memory, $headerSize) }
-      [void]$winmm::waveOutClose($device)
+      Assert-Cleanup 'waveOutReset' ($winmm::waveOutReset($device))
+      if ($prepared) { Assert-Cleanup 'waveOutUnprepareHeader' ($winmm::waveOutUnprepareHeader($device, $memory, $headerSize)) }
+      Assert-Cleanup 'waveOutClose' ($winmm::waveOutClose($device))
       $quiet.Restart()
     }
     if ($memory -ne [IntPtr]::Zero) { $marshal::FreeHGlobal($memory) }

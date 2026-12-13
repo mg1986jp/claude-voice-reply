@@ -384,6 +384,18 @@ test('Windows の再生のスクリプト: 鳴らす手順と、行を読むル�
   const loopAt = script.indexOf('\n$read = $reader.ReadLineAsync()');
   // [説明, 手順の入っている所, 手順]
   const cases = [
+    ['形式を確かめる', script.slice(script.indexOf("if ($id -eq 'fmt ') {"), script.indexOf("} elseif ($id -eq 'data') {")), [
+      'if ($available -lt 16) { throw',
+      'if ([BitConverter]::ToUInt16($bytes, $start) -ne 1 -and', // PCM（1）は、16 バイトのまま受け入れる
+      '($available -lt 18 -or [BitConverter]::ToUInt16($bytes, $start + 16) -gt ($available - 18))) {', // cbSize の分がそろっているか
+      'throw [System.IO.InvalidDataException]::new()',
+      '[Array]::Copy($bytes, $start, $format, 0, $available)',
+    ]],
+    ['後始末に失敗したとき', script.slice(script.indexOf('function Assert-Cleanup'), script.indexOf('function Invoke-Play')), [
+      'if ($code -ne 0) {',
+      'Write-Message "failed $name $code"', // 理由を書いてから終わる
+      '[Environment]::Exit(1)',
+    ]],
     ['WAV を 1 つ鳴らす', script.slice(script.indexOf('function Invoke-Play'), loopAt), [
       '$wav = Read-Wav $file', // 読み込んで、WAV の形を確かめる
       '$quiet.ElapsedMilliseconds -gt $wakeAfterMs) { Start-Wake }', // 休んでいるかもしれなければ、起こす
@@ -397,10 +409,11 @@ test('Windows の再生のスクリプト: 鳴らす手順と、行を読むル�
       '-band $doneFlag) -eq 0) {', // 鳴り終わりの印が付くまで、stop を見ながら待つ
       'if (Test-StopRequested) { return }',
       '} finally {', // 止めたときも、失敗したときも、装置を放す
-      '$winmm::waveOutReset(',
-      '$winmm::waveOutUnprepareHeader(',
-      '$winmm::waveOutClose(',
-      "Write-Message 'played'", // 放してから、最後まで鳴らしたか、失敗したかを書く
+      "Assert-Cleanup 'waveOutReset' ($winmm::waveOutReset($device))", // 1 つでも失敗したら、そこで終わる（Assert-Cleanup）
+      "if ($prepared) { Assert-Cleanup 'waveOutUnprepareHeader' ($winmm::waveOutUnprepareHeader($device, $memory, $headerSize)) }",
+      "Assert-Cleanup 'waveOutClose' ($winmm::waveOutClose($device))",
+      '$marshal::FreeHGlobal($memory)', // 装置を放せたときだけ、WAV のメモリを片付ける
+      "Write-Message 'played'", // 片付けてから、最後まで鳴らしたか、失敗したかを書く
       "'failed {0} 0x{1:X8}'",
     ]],
     ['行を読むループ', script.slice(loopAt), [
