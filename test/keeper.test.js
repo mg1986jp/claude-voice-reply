@@ -578,6 +578,18 @@ test('シグナル（SIGTERM、SIGHUP、SIGINT）を受けたら、エンジン�
   }
 });
 
+test('エンジンを止めている途中に、もう一度シグナルを受けても、止め直さない。記録の理由は、最初に受けたシグナルのまま', async (t) => {
+  const ctx = await setUp(t, { child: ignoreTerm });
+  ctx.start('S1');
+  await untilReady(ctx);
+  ctx.signal('SIGHUP');
+  ctx.signal('SIGTERM');
+  assert.deepEqual(ctx.child().kills, ['SIGTERM'], 'エンジンを止めるのは 1 回だけ');
+  ctx.child().finish(null, 'SIGTERM');
+  await ctx.running.promise;
+  assert.equal(ctx.record().endReason, '見張り役が SIGHUP を受けた');
+});
+
 test('abort() は、エンジンを起動していれば、終わるのを待たずにすぐ止める（起動する前は何もしない）', async (t) => {
   const ctx = await setUp(t, { child: ignoreTerm });
   ctx.keeper.abort();
