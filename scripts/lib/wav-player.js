@@ -30,7 +30,8 @@
  *   試し聞きを 0.15〜0.3 秒おきに続けて止めて起きた）。自分で音を止めたプロセスと、ふつうに終わったプロセスの流れは残らない
  *
  * Windows: Windows PowerShell 5.1 を 1 つ起動したままにし、標準入力で受け取った WAV を、waveOut（winmm.dll）で順に鳴らす（WAV だけ）。
- *          文ごとに PowerShell を起動すると、起動にかかる時間（0.2〜1 秒）が文と文の間に挟まり、1 回ごとに CPU を約 0.44 秒使うため。
+ *          文ごとに PowerShell を起動すると、起動にかかる時間（0.2〜1 秒）が文と文の間に挟まり、1 回ごとに CPU を約 1.05 秒使うため
+ *          （2026-12-13 に測った値）。
  *          鳴り終わりは、OS が付ける印（WHDR_DONE）で知る。鳴っている間も stop を読んで、waveOutReset() で止める。
  *          しばらく音を出していないと、音の装置が休み、次の音が流れ出すまで約 1 秒かかるので、WAV の前に短い無音を鳴らして起こす。
  *          SoundPlayer の Play() は、鳴り終わりを知らせず、WAV の長さで見積もると、装置が休んだあとに前の文を切るので使わない
@@ -271,6 +272,7 @@ $waker.Load()
 $wake = [Delegate]::CreateDelegate([Action], $waker, 'PlaySync')
 $waking = $null
 $quiet = [System.Diagnostics.Stopwatch]::StartNew()
+
 function Write-Message($message) {
   [Console]::Out.WriteLine($message)
   [Console]::Out.Flush()
@@ -366,6 +368,7 @@ function Invoke-Play($file) {
     Write-Message ('failed {0} 0x{1:X8}' -f $failure.GetType().Name, $failure.HResult)
   }
 }
+
 $read = $reader.ReadLineAsync()
 Start-Wake
 Write-Message 'ready'
