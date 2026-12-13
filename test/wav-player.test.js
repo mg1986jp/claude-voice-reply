@@ -616,8 +616,10 @@ test('Windows の再生のスクリプト: 鳴らす手順と、m4a を鳴らせ
       '$player.Play()',
       '$state = $player.PlaybackSession.PlaybackState',
       "if ($source.State -eq 'Failed' -or ($opening -and $state -eq 'None')) { throw", // 開けない、鳴らせない形式
+      'if ($started) {', // 鳴り始める前の Paused を、鳴り終わりと取り違えない
       "if ($state -eq 'Paused') { return $true }", // 鳴り始めたあとで止まったら、鳴り終わり
       "} elseif ($state -eq 'Playing') {",
+      '$started = $true',
       "Write-Message 'started'", // 鳴り始めてから書く
       '} elseif ($waited.ElapsedMilliseconds -gt $startLimitMs) {', // 鳴り始めないまま上限を過ぎたら、待つのをやめる
       'throw [System.TimeoutException]::new()',
@@ -626,6 +628,7 @@ test('Windows の再生のスクリプト: 鳴らす手順と、m4a を鳴らせ
       '$player.Pause()',
       '$player.Source = $null',
       '$source.Dispose()',
+      'if ($started) { $quiet.Restart() }', // 音を出したときだけ、装置が休むまでの時間を数え直す
     ]],
     ['音声を 1 つ鳴らす', partOf(script, 'function Invoke-Play', loopAt), [
       '$bytes = [System.IO.File]::ReadAllBytes($file)',
