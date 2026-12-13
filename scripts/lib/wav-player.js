@@ -7,7 +7,7 @@
  * 返すものは、次の 5 つを持つ:
  *   canPlayM4a(): Promise<boolean>  この PC で m4a を鳴らせるか（reject しない）。createWavPlayer() のすぐあと、play() より前に、1 回だけ
  *                 呼ぶ（Windows では、再生のプロセスに聞く。鳴らしている間に聞くと、そのあとの stop が、聞いた行の後ろに隠れて読まれないため）。
- *                 Mac は、聞かずに true。答える前に再生のプロセスが終わったら false（答えを待つ時間の上限はない）
+ *                 Mac は、聞かずに true。答える前に再生のプロセスが終わったときと、ready から M4A_ANSWER_TIMEOUT_MS たっても答えないときは false
  *   play(file): Promise<{ played, started }>  reject せず、次の 2 つで resolve する。同時に鳴らすのは 1 つ（前の play() が終わってから呼ぶ）
  *                 played   最後まで鳴らしたか（止められたときや失敗したときは false）
  *                 started  音を鳴らし始めたか（音を出す処理が実際に始まったか。false なら、まだ何も聞こえていない）
@@ -75,6 +75,15 @@ const NOT_PLAYED = Object.freeze({ played: false, started: false });
 const STOP_TIMEOUT_MS = 1000;
 
 /**
+ * m4a を鳴らせるかの答えを、ready が届いてから待つ上限。過ぎたら、鳴らせないものとして扱う（声を選ぶ画面は、答えが届くまで AivisHub の声を
+ * 出さないので、再生のプロセスが答えないまま固まったときに、読み込み中のままにしないため）。
+ * 答えは、ふだん ready の 71〜111 ミリ秒あと（2026-12-13 に測った値）。PC を起動した直後などは、Media Foundation の DLL を読み込むのに
+ * もっとかかることがあるので、その約 45 倍にする（短いと、鳴らせる PC の m4a まで「試し聞きなし」になる）。PowerShell の起動の遅さは、
+ * ready を待つ上限（WIN_READY_TIMEOUT_MS）が見るので、ここには入れない
+ */
+const M4A_ANSWER_TIMEOUT_MS = 5000;
+
+/**
  * 起動したままの再生のプロセス 1 つで、音声を順に鳴らす（Windows と Mac で共通の作り。やり取りの決まりは、ファイルの頭の説明）
  *
  * プロセスが終わったら（起動できなかったときも）、鳴らしている音声は鳴らせなかったことにし、このあとの play() は鳴らさない。
@@ -95,8 +104,10 @@ class PersistentPlayer {
   #started = false;
   /** m4a を鳴らせるかを、再生のプロセスに聞くか（聞かない OS では、いつも鳴らせる） */
   #asksM4a;
-  /** m4a を鳴らせるかが分かったときに呼ぶ（canPlayM4a() の resolve。聞いていなければ、何もしない） */
-  #onM4aAnswer = () => {};
+  /** m4a を鳴らせるかの答えを待っている間だけ持つ、canPlayM4a() の resolve（待っていなければ null） */
+  #onM4aAnswer = null;
+  /** m4a を鳴らせるかの答えを待つタイマー（ready が届いてから動かす）。動いていなければ null */
+  #m4aTimer = null;
 
   /**
    * @param {{ command: string, args: string[], options?: object, readyTimeoutMs: number, asksM4a: boolean }} settings
@@ -118,7 +129,7 @@ class PersistentPlayer {
       this.#ended = true;
       this.#clearReplyTimer();
       this.#settle(false);
-      this.#onM4aAnswer(false);
+      this.#answerM4a(false);
     };
     this.#proc.on('error', onExit);
     this.#proc.on('close', onExit);
@@ -181,11 +192,12 @@ class PersistentPlayer {
         this.#settle(false);
         break;
       case 'm4a':
-        this.#onM4aAnswer(message === 'm4a yes');
+        this.#answerM4a(message === 'm4a yes');
         break;
       case 'ready':
       case 'stopped':
         this.#clearReplyTimer();
+        if (message === 'ready' && this.#onM4aAnswer !== null) this.#m4aTimer = setTimeout(() => this.#answerM4a(false), M4A_ANSWER_TIMEOUT_MS);
         // 止めた音声を終わらせる。まだ書いていない音声（stop が鳴り終わりとすれ違ったあとの、次の音声など）は、ここで書く
         if (this.#playing?.sent) this.#settle(false);
         this.#sendFile();
@@ -223,6 +235,14 @@ class PersistentPlayer {
   #clearReplyTimer() {
     if (this.#replyTimer !== null) clearTimeout(this.#replyTimer);
     this.#replyTimer = null;
+  }
+
+  /** m4a を鳴らせるかの答えを、canPlayM4a() に返す。待っていなければ（聞いていない、上限を過ぎてから届いた）、何もしない */
+  #answerM4a(playable) {
+    if (this.#m4aTimer !== null) clearTimeout(this.#m4aTimer);
+    this.#m4aTimer = null;
+    this.#onM4aAnswer?.(playable);
+    this.#onM4aAnswer = null;
   }
 
   /** 鳴らしている音声の play() を終わらせる。鳴らしている音声がなければ、何もしない */
@@ -290,7 +310,8 @@ const WIN_READY_TIMEOUT_MS = 15 * 1000;
  *   Feature Pack がない PC では、mfplat.dll がないか、MFStartup() が失敗を返す。どちらになるかは Windows の版で違う可能性があるので、DLL が
  *   あるかだけでは決めない。作った MediaPlayer は、そのまま使う（初めて m4a を鳴らすときに作ると、その間は stop を読めない）。
  *   聞かれなければ、起動したときには作らない（WAV だけを鳴らす読み上げに、m4a の用意の時間をかけないため）
- * スクリプトの中では、バッククォート、「$」に続く「{」、バックスラッシュを使わない（JavaScript のテンプレートの記号と重なるため）
+ * スクリプトの中では、バッククォート、「$」に続く「{」、バックスラッシュを使わない（JavaScript のテンプレートの記号と重なるため）。
+ * 渡すときに、コメントの行と空の行を除く（withoutComments()）ので、行をまたぐ文字列は書かない（中の # で始まる行と空の行も消えるため）
  */
 const PLAY_SCRIPT = `
 $ErrorActionPreference = 'Stop'
@@ -540,6 +561,18 @@ while ($null -ne ($line = $read.Result)) {
 `;
 
 /**
+ * PowerShell のスクリプトから、コメントの行（空白のあとが # で始まる行）と空の行を除く。-EncodedCommand は、スクリプトを UTF-16 の base64
+ * （1 文字が約 2.7 文字）にしてコマンド行で渡すので、Windows のコマンド行の上限（32,767 文字）に近づかないように短くする。
+ * 行の途中の # は、文字列の中の # と見分けずに済むよう、残す
+ */
+function withoutComments(script) {
+  return script
+    .split('\n')
+    .filter((line) => !/^\s*(#|$)/.test(line))
+    .join('\n');
+}
+
+/**
  * Mac の osascript が、起動してから ready と書くまでを待つ上限。
  * ready は、音を鳴らす仕組みを温め終えてから書く（Intel の Mac、Core i9-9980HK で測ると 0.5〜0.6 秒）。
  * 上限を過ぎたら osascript を強制終了して、鳴らせなかったことにする（鳴らし始めていなければ、エンジンの声は OS の声で読み直す）
@@ -679,7 +712,7 @@ function createWavPlayer(platform = process.platform) {
     case 'win32':
       return new PersistentPlayer({
         command: WIN_POWERSHELL,
-        args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(PLAY_SCRIPT, 'utf16le').toString('base64')],
+        args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(withoutComments(PLAY_SCRIPT), 'utf16le').toString('base64')],
         options: { windowsHide: true },
         readyTimeoutMs: WIN_READY_TIMEOUT_MS,
         asksM4a: true,
