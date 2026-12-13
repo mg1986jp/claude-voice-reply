@@ -7,7 +7,7 @@
  * 返すものは、次の 5 つを持つ:
  *   canPlayM4a(): Promise<boolean>  この PC で m4a を鳴らせるか（reject しない）。createWavPlayer() のすぐあと、play() より前に、1 回だけ
  *                 呼ぶ（Windows では、再生のプロセスに聞く。鳴らしている間に聞くと、そのあとの stop が、聞いた行の後ろに隠れて読まれないため）。
- *                 Mac は、聞かずに true。答える前に再生のプロセスが終わったときと、ready から M4A_ANSWER_TIMEOUT_MS たっても答えないときは false
+ *                 Mac は、聞かずに true。答える前に再生のプロセスが終わったときと、M4A_ANSWER_TIMEOUT_MS たっても答えないときは false
  *   play(file): Promise<{ played, started }>  reject せず、次の 2 つで resolve する。同時に鳴らすのは 1 つ（前の play() が終わってから呼ぶ）
  *                 played   最後まで鳴らしたか（止められたときや失敗したときは false）
  *                 started  音を鳴らし始めたか（音を出す処理が実際に始まったか。false なら、まだ何も聞こえていない）
@@ -75,8 +75,8 @@ const NOT_PLAYED = Object.freeze({ played: false, started: false });
 const STOP_TIMEOUT_MS = 1000;
 
 /**
- * m4a を鳴らせるかの答えを、ready が届いてから待つ上限。過ぎたら、鳴らせないものとして扱う（声を選ぶ画面は、答えが届くまで AivisHub の声を
- * 出さないので、再生のプロセスが答えないまま固まったときに、読み込み中のままにしないため）。
+ * m4a を鳴らせるかの答えを待つ上限。ready が届いたときから数える（ready のあとに聞いたときは、聞いたときから）。過ぎたら、鳴らせないものとして
+ * 扱う（声を選ぶ画面は、答えが届くまで AivisHub の声を出さないので、再生のプロセスが答えないまま固まったときに、読み込み中のままにしないため）。
  * 答えは、ふだん ready の 71〜111 ミリ秒あと（2026-12-13 に測った値）。PC を起動した直後などは、Media Foundation の DLL を読み込むのに
  * もっとかかることがあるので、その約 45 倍にする（短いと、鳴らせる PC の m4a まで「試し聞きなし」になる）。PowerShell の起動の遅さは、
  * ready を待つ上限（WIN_READY_TIMEOUT_MS）が見るので、ここには入れない
@@ -102,11 +102,13 @@ class PersistentPlayer {
   #playing = null;
   /** 最後の play() の音声を、鳴らし始めたか（started が届いたか） */
   #started = false;
+  /** プロセスの用意ができたか（ready が届いたか） */
+  #ready = false;
   /** m4a を鳴らせるかを、再生のプロセスに聞くか（聞かない OS では、いつも鳴らせる） */
   #asksM4a;
   /** m4a を鳴らせるかの答えを待っている間だけ持つ、canPlayM4a() の resolve（待っていなければ null） */
   #onM4aAnswer = null;
-  /** m4a を鳴らせるかの答えを待つタイマー（ready が届いてから動かす）。動いていなければ null */
+  /** m4a を鳴らせるかの答えを待つタイマー（#awaitM4aAnswer()）。動いていなければ null */
   #m4aTimer = null;
 
   /**
@@ -141,6 +143,7 @@ class PersistentPlayer {
     return new Promise((resolve) => {
       this.#onM4aAnswer = resolve;
       this.#writeLine('m4a');
+      if (this.#ready) this.#awaitM4aAnswer();
     });
   }
 
@@ -197,7 +200,10 @@ class PersistentPlayer {
       case 'ready':
       case 'stopped':
         this.#clearReplyTimer();
-        if (message === 'ready' && this.#onM4aAnswer !== null) this.#m4aTimer = setTimeout(() => this.#answerM4a(false), M4A_ANSWER_TIMEOUT_MS);
+        if (message === 'ready') {
+          this.#ready = true;
+          if (this.#onM4aAnswer !== null) this.#awaitM4aAnswer();
+        }
         // 止めた音声を終わらせる。まだ書いていない音声（stop が鳴り終わりとすれ違ったあとの、次の音声など）は、ここで書く
         if (this.#playing?.sent) this.#settle(false);
         this.#sendFile();
@@ -235,6 +241,11 @@ class PersistentPlayer {
   #clearReplyTimer() {
     if (this.#replyTimer !== null) clearTimeout(this.#replyTimer);
     this.#replyTimer = null;
+  }
+
+  /** m4a を鳴らせるかの答えを待つ時間を、ここから数え始める。上限を過ぎたら、鳴らせないものとして返す（プロセスは強制終了しない） */
+  #awaitM4aAnswer() {
+    this.#m4aTimer = setTimeout(() => this.#answerM4a(false), M4A_ANSWER_TIMEOUT_MS);
   }
 
   /** m4a を鳴らせるかの答えを、canPlayM4a() に返す。待っていなければ（聞いていない、上限を過ぎてから届いた）、何もしない */
