@@ -7,14 +7,15 @@
  *                                    1 行で知らせる。{ models, line } で resolve する（reject しない）
  *       models  声のモデルの一覧（下の「モデルの形」）。取れず、取っておいた一覧もなければ null
  *       line    画面に出す 1 行（英語。古い一覧を使った、取れなかった。.claude/CLAUDE.md の「画面に出す文」）。なければ null
- *   hubVoices(models, installedSpeakers, platform, pageUrl)
+ *   hubVoices(models, installedSpeakers, canPlayM4a, pageUrl)
  *                                    画面に出す形（types/index.d.ts の PickerHubVoice）にする。エンジンに入っている声
  *                                    （どれかの話者の UUID が installedSpeakers にあるモデル）は除く。DL された回数（downloads）の多い順に
  *                                    並べ、同じ回数なら名前の順にする（AivisHub が返す順には頼らない。#68）。ライセンスの印は
- *                                    hub/license-notes.js、試し聞きの音声を鳴らせるかは hub/sample-audio.js で決める。pageUrl は、AivisHub の
- *                                    モデルのページの URL の頭（catalog.js の hub.pageUrl。後ろにモデルの UUID を付ける）
- *   findSampleUrl(models, uuid, styleIndex, platform)
- *                                    そのモデルの、そのスタイルの試し聞きの音声の URL。モデルがない、音声がない、この OS で鳴らせないときは null
+ *                                    hub/license-notes.js、試し聞きの音声を鳴らせるかは hub/sample-audio.js で決める。canPlayM4a は、この PC で
+ *                                    m4a を鳴らせるか。pageUrl は、AivisHub のモデルのページの URL の頭（catalog.js の hub.pageUrl。後ろに
+ *                                    モデルの UUID を付ける）
+ *   findSampleUrl(models, uuid, styleIndex, canPlayM4a)
+ *                                    そのモデルの、そのスタイルの試し聞きの音声の URL。モデルがない、音声がない、この PC で鳴らせないときは null
  *
  * エンジンに入っている声は、エンジンの /speakers の話者の UUID（speaker_uuid）で見分ける。AivisHub の話者の UUID
  * （aivm_speaker_uuid）と同じ値（2026-12-11 に、まおとコハクで確かめた）で、声を選ぶ画面の係が、もう取っているため。
@@ -159,7 +160,7 @@ function byDownloads(a, b) {
 }
 
 /** 画面に出す形にする（ファイルの頭の説明） */
-function hubVoices(models, installedSpeakers, platform, pageUrl) {
+function hubVoices(models, installedSpeakers, canPlayM4a, pageUrl) {
   return models
     .filter((model) => !model.speakerUuids.some((uuid) => installedSpeakers.has(uuid)))
     .sort(byDownloads)
@@ -172,14 +173,14 @@ function hubVoices(models, installedSpeakers, platform, pageUrl) {
       licenseType: model.licenseType,
       licenseText: model.licenseText,
       ...licenseNoteOf(model),
-      styles: model.styles.map((style, index) => ({ id: index, name: style.name, hasSample: isPlayableSample(style.sampleUrl, platform) })),
+      styles: model.styles.map((style, index) => ({ id: index, name: style.name, hasSample: isPlayableSample(style.sampleUrl, canPlayM4a) })),
     }));
 }
 
 /** 試し聞きの音声の URL（ファイルの頭の説明） */
-function findSampleUrl(models, uuid, styleIndex, platform) {
+function findSampleUrl(models, uuid, styleIndex, canPlayM4a) {
   const url = models.find((model) => model.uuid === uuid)?.styles[styleIndex]?.sampleUrl ?? null;
-  return isPlayableSample(url, platform) ? url : null;
+  return isPlayableSample(url, canPlayM4a) ? url : null;
 }
 
 module.exports = { MAX_AGE_MS, loadHubModels, hubVoices, findSampleUrl };

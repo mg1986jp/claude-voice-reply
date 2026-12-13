@@ -41,7 +41,7 @@
  *   OS の声       { engine: 'os', osVoice: （声の名前） }
  *   AivisHub の声 { engine: 'hub', model: （モデルの UUID）, style: （一覧の styles の中の番号） }。試し聞きと入れる（install）だけ
  *                 （保存はしない。入れたあとは、エンジンの声として選ぶ）
- *   一覧にない声（エンジンが動いていない、そのスタイルがない、OS にない声、AivisHub の一覧にない声や、この OS で鳴らせる試し聞きの音声のない声）は、
+ *   一覧にない声（エンジンが動いていない、そのスタイルがない、OS にない声、AivisHub の一覧にない声や、この PC で鳴らせる試し聞きの音声のない声）は、
  *   試し聞きも保存もしない（error で答える）
  *
  * 答え（標準出力。1 行に 1 つの JSON）:
@@ -54,7 +54,8 @@
  *                （日本語の声。voices/index.js の listOsVoices()。displayName は画面に出す名前、spokenName は試し聞きで名乗る名前）
  *       hub      /voice-reply:voice の形では null。fullvoice の形では { engine, state, line, voices }
  *                engine  AivisHub の声を入れるエンジン（表で hub を持つもの）の名前。画面は、このエンジンの欄に並べる
- *                state   loading（一覧を取っている途中か、エンジンの起動を待っている）、ready、failed（一覧が取れず、取っておいた一覧もない）、
+ *                state   loading（一覧を取っている途中か、m4a を鳴らせるかを調べている途中か、エンジンの起動を待っている）、ready、
+ *                        failed（一覧が取れず、取っておいた一覧もない）、
  *                        unavailable（エンジンが動いていないので、入っている声を見分けられない。並べない）
  *                line    画面に出す 1 行（古い一覧を使った、取れなかった。hub/models.js の loadHubModels()）か null
  *                voices  まだ入っていない声（hub/models.js の hubVoices()。types/index.d.ts の PickerHubVoice）。ready のときだけ中身がある
@@ -89,7 +90,9 @@
  *   （keepOnly()）。読み上げに使うエンジンは、voices/index.js の chosenEngine() で決める。
  *
  * AivisHub の声（fullvoice の形）:
- *   1 回目の list で、AivisHub の一覧を取る（hub/models.js。取っておいた一覧が 24 時間より新しければ、問い合わせない）。
+ *   1 回目の list で、AivisHub の一覧を取る（hub/models.js。取っておいた一覧が 24 時間より新しければ、問い合わせない）。同時に、この PC で
+ *   m4a を鳴らせるかを、再生のプロセスに聞く（lib/wav-player.js の canPlayM4a()）。鳴らせない m4a は、音声のないものと同じに扱うので、
+ *   答えが届くまで、一覧を出さない（先に出すと、あとから行の印が変わるため。待つ上限は lib/wav-player.js が決め、過ぎたら鳴らせないものとして扱う）。
  *   エンジンの /speakers に話者がいる声（入っている声）は除く。試し聞きは、その声の行に焦点が来て鳴らすときだけ、AivisHub の
  *   試し聞きの音声を落として取っておき（hub/sample-audio.js）、ほかの試し聞きと同じ再生のプロセスで鳴らす。
  *   install で、その声を DL して自分の PC のエンジンに入れる（hub/installer.js。ディスクの空きを確かめ、DL し、大きさと checksum を照らし、
@@ -343,8 +346,11 @@ class VoicePicker {
   #finishing = false;
   /** fullvoice の形か（AivisHub の声を一覧に足すか） */
   #withHub;
-  /** AivisHub の一覧。loaded は取り終えたか、models は hub/models.js の loadHubModels() の models、line はその 1 行 */
-  #hub = { loaded: false, models: null, line: null };
+  /**
+   * AivisHub の一覧。loaded は取り終えたか、models は hub/models.js の loadHubModels() の models、line はその 1 行、canPlayM4a は、
+   * この PC で m4a の試し聞きの音声を鳴らせるか
+   */
+  #hub = { loaded: false, models: null, line: null, canPlayM4a: false };
   /** AivisHub の試し聞きの音声を、落として取っておくもの */
   #samples;
   /** 入れている途中の声（{ voice, abort, done }。done は、片付けて答えを書き終えたら resolve する）。入れていなければ null */
@@ -463,8 +469,8 @@ class VoicePicker {
   #start() {
     this.#players.fill();
     if (this.#withHub) {
-      loadHubModels(getHubDir(this.#dataDir), HUB_ENGINE.hub).then(({ models, line }) => {
-        this.#hub = { loaded: true, models, line };
+      Promise.all([loadHubModels(getHubDir(this.#dataDir), HUB_ENGINE.hub), this.#players.canPlayM4a()]).then(([{ models, line }, canPlayM4a]) => {
+        this.#hub = { loaded: true, models, line, canPlayM4a };
         this.#publish();
       });
     }
@@ -523,14 +529,14 @@ class VoicePicker {
 
   /** 一覧の答えの hub（fullvoice の形のとき。ファイルの頭の説明） */
   #hubList() {
-    const { loaded, models, line } = this.#hub;
+    const { loaded, models, line, canPlayM4a } = this.#hub;
     const entry = this.#engines.get(HUB_ENGINE.name);
     const base = { engine: HUB_ENGINE.name, line, voices: [] };
     if (!loaded || entry.state === EngineState.STARTING) return { ...base, state: HubState.LOADING };
     if (models === null) return { ...base, state: HubState.FAILED };
     if (entry.state !== EngineState.READY) return { ...base, state: HubState.UNAVAILABLE };
     const installed = new Set(entry.speakers.map((speaker) => speaker.uuid));
-    return { ...base, state: HubState.READY, voices: hubVoices(models, installed, process.platform, HUB_ENGINE.hub.pageUrl) };
+    return { ...base, state: HubState.READY, voices: hubVoices(models, installed, canPlayM4a, HUB_ENGINE.hub.pageUrl) };
   }
 
   /**
@@ -581,11 +587,11 @@ class VoicePicker {
 
   /**
    * AivisHub の声の試し聞き。AivisHub の試し聞きの音声を、落として取っておき（取ってあれば落とさずに）、先に起動しておいた再生のプロセスで鳴らす。
-   * 一覧にない声と、この OS で鳴らせる音声のない声は、error で答える（画面は、音声のない声では preview を送らない）
+   * 一覧にない声と、この PC で鳴らせる音声のない声は、error で答える（画面は、音声のない声では preview を送らない）
    */
   #previewHub(voice) {
     const models = this.#withHub ? (this.#hub.models ?? []) : [];
-    const url = findSampleUrl(models, voice.model, voice.style, process.platform);
+    const url = findSampleUrl(models, voice.model, voice.style, this.#hub.canPlayM4a);
     if (url === null) {
       this.#error('preview', 'No preview - not in the AivisHub list, or it has no sample. Reopen.');
       return;

@@ -17,6 +17,9 @@
  *     say -o（ファイル）  文を受け取ったら、ファイルに「WAV:（声）:（文）」を書いて終わる。取りやめたら（signal。偽の spawn が止める）、書かずに終わる
  *     osascript          再生のプロセス（test/fixtures/fake-osascript.js）。鳴らす WAV の中身に、FAKE_PLAY（文字から応え方の名前への表の JSON。
  *                        HOLD、FAIL、EXIT_AFTER_START など）の文字が入っていれば、その応え方で応える。なければ PLAY
+ *     PowerShell         FAKE_M4A（yes か no）を付けたときの再生のプロセス。再生のプロセスだけを Windows の鳴らし方にする（Mac では、m4a を
+ *                        鳴らせるかを聞かないため）。聞かれたら、FAKE_M4A の答えを書く。ほかは osascript と同じに応える
+ *                        FAKE_M4A_GATE（ファイルのパス）を付けると、そのファイルができるまで、答えない
  * - 出来事を FAKE_LOG に、1 行に 1 つの JSON で書き足す
  *     { event: 'startEngines', engines }  startEngines() に渡したエンジンの名前
  *     { event: 'abort' }                  startEngines() の signal で取りやめた
@@ -25,6 +28,7 @@
  *     { event: 'spawnPlayer' }            再生のプロセスを起動した
  *     { event: 'play', wav }              再生のプロセスが WAV を鳴らし始めた（中身）
  *     { event: 'stopPlaying' }            再生のプロセスに stop と書いた（鳴っている音だけを止めた）
+ *     { event: 'askM4a' }                 再生のプロセスに m4a と書いた（m4a を鳴らせるかを聞いた）
  *     { event: 'killPlayer', signal }     再生のプロセスを強制終了した
  *     { event: 'listed', engine }         係が、エンジンの声の一覧（scripts/voices/engine-voice.js の listSpeakers()）を受け取った
  *     { event: 'preload', engine, styleId }  係が、その声を前もって読み込ませた（engine-voice.js の createWithStyle() の preload()）
@@ -46,10 +50,16 @@ Object.defineProperty(process, 'platform', { value: process.env.FAKE_PLATFORM ||
 const fake = require('./fake-spawn').install();
 const osascript = require('./fake-osascript');
 const { routedFetch } = require('./route-fetch');
+const { WIN_POWERSHELL } = require('../../scripts/lib/windows');
+const wavPlayer = require('../../scripts/lib/wav-player');
+
+const env = process.env;
+// 再生のプロセスの OS（使う側は読み込んだ時点で createWavPlayer() を受け取るので、使う側より先に差し替える）
+const realCreateWavPlayer = wavPlayer.createWavPlayer;
+wavPlayer.createWavPlayer = () => realCreateWavPlayer(lookup({ true: 'win32' }, String('FAKE_M4A' in env), process.platform));
 const keeperClient = require('../../scripts/engines/keeper-client');
 const engineVoice = require('../../scripts/voices/engine-voice');
 
-const env = process.env;
 const log = (event) => fs.appendFileSync(env.FAKE_LOG, `${JSON.stringify(event)}\n`);
 // 待ち（係は読み込んだ時点で setTimeout を受け取るので、係より先に差し替える）
 const realSleep = timersPromises.setTimeout;
@@ -160,7 +170,18 @@ const plays = Object.entries(JSON.parse(env.FAKE_PLAY || '{}'));
 /** 鳴らし始めたときに SIGTERM を起こすか */
 const sigtermOnPlay = lookup({ true: () => setImmediate(() => process.emit('SIGTERM', 'SIGTERM')) }, has('FAKE_SIGTERM_ON_PLAY'), () => {});
 
-/** osascript の動き: 再生のプロセス。WAV の中身で応え方を決める */
+/** m4a を鳴らせるかに答えるまで待つもの（FAKE_M4A_GATE のファイルができるまで。付けていなければ、待たない） */
+const m4aGate = lookup(
+  {
+    true: async () => {
+      while (!fs.existsSync(env.FAKE_M4A_GATE)) await realSleep(10);
+    },
+  },
+  has('FAKE_M4A_GATE'),
+  () => Promise.resolve(),
+);
+
+/** osascript と PowerShell の動き: 再生のプロセス。WAV の中身で応え方を決める */
 const playWav = (child) => {
   log({ event: 'spawnPlayer' });
   const kill = child.kill.bind(child);
@@ -169,8 +190,9 @@ const playWav = (child) => {
     return kill(signal);
   };
   // 書いたときに書き留める（シグナルを受けたときは、偽の osascript が読む前に、係が終わることがある）
-  child.on('input', (text) => lookup({ 'stop\n': () => log({ event: 'stopPlaying' }) }, text, () => {})());
+  child.on('input', (text) => lookup({ 'stop\n': () => log({ event: 'stopPlaying' }), 'm4a\n': () => log({ event: 'askM4a' }) }, text, () => {})());
   osascript.runOsascript(child, {
+    onM4a: () => m4aGate().then(() => osascript.writeLines(child, `m4a ${env.FAKE_M4A}`)),
     onFile: (file) => {
       const wav = fs.readFileSync(file, 'utf8');
       log({ event: 'play', wav });
@@ -181,7 +203,7 @@ const playWav = (child) => {
   });
 };
 
-fake.onSpawn = (child) => lookup({ say: () => lookup({ '?': listVoices }, child.args[1], renderWav)(child), osascript: playWav }, child.command, () => {})(child);
+fake.onSpawn = (child) => lookup({ say: () => lookup({ '?': listVoices }, child.args[1], renderWav)(child), osascript: playWav, [WIN_POWERSHELL]: playWav }, child.command, () => {})(child);
 
 // 標準出力の error
 const stdoutError = () => {

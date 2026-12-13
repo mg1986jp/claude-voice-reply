@@ -25,22 +25,22 @@ const keptPath = (hubDir, url, extension) =>
   path.join(hubDir, 'samples', `${crypto.createHash('sha256').update(url).digest('hex').slice(0, 32)}${extension}`);
 const sampleRequests = (hub, samplePath) => hub.requests.filter((request) => request.path === samplePath).length;
 
-test('isPlayableSample: Mac は WAV と m4a、Windows は WAV だけを鳴らせる（拡張子は大文字と小文字を区別せず、クエリは見ない）。URL がない、読めない、知らない OS は false', () => {
-  // [URL, OS, 鳴らせるか]
+test('isPlayableSample: WAV は、いつも鳴らせる。m4a は、この PC で m4a を鳴らせるとき（canPlayM4a）だけ鳴らせる（拡張子は大文字と小文字を区別せず、クエリは見ない）。ほかの形式、URL がない、読めないときは false', () => {
+  // [URL, この PC で m4a を鳴らせるか, 鳴らせる音声か]
   const cases = [
-    ['https://assets.aivis-project.com/a.wav', 'darwin', true],
-    ['https://assets.aivis-project.com/a.m4a', 'darwin', true],
-    ['https://assets.aivis-project.com/a.M4A', 'darwin', true],
-    ['https://assets.aivis-project.com/a.wav?v=2.m4a', 'win32', true],
-    ['https://assets.aivis-project.com/a.wav', 'win32', true],
-    ['https://assets.aivis-project.com/a.m4a', 'win32', false],
-    ['https://assets.aivis-project.com/a.mp3', 'darwin', false],
-    ['https://assets.aivis-project.com/a', 'darwin', false],
-    ['https://assets.aivis-project.com/a.wav', 'linux', false],
-    ['URL でない.wav', 'darwin', false],
-    [null, 'darwin', false],
+    ['https://assets.aivis-project.com/a.wav', true, true],
+    ['https://assets.aivis-project.com/a.wav', false, true],
+    ['https://assets.aivis-project.com/a.WAV?v=2.m4a', false, true],
+    ['https://assets.aivis-project.com/a.m4a', true, true],
+    ['https://assets.aivis-project.com/a.m4a', false, false],
+    ['https://assets.aivis-project.com/a.M4A?v=2.wav', true, true],
+    ['https://assets.aivis-project.com/a.M4A?v=2.wav', false, false],
+    ['https://assets.aivis-project.com/a.mp3', true, false],
+    ['https://assets.aivis-project.com/a', true, false],
+    ['URL でない.wav', true, false],
+    [null, true, false],
   ];
-  for (const [url, platform, playable] of cases) assert.equal(isPlayableSample(url, platform), playable, `${url} ${platform}`);
+  for (const [url, canPlayM4a, playable] of cases) assert.equal(isPlayableSample(url, canPlayM4a), playable, `${url} ${canPlayM4a}`);
 });
 
 test('SampleAudio: 音声は 1 回だけ落として取っておく。落としている途中の同じ URL は、同じ Promise を返す。取ってあれば、落とさずにそのパスを返す', async (t) => {

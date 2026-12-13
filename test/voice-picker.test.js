@@ -6,7 +6,7 @@
  * 本物の見張り役、エンジン、OS の声、音は使わない（test/fixtures/picker-env.js）。
  * - 見張り役を起動する startEngines() と、エンジンを止める keepOnly() は、偽物にして、渡されたものを記録に書く
  * - エンジンの声は、このテストの中で動く偽のエンジン（test/fixtures/fake-engine.js）が答える（エンジンの初期の URL への要求を、偽のエンジンに向ける）
- * - OS の声は偽の say、音は偽の osascript（どの OS でも、Mac として動かす）
+ * - OS の声は偽の say、音は偽の osascript（どの OS でも、Mac として動かす）。m4a を鳴らせるかを聞くテストだけ、再生のプロセスを Windows の鳴らし方にする
  *
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く）。
  */
@@ -952,17 +952,55 @@ test('AivisHub の声の preview は、AivisHub の試し聞きの音声を落�
   assert.deepEqual(playerCounts(ctx), [1, 0], '再生のプロセスは 1 つを使い回す');
 });
 
-test('voice の形では、AivisHub に問い合わせず、AivisHub の声の preview は error', async (t) => {
+test('fullvoice の形では、m4a を鳴らせるかの答えが再生のプロセスから届くまで、AivisHub の欄は loading のまま。鳴らせない（m4a no）なら、m4a の声は試し聞きなしで、preview は error（音声は落とさない）。WAV の声は鳴らせる', async (t) => {
+  const ctx = await setUp(t);
+  const hub = await withFakeHub(t, ctx, { models: HUB_MODELS, samples: HUB_SAMPLES });
+  const gate = path.join(ctx.dataDir, 'm4a-gate');
+  const picker = startPicker(t, ctx, { args: ['S1', 'fullvoice'], env: { FAKE_M4A: 'no', FAKE_M4A_GATE: gate } });
+  await listSettled(picker);
+  await until(() => fs.existsSync(path.join(ctx.dataDir, 'hub', 'models.json')), 'AivisHub の一覧を取り終える');
+  // エンジンも、OS の声も、AivisHub の一覧も取り終えたあとの一覧
+  const lists = picker.ofType('list').length;
+  picker.send({ type: 'list' });
+  await until(() => picker.ofType('list').length === lists + 1, '答えを待っている間の一覧');
+  assert.deepEqual(picker.ofType('list').map((answer) => answer.hub), Array(lists + 1).fill({ engine: 'aivisspeech', state: 'loading', line: null, voices: [] }), 'ほかを取り終えても、答えを待つ');
+  fs.writeFileSync(gate, '');
+  const list = await picker.answer(hubSettled, 'm4a を鳴らせるかの答えのあとの一覧');
+  assert.deepEqual(list.hub, { engine: 'aivisspeech', state: 'ready', line: null, voices: [hubListed('model-beni', 'べに', [['ノーマル', false]]), HUB_LISTED[1]] }, 'm4a のべにだけが、試し聞きなしになる');
+  picker.send({ type: 'preview', voice: HUB_BENI });
+  assert.deepEqual(await picker.answer((answer) => answer.type === 'error', 'm4a の声'), { type: 'error', request: 'preview', message: HUB_NOT_LISTED });
+  picker.send({ type: 'preview', voice: HUB_AOI });
+  assert.equal((await picker.answer(previewOf(HUB_AOI), 'WAV の声')).result, 'finished');
+  assert.deepEqual(ctx.events('play').map(({ wav }) => wav), ['SAMPLE:aoi']);
+  assert.equal(hub.requests.some((request) => request.path === '/samples/beni.m4a'), false, '鳴らせない音声は落とさない');
+  assert.equal(await closePicker(picker), 0);
+  assert.deepEqual([ctx.events('askM4a').length, playerCounts(ctx)], [1, [1, 0]], '聞くのは 1 回だけで、試し聞きに使うのと同じ再生のプロセスに聞く');
+});
+
+test('fullvoice の形で、m4a を鳴らせる（m4a yes）なら、m4a の声も試し聞きありで、鳴らせる', async (t) => {
+  const ctx = await setUp(t);
+  await withFakeHub(t, ctx, { models: HUB_MODELS, samples: HUB_SAMPLES });
+  const picker = startPicker(t, ctx, { args: ['S1', 'fullvoice'], env: { FAKE_M4A: 'yes' } });
+  picker.send({ type: 'list' });
+  assert.deepEqual((await picker.answer(hubSettled, 'AivisHub の一覧')).hub.voices, HUB_LISTED);
+  picker.send({ type: 'preview', voice: HUB_BENI });
+  assert.equal((await picker.answer(previewOf(HUB_BENI), 'm4a の声')).result, 'finished');
+  assert.deepEqual(ctx.events('play').map(({ wav }) => wav), ['SAMPLE:beni']);
+  assert.equal(await closePicker(picker), 0);
+});
+
+test('voice の形では、AivisHub に問い合わせず、m4a を鳴らせるかも聞かない。AivisHub の声の preview は error', async (t) => {
   const ctx = await setUp(t);
   const hub = await withFakeHub(t, ctx, { models: HUB_MODELS, samples: HUB_SAMPLES });
   placeHubCache(ctx, [keptModel('model-aoi', 'あおい', 'spk-aoi')], Date.now());
-  const picker = startPicker(t, ctx);
+  const picker = startPicker(t, ctx, { env: { FAKE_M4A: 'yes' } });
   const list = await listSettled(picker);
   assert.equal(list.hub, null);
   picker.send({ type: 'preview', voice: HUB_AOI });
   assert.deepEqual(await picker.answer((answer) => answer.type === 'error', 'error'), { type: 'error', request: 'preview', message: HUB_NOT_LISTED }, '取っておいた一覧があっても使わない');
   assert.equal(await closePicker(picker), 0);
   assert.deepEqual(hub.requests, [], 'AivisHub に何も送らない');
+  assert.deepEqual([ctx.events('askM4a'), playerCounts(ctx)], [[], [1, 0]], '再生のプロセスは起動するが、聞かない');
 });
 
 /** 入れる声（UUID は AivisHub の形。話者の名前と uuid は、入れたあとの偽の AivisSpeech Engine の /speakers と同じ） */

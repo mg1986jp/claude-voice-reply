@@ -22,6 +22,8 @@
  *   voice(name, text)  その声の試し聞きを鳴らす声（RenderedVoice）。鳴らすとき（speak()）に、まだ書き始めていなければ、書き始める
  *                      （並んだ順を待たない）。声を作っただけでは書き始めない（続けて押して通り過ぎた行の声を、待っている間に書き始めないため）
  *   close()            書いている途中のものを取りやめ、フォルダを消す
+ *
+ * RenderedVoice は、AivisHub の声の試し聞きの音声（hub/sample-audio.js が落として取っておいた WAV か m4a）を鳴らすのにも使う（voice-picker.js）
  */
 'use strict';
 
@@ -39,7 +41,7 @@ const RENDER_CONCURRENCY = 2;
 /** 係ごとのフォルダの名前（preview-（pid）） */
 const DIR_PATTERN = /^preview-(\d+)$/;
 
-/** 書いておいた WAV を鳴らす声（OsPreviewAudio の voice()） */
+/** 用意した音声のファイルを鳴らす声。OS の声なら書いておいた WAV（OsPreviewAudio の voice()）、AivisHub の声なら落とした WAV か m4a */
 class RenderedVoice {
   #file;
   #players;
@@ -48,14 +50,15 @@ class RenderedVoice {
   #player = null;
   #killed = false;
   #started = false;
-  /** 書き終わるのを待っている間に止められたら、待つのをやめる */
+  /** 音声のファイルができるのを待っている間に止められたら、待つのをやめる */
   #stopWaiting = () => {};
 
   /**
-   * @param {() => Promise<string|null>} file    書いた WAV のパス（書けなかったときは null）を返す。まだ書き始めていなければ書き始める（speak() で呼ぶ）
+   * @param {() => Promise<string|null>} file    音声のファイル（WAV か m4a）のパス（用意できなかったときは null）を返す。まだ書き始めて（落とし
+   *                                              始めて）いなければ始める（speak() で呼ぶ）
    * @param {{ take: () => object|null, giveBack: () => void }} players  再生のプロセスを受け取り、鳴らし終えたら（止められたときも）、
-   *                                              終わらせずに返す所（lib/spare-players.js）。受け取るのは、WAV ができてから
-   * @param {() => boolean} isRendered            WAV を書き終えたか（canPlayAtOnce()）
+   *                                              終わらせずに返す所（lib/spare-players.js）。受け取るのは、音声のファイルができてから
+   * @param {() => boolean} isRendered            音声のファイルができているか（canPlayAtOnce()）
    */
   constructor(file, players, isRendered) {
     this.#file = file;
@@ -63,7 +66,7 @@ class RenderedVoice {
     this.#isRendered = isRendered;
   }
 
-  /** 作らずに、すぐ鳴らせるか（WAV を書き終えたか。引数は、ほかの声とそろえるために受けるだけ）。reject しない */
+  /** 作らずに、すぐ鳴らせるか（音声のファイルができているか。引数は、ほかの声とそろえるために受けるだけ）。reject しない */
   async canPlayAtOnce() {
     return this.#isRendered();
   }
@@ -74,8 +77,8 @@ class RenderedVoice {
   }
 
   /**
-   * 書いておいた WAV を鳴らす（読む文は、voice() に渡した文。引数は、ほかの声とそろえるために受けるだけ）。
-   * まだ書いている途中なら、書き終わるのを待つ。SpeakOutcome で resolve する（reject しない）
+   * 用意した音声のファイルを鳴らす（読む文は、ファイルを作ったときに決まっている。引数は、ほかの声とそろえるために受けるだけ）。
+   * まだ書いている（落としている）途中なら、終わるのを待つ。SpeakOutcome で resolve する（reject しない）
    */
   async speak() {
     if (this.#killed) return SpeakOutcome.STOPPED;
