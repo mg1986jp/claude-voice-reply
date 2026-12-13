@@ -451,6 +451,23 @@ test('Windows: canPlayM4a() の答えが届く前にプロセスが終わった�
   }
 });
 
+test('Windows: プロセスが終わったあとに canPlayM4a() を呼んだら、ready の前に終わっていても、あとに終わっていても、聞かずに、すぐ false', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // [説明, ready を書くか]
+  const cases = [
+    ['ready の前に終わった', false],
+    ['ready のあとに終わった', true],
+  ];
+  for (const [label, ready] of cases) {
+    const { player, child } = await createOn('win32', { ready });
+    child.finish(1);
+    await flush();
+    assert.equal(player.usable, false, `${label}: 終わったことが届いている`);
+    await assertAnswered(h.track(player.canPlayM4a()), false, label);
+    assert.equal(child.input, '', `${label}: 聞かない`);
+  }
+});
+
 test('Mac: canPlayM4a() は、再生のプロセスに聞かずに true', async () => {
   const { player, child } = await createOn('darwin', { ready: false });
   await assertAnswered(h.track(player.canPlayM4a()), true);

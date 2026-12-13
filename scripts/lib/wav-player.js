@@ -8,7 +8,7 @@
  * 返すものは、次の 5 つを持つ:
  *   canPlayM4a(): Promise<boolean>  この PC で m4a を鳴らせるか（reject しない）。createWavPlayer() のすぐあと、play() より前に、1 回だけ
  *                 呼ぶ（Windows では、再生のプロセスに聞く。鳴らしている間に聞くと、そのあとの stop が、聞いた行の後ろに隠れて読まれないため）。
- *                 Mac は、聞かずに true。答える前に再生のプロセスが終わったときと、M4A_ANSWER_TIMEOUT_MS たっても答えないときは false
+ *                 Mac は、聞かずに true。再生のプロセスがもう終わっているとき、答える前に終わったとき、M4A_ANSWER_TIMEOUT_MS たっても答えないときは false
  *   play(file): Promise<{ played, started }>  reject せず、次の 2 つで resolve する。同時に鳴らすのは 1 つ（前の play() が終わってから呼ぶ）
  *                 played   最後まで鳴らしたか（止められたときや失敗したときは false）
  *                 started  音を鳴らし始めたか（音を出す処理が実際に始まったか。false なら、まだ何も聞こえていない）
@@ -141,6 +141,7 @@ class PersistentPlayer {
 
   canPlayM4a() {
     if (!this.#asksM4a) return Promise.resolve(true);
+    if (this.#ended) return Promise.resolve(false);
     return new Promise((resolve) => {
       this.#onM4aAnswer = resolve;
       this.#writeLine('m4a');
