@@ -8,7 +8,8 @@
  * 返すものは、次の 5 つを持つ:
  *   canPlayM4a(): Promise<boolean>  この PC で m4a を鳴らせるか（reject しない）。createWavPlayer() のすぐあと、play() より前に、1 回だけ
  *                 呼ぶ（Windows では、再生のプロセスに聞く。鳴らしている間に聞くと、そのあとの stop が、聞いた行の後ろに隠れて読まれないため）。
- *                 Mac は、聞かずに true。再生のプロセスがもう終わっているとき、答える前に終わったとき、M4A_ANSWER_TIMEOUT_MS たっても答えないときは false
+ *                 Mac は、聞かずに true。再生のプロセスがもう終わっているとき、答える前に終わったとき、M4A_ANSWER_TIMEOUT_MS たっても答えないとき
+ *                 （固まったものとして強制終了する）は false
  *   play(file): Promise<{ played, started }>  reject せず、次の 2 つで resolve する。同時に鳴らすのは 1 つ（前の play() が終わってから呼ぶ）
  *                 played   最後まで鳴らしたか（止められたときや失敗したときは false）
  *                 started  音を鳴らし始めたか（音を出す処理が実際に始まったか。false なら、まだ何も聞こえていない）
@@ -33,7 +34,8 @@
  *   前の音声への返事を、次の音声への返事と取り違えないため
  *
  * 強制終了（Mac は SIGKILL、Windows は TerminateProcess）は、プロセスが固まったときだけにする:
- *   stop を書いてから STOP_TIMEOUT_MS たっても stopped が届かないとき、起動してから上限（readyTimeoutMs）までに ready が届かないとき
+ *   stop を書いてから STOP_TIMEOUT_MS たっても stopped が届かないとき、起動してから上限（readyTimeoutMs）までに ready が届かないとき、
+ *   m4a を鳴らせるかの答えが M4A_ANSWER_TIMEOUT_MS までに届かないとき（Windows だけ）
  *   Mac で、音を鳴らしている途中のプロセスを強制終了すると、音の仕組み（coreaudiod）に、終わったプロセスの音の流れが残る。
  *   短い間に続くと、それが積み重なって、Mac 全体の音が途切れ、coreaudiod の CPU が上がったままになる（#82。2026-12-12 に、
  *   試し聞きを 0.15〜0.3 秒おきに続けて止めて起きた）。自分で音を止めたプロセスと、ふつうに終わったプロセスの流れは残らない
@@ -76,8 +78,9 @@ const NOT_PLAYED = Object.freeze({ played: false, started: false });
 const STOP_TIMEOUT_MS = 1000;
 
 /**
- * m4a を鳴らせるかの答えを待つ上限。ready が届いたときから数える（ready のあとに聞いたときは、聞いたときから）。過ぎたら、鳴らせないものとして
- * 扱う（声を選ぶ画面は、答えが届くまで AivisHub の声を出さないので、再生のプロセスが答えないまま固まったときに、読み込み中のままにしないため）。
+ * m4a を鳴らせるかの答えを待つ上限。ready が届いたときから数える（ready のあとに聞いたときは、聞いたときから）。過ぎたら、再生のプロセスが
+ * 固まったものとして、強制終了し、鳴らせないものとして扱う。声を選ぶ画面は、答えが届くまで AivisHub の声を出さないので、読み込み中のままに
+ * しないため。プロセスを残すと、固まっている間は、次の試し聞きが WAV でも鳴らない（次の試し聞きでは、lib/spare-players.js が起動し直す）。
  * 答えは、ふだん ready の 71〜111 ミリ秒あと（2026-12-13 に測った値）。PC を起動した直後などは、Media Foundation の DLL を読み込むのに
  * もっとかかることがあるので、その約 45 倍にする（短いと、鳴らせる PC の m4a まで「試し聞きなし」になる）。PowerShell の起動の遅さは、
  * ready を待つ上限（WIN_READY_TIMEOUT_MS）が見るので、ここには入れない
@@ -245,9 +248,16 @@ class PersistentPlayer {
     this.#replyTimer = null;
   }
 
-  /** m4a を鳴らせるかの答えを待つ時間を、ここから数え始める。上限を過ぎたら、鳴らせないものとして返す（プロセスは強制終了しない） */
+  /**
+   * m4a を鳴らせるかの答えを待つ時間を、ここから数え始める。上限を過ぎたら、固まったものとして強制終了し、鳴らせないものとして返す。
+   * 音を鳴らしている途中で強制終了することはない（音声を鳴らすのは、答えを書いたあとなので）
+   */
   #awaitM4aAnswer() {
-    this.#m4aTimer = setTimeout(() => this.#answerM4a(false), M4A_ANSWER_TIMEOUT_MS);
+    this.#m4aTimer = setTimeout(() => {
+      this.#ended = true;
+      this.#proc.kill('SIGKILL');
+      this.#answerM4a(false);
+    }, M4A_ANSWER_TIMEOUT_MS);
   }
 
   /** m4a を鳴らせるかの答えを、canPlayM4a() に返す。待っていなければ（聞いていない、上限を過ぎてから届いた）、何もしない */

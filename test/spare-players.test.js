@@ -21,6 +21,9 @@ const { SparePlayers } = require('../scripts/lib/spare-players');
 const { createWavPlayer } = require('../scripts/lib/wav-player');
 const { WIN_POWERSHELL } = require('../scripts/lib/windows');
 
+/** 子プロセスの標準出力が、読む側に届くまで待つ（イベントループを 1 回まわす） */
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
 /** 偽の再生のプロセスを作る。made に、作った順に入る（usable を false にすると、終わったプロセスになる。close() でも終わる） */
 function fakeCreate() {
   const made = [];
@@ -105,6 +108,27 @@ test('本物の鳴らし方（createWavPlayer()）と組み合わせると、fat
     assert.deepEqual(await next.play('next.wav'), { played: true, started: true }, `${label}: 次の WAV は鳴る`);
     spares.close();
   }
+});
+
+test('本物の鳴らし方と組み合わせると、m4a を鳴らせるかの答えが 5 秒届かず、固まったプロセスを強制終了したら、次の take() で起動し直し、次の音声は鳴る', async (t) => {
+  t.after(() => {
+    fake.onSpawn = () => {};
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  fake.spawned.length = 0;
+  fake.onSpawn = (child) => osascript.runOsascript(child, { onM4a: osascript.SILENT });
+  const spares = new SparePlayers(() => createWavPlayer('win32'));
+  spares.fill();
+  const asked = h.track(spares.canPlayM4a());
+  await flush();
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.deepEqual([asked.settled, asked.value], [true, false], '鳴らせないものとして扱う');
+  assert.deepEqual(fake.spawned.map((child) => child.kills), [['SIGKILL']], '強制終了しても、すぐには起動しない');
+  const next = spares.take();
+  assert.equal(fake.spawned.length, 2, '起動し直す');
+  assert.deepEqual(await next.play('next.wav'), { played: true, started: true });
+  spares.close();
 });
 
 test('close() は、プロセスを終わらせる（受け取ったままの声があっても）。このあとは起動せず、take() は終わらせたものを渡す。起動する前に close() したら、take() は null', () => {

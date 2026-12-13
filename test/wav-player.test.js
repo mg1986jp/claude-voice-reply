@@ -402,7 +402,7 @@ test('Windows: canPlayM4a() は、標準入力に m4a と書いて聞き、m4a y
   }
 });
 
-test('Windows: canPlayM4a() は、ready から 5 秒（ready のあとに聞いたときは、聞いたときから 5 秒）たっても答えがなければ false。そのあとに届いた m4a yes は無視し、プロセスは使い続ける', async (t) => {
+test('Windows: canPlayM4a() は、ready から 5 秒（ready のあとに聞いたときは、聞いたときから 5 秒）たっても答えがなければ、固まったものとして強制終了し（SIGKILL）、終わるのを待たずに false。そのあとに届いた m4a yes は無視し、鳴らそうとしていた音声は started: false。このあとも鳴らさない', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   // [説明, ready を先に書くか, 聞いてから、5 秒を数え始めるまでにすること]
   const cases = [
@@ -416,21 +416,23 @@ test('Windows: canPlayM4a() は、ready から 5 秒（ready のあとに聞い�
   ];
   for (const [label, ready, untilCounting] of cases) {
     const { player, child } = await createOn('win32', { ready });
+    // 本物と同じく、強制終了しても、終わったこと（close）は、すぐには届かない
+    child.kill = (signal) => child.kills.push(signal);
     const asked = h.track(player.canPlayM4a());
+    const playing = h.track(player.play('a.wav'));
     await untilCounting(child, asked);
     t.mock.timers.tick(4999);
     await flush();
-    assert.equal(asked.settled, false, `${label}: 5 秒たつまでは待つ`);
+    assert.deepEqual([asked.settled, child.kills, player.usable], [false, [], true], `${label}: 5 秒たつまでは待つ`);
     t.mock.timers.tick(1);
     await assertAnswered(asked, false, `${label}: 5 秒で false`);
+    assert.deepEqual([child.kills, player.usable], [['SIGKILL'], false], `${label}: 5 秒で強制終了し、終わるのを待たずに、もう使わない`);
     await reply(child, 'm4a yes');
-    assert.deepEqual([child.kills, player.usable], [[], true], `${label}: 強制終了せず、まだ鳴らせる`);
-    const playing = h.track(player.play('a.wav'));
-    await reply(child, 'm4a yes');
-    assert.equal(playing.settled, false, `${label}: 遅れて届いた答えを、鳴らしている音声への返事と取り違えない`);
-    await reply(child, 'started', 'played');
-    assert.deepEqual(await playing.promise, PLAYED, label);
-    player.close();
+    assert.equal(playing.settled, false, `${label}: 遅れて届いた答えを、鳴らそうとしていた音声への返事と取り違えない`);
+    assert.deepEqual(await player.play('b.wav'), NOT_PLAYED, `${label}: このあとも鳴らさない`);
+    child.finish(null, 'SIGKILL');
+    assert.deepEqual(await playing.promise, NOT_PLAYED, `${label}: 鳴らそうとしていた音声は、鳴らなかった`);
+    assert.equal(child.input, 'm4a\na.wav\n', `${label}: 強制終了したあとは、何も渡さない`);
   }
 });
 
