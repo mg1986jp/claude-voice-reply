@@ -214,7 +214,7 @@ test('loadHubModels: AivisHub の答えを、取っておく形にする（AIVMX
   ]);
 });
 
-test('hubVoices: 入っている声（どれかの話者の UUID がエンジンにあるモデル）を除き、DL された回数の多い順に並べる（同じ回数なら名前の順）。画面に出す形にする', () => {
+test('hubVoices: 入っている声（どれかの話者の UUID がエンジンにあるモデル）を除き、DL された回数の多い順に並べる（同じ回数なら名前の順）。画面に出す形にし、m4a は、この PC で鳴らせるときだけ試し聞きありにする', () => {
   const nonCommercial = [...NOTES].find(([, note]) => note.name === 'kuroike ai')[0];
   const models = [
     model('few', 'すくない', { downloads: 3 }),
@@ -224,7 +224,7 @@ test('hubVoices: 入っている声（どれかの話者の UUID がエンジン
     model('tie-a', 'あああ', { downloads: 10 }),
     model(nonCommercial, 'NC', { downloads: 1, licenseType: 'Custom', styles: [{ name: 'm4a', sampleUrl: SAMPLE('x.m4a') }, { name: 'なし', sampleUrl: null }] }),
   ];
-  const voices = hubVoices(models, new Set(['fake-mao']), 'darwin', PAGE_URL);
+  const voices = hubVoices(models, new Set(['fake-mao']), true, PAGE_URL);
   assert.deepEqual(voices.map(({ name }) => name), ['おおい', 'あああ', 'いいい', 'すくない', 'NC']);
   assert.deepEqual(voices[0], {
     uuid: 'many',
@@ -244,21 +244,28 @@ test('hubVoices: 入っている声（どれかの話者の UUID がエンジン
     [true, false, [{ id: 0, name: 'm4a', hasSample: true }, { id: 1, name: 'なし', hasSample: false }]],
     'ライセンスの印は表から。番号は styles の中の位置',
   );
-  assert.deepEqual(hubVoices(models, new Set(), 'win32', PAGE_URL).find(({ uuid }) => uuid === nonCommercial).styles[0].hasSample, false, 'Windows の m4a は鳴らせない');
-  assert.equal(hubVoices([model('a b', 'UUID に空白')], new Set(), 'darwin', PAGE_URL)[0].pageUrl, `${PAGE_URL}/a%20b`, 'UUID は URL に入れる形にする');
-  assert.deepEqual(hubVoices([], new Set(), 'darwin', PAGE_URL), []);
+  const withoutM4a = hubVoices(models, new Set(['fake-mao']), false, PAGE_URL);
+  assert.deepEqual(
+    withoutM4a,
+    voices.map((voice) => ({ ...voice, styles: voice.styles.map((style) => ({ ...style, hasSample: style.hasSample && style.name !== 'm4a' })) })),
+    'この PC で m4a を鳴らせないときは、m4a だけが試し聞きなしになり、ほか（WAV、並び、ライセンスの印）は同じ',
+  );
+  assert.deepEqual([withoutM4a[0].styles[0].hasSample, withoutM4a[4].styles[0].hasSample], [true, false], 'WAV と m4a');
+  assert.equal(hubVoices([model('a b', 'UUID に空白')], new Set(), true, PAGE_URL)[0].pageUrl, `${PAGE_URL}/a%20b`, 'UUID は URL に入れる形にする');
+  assert.deepEqual(hubVoices([], new Set(), true, PAGE_URL), []);
 });
 
-test('findSampleUrl: そのモデルの、そのスタイルの試し聞きの音声の URL。モデルやスタイルや音声がない、この OS で鳴らせないときは null', () => {
+test('findSampleUrl: そのモデルの、そのスタイルの試し聞きの音声の URL。モデルやスタイルや音声がないとき、この PC で m4a を鳴らせないときの m4a は null', () => {
   const models = [model('m', '声', { styles: [{ name: 'wav', sampleUrl: SAMPLE('a.wav') }, { name: 'm4a', sampleUrl: SAMPLE('b.m4a') }, { name: 'なし', sampleUrl: null }] })];
-  // [説明, uuid, スタイルの番号, OS, URL]
+  // [説明, uuid, スタイルの番号, この PC で m4a を鳴らせるか, URL]
   const cases = [
-    ['WAV', 'm', 0, 'win32', SAMPLE('a.wav')],
-    ['Mac の m4a', 'm', 1, 'darwin', SAMPLE('b.m4a')],
-    ['Windows の m4a', 'm', 1, 'win32', null],
-    ['音声がない', 'm', 2, 'darwin', null],
-    ['スタイルがない', 'm', 3, 'darwin', null],
-    ['モデルがない', 'x', 0, 'darwin', null],
+    ['WAV（m4a を鳴らせる PC）', 'm', 0, true, SAMPLE('a.wav')],
+    ['WAV（m4a を鳴らせない PC）', 'm', 0, false, SAMPLE('a.wav')],
+    ['m4a（鳴らせる PC）', 'm', 1, true, SAMPLE('b.m4a')],
+    ['m4a（鳴らせない PC）', 'm', 1, false, null],
+    ['音声がない', 'm', 2, true, null],
+    ['スタイルがない', 'm', 3, true, null],
+    ['モデルがない', 'x', 0, true, null],
   ];
-  for (const [label, uuid, style, platform, url] of cases) assert.equal(findSampleUrl(models, uuid, style, platform), url, label);
+  for (const [label, uuid, style, canPlayM4a, url] of cases) assert.equal(findSampleUrl(models, uuid, style, canPlayM4a), url, label);
 });

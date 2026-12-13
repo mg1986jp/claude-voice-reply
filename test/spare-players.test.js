@@ -1,6 +1,6 @@
 /**
  * 試し聞きで使い回す再生のプロセス（scripts/lib/spare-players.js）のテスト: 1 つだけ起動して使い回す、終わっていたら起動し直す、閉じたあと、
- * 対応していない OS、初期の作り方
+ * m4a を鳴らせるか、対応していない OS、初期の作り方
  *   npm test
  *
  * 再生のプロセスは、このテストの偽物（作った順の番号と、閉じた回数）にする。初期の作り方と、本物の鳴らし方（lib/wav-player.js）との組み合わせは、
@@ -123,6 +123,20 @@ test('close() は、プロセスを終わらせる（受け取ったままの声
   neverFilled.close();
   assert.equal(neverFilled.take(), null);
   assert.equal(unused.made.length, 0, '起動する前に閉じた');
+});
+
+test('canPlayM4a() は、起動しておいたプロセスの答えをそのまま返す。対応していない OS（プロセスがない）では false', async () => {
+  // [説明, 作り方, canPlayM4a() の結果]
+  const cases = [
+    ['鳴らせる', () => ({ usable: true, canPlayM4a: async () => true }), true],
+    ['鳴らせない', () => ({ usable: true, canPlayM4a: async () => false }), false],
+    ['対応していない OS', () => null, false],
+  ];
+  for (const [label, create, expected] of cases) {
+    const spares = new SparePlayers(create);
+    spares.fill();
+    assert.equal(await spares.canPlayM4a(), expected, label);
+  }
 });
 
 test('対応していない OS（作り方が null を返す）では、渡すものも null で、close() は何もしない', () => {

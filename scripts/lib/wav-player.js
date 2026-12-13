@@ -3,6 +3,7 @@
  * 試し聞きの音声だけ（hub/sample-audio.js）
  *
  *   createWavPlayer(platform)  OS に合う鳴らし方を返す。対応していない OS では null
+ *   PLAY_SCRIPT、withoutComments(script)  Windows の再生のスクリプトと、渡す前にコメントを除く処理（テストで確かめるために出す）
  *
  * 返すものは、次の 5 つを持つ:
  *   canPlayM4a(): Promise<boolean>  この PC で m4a を鳴らせるか（reject しない）。createWavPlayer() のすぐあと、play() より前に、1 回だけ
@@ -740,4 +741,4 @@ function createWavPlayer(platform = process.platform) {
   }
 }
 
-module.exports = { createWavPlayer };
+module.exports = { createWavPlayer, PLAY_SCRIPT, withoutComments };

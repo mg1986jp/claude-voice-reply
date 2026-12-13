@@ -1,5 +1,5 @@
 /**
- * WAV を鳴らす処理（scripts/lib/wav-player.js）のテスト
+ * 音声（WAV と m4a）を鳴らす処理（scripts/lib/wav-player.js）のテスト
  *   npm test
  *
  * child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えてから読み込むので、本物の音は出ない。
@@ -22,7 +22,7 @@ const h = require('./helpers');
 const fake = require('./fixtures/fake-spawn').install();
 const osascript = require('./fixtures/fake-osascript');
 // spawn を差し替えたあとに読み込む（wav-player.js は読み込んだ時点で spawn を受け取る）
-const { createWavPlayer } = require('../scripts/lib/wav-player');
+const { createWavPlayer, PLAY_SCRIPT, withoutComments } = require('../scripts/lib/wav-player');
 const { WIN_POWERSHELL } = require('../scripts/lib/windows');
 
 /** 子プロセスの標準出力が、読む側に届くまで待つ（イベントループを 1 回まわす） */
@@ -51,11 +51,11 @@ const BOTH = Object.keys(PLATFORMS);
 
 /**
  * その OS の鳴らし方を作り、作った時点で起動した子プロセスと一緒に返す。ready が届いてから返す（ready: false なら、書かせずに返す）。
- * options は runOsascript() に渡す。初期値では、WAV にも stop にも応えない（テストが reply() で書く）
+ * options は runOsascript() に渡す。初期値では、WAV にも stop にも m4a にも応えない（テストが reply() で書く）
  */
 async function createOn(platform, options = {}) {
   fake.spawned.length = 0;
-  fake.onSpawn = (child) => osascript.runOsascript(child, { onFile: () => osascript.SILENT, onStop: osascript.SILENT, ...options });
+  fake.onSpawn = (child) => osascript.runOsascript(child, { onFile: () => osascript.SILENT, onStop: osascript.SILENT, onM4a: osascript.SILENT, ...options });
   const player = createWavPlayer(platform);
   await flush();
   return { player, child: fake.spawned[0] };
@@ -366,6 +366,98 @@ test('Windows と Mac: 鳴らしている途中や、stop の返事を待って�
   }
 });
 
+// ---- m4a を鳴らせるか ----
+
+/**
+ * canPlayM4a()（h.track() したもの）の答えが、もう届いているかを確かめる。答えを await で待つと、届かない間違いがあるときに、テストが失敗せずに
+ * 待ち続けるため、待たずに見る
+ */
+async function assertAnswered(asked, expected, label) {
+  await flush();
+  assert.deepEqual([asked.settled, asked.value], [true, expected], label);
+}
+
+test('Windows: canPlayM4a() は、標準入力に m4a と書いて聞き、m4a yes なら true、m4a no なら false。答えが届いたら、上限を過ぎても何も起きず、続けて鳴らせる', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // [再生のプロセスの答え, canPlayM4a() の結果]
+  const cases = [
+    [osascript.M4A_YES, true],
+    [osascript.M4A_NO, false],
+  ];
+  for (const [onM4a, expected] of cases) {
+    const { player, child } = await createOn('win32', { ready: false });
+    const asked = h.track(player.canPlayM4a());
+    assert.equal(child.input, 'm4a\n', `${expected}: ready の前でも、すぐに書く`);
+    await reply(child, 'ready');
+    assert.equal(asked.settled, false, `${expected}: ready は、答えではない`);
+    onM4a(child);
+    await assertAnswered(asked, expected, `${expected}: 答えが届いた`);
+    t.mock.timers.tick(60 * 1000);
+    assert.deepEqual([child.kills, player.usable], [[], true], `${expected}: 強制終了しない`);
+    const playing = player.play('a.wav');
+    await reply(child, 'started', 'played');
+    assert.deepEqual(await playing, PLAYED, `${expected}: 続けて鳴らせる`);
+    assert.equal(child.input, 'm4a\na.wav\n', `${expected}: 聞くのは 1 回だけ`);
+    player.close();
+  }
+});
+
+test('Windows: canPlayM4a() は、ready から 5 秒（ready のあとに聞いたときは、聞いたときから 5 秒）たっても答えがなければ false。そのあとに届いた m4a yes は無視し、プロセスは使い続ける', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // [説明, ready を先に書くか, 聞いてから、5 秒を数え始めるまでにすること]
+  const cases = [
+    ['ready の前に聞いた', false, async (child, asked) => {
+      t.mock.timers.tick(10 * 1000);
+      await flush();
+      assert.equal(asked.settled, false, 'ready を待つ時間は、数えない');
+      await reply(child, 'ready');
+    }],
+    ['ready のあとに聞いた', true, async () => {}],
+  ];
+  for (const [label, ready, untilCounting] of cases) {
+    const { player, child } = await createOn('win32', { ready });
+    const asked = h.track(player.canPlayM4a());
+    await untilCounting(child, asked);
+    t.mock.timers.tick(4999);
+    await flush();
+    assert.equal(asked.settled, false, `${label}: 5 秒たつまでは待つ`);
+    t.mock.timers.tick(1);
+    await assertAnswered(asked, false, `${label}: 5 秒で false`);
+    await reply(child, 'm4a yes');
+    assert.deepEqual([child.kills, player.usable], [[], true], `${label}: 強制終了せず、まだ鳴らせる`);
+    const playing = h.track(player.play('a.wav'));
+    await reply(child, 'm4a yes');
+    assert.equal(playing.settled, false, `${label}: 遅れて届いた答えを、鳴らしている音声への返事と取り違えない`);
+    await reply(child, 'started', 'played');
+    assert.deepEqual(await playing.promise, PLAYED, label);
+    player.close();
+  }
+});
+
+test('Windows: canPlayM4a() の答えが届く前にプロセスが終わったら（起動できないときも）、5 秒を待たずに false', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // [説明, ready を書くか, 終わり方]
+  const cases = [
+    ['起動できない', false, (child) => child.emit('error', new Error('ENOENT: injected by test'))],
+    ['ready の前に終わる', false, (child) => child.finish(1)],
+    ['ready のあとに終わる', true, (child) => child.finish(1)],
+  ];
+  for (const [label, ready, end] of cases) {
+    const { player, child } = await createOn('win32', { ready });
+    const asked = h.track(player.canPlayM4a());
+    end(child);
+    await assertAnswered(asked, false, label);
+    assert.deepEqual([child.kills, player.usable], [[], false], label);
+  }
+});
+
+test('Mac: canPlayM4a() は、再生のプロセスに聞かずに true', async () => {
+  const { player, child } = await createOn('darwin', { ready: false });
+  await assertAnswered(h.track(player.canPlayM4a()), true);
+  assert.equal(child.input, '');
+  child.finish(0);
+});
+
 // ---- Windows の再生のスクリプト ----
 
 /** PowerShell に -EncodedCommand で渡した再生のスクリプト */
@@ -379,7 +471,44 @@ test('Windows: Windows PowerShell 5.1 を窓を出さずに起動し、再生の
   player.close();
 });
 
-test('Windows の再生のスクリプト: 標準入力を UTF-8 で先読みし、WAV の形を確かめ、waveOut で鳴らす。装置が休んでいるかもしれないときは、先に無音で起こす', async () => {
+/** 再生のスクリプトの、from から to の前まで（どちらも、なければ失敗にする） */
+function partOf(script, from, to) {
+  const [start, end] = [script.indexOf(from), script.indexOf(to)];
+  assert.ok(start >= 0 && end > start, `${from} のあとに ${to} がある`);
+  return script.slice(start, end);
+}
+
+test('withoutComments(): # で始まる行（字下げしたものも）と、空の行だけを除く。文字列の中の # と、行の途中の # は残す', () => {
+  // [行, 残るか]
+  const lines = [
+    ['# 行の頭のコメント', false],
+    ['    # 字下げしたコメント', false],
+    ['#', false],
+    ['', false],
+    ['   ', false],
+    ["$a = '# 文字列の頭'", true],
+    ["'#1'", true],
+    ['  "a # b"', true],
+    ['Start-Wake # 行の途中のコメント', true],
+  ];
+  const kept = lines.filter(([, remains]) => remains).map(([line]) => line);
+  assert.equal(withoutComments(lines.map(([line]) => line).join('\n')), kept.join('\n'));
+});
+
+test('Windows の再生のスクリプト: PowerShell に渡すのは、コメントの行と空の行を除いたもので、ほかの行は、書いたまま同じ順に並ぶ。コマンド行の上限（32,767 文字）に収まる', async () => {
+  const { player, child } = await createOn('win32');
+  player.close();
+  const written = PLAY_SCRIPT.split('\n');
+  const sent = decodeScript(child).split('\n');
+  const isDropped = (line) => line.trim() === '' || line.trim().startsWith('#');
+  assert.deepEqual(sent, written.filter((line) => !isDropped(line)));
+  assert.ok(written.some((line) => line.trim().startsWith('#')), 'ファイルに書いてあるスクリプトには、コメントがある');
+  // 行をまたぐ文字列があると、中の # で始まる行と空の行まで消える。どの行でも、引用符が閉じていることを確かめる
+  for (const quote of ["'", '"']) assert.deepEqual(sent.filter((line) => line.split(quote).length % 2 === 0), [], `${quote} が、その行の中で閉じている`);
+  assert.ok([child.command, ...child.args].join(' ').length < 32767);
+});
+
+test('Windows の再生のスクリプト: 標準入力を UTF-8 で先読みし、WAV か m4a かを中身で見分け、WAV は waveOut、m4a は WinRT の MediaPlayer で鳴らす。使わないと決めたものは使わない', async () => {
   const { player, child } = await createOn('win32');
   player.close();
   const script = decodeScript(child);
@@ -387,31 +516,46 @@ test('Windows の再生のスクリプト: 標準入力を UTF-8 で先読みし
   const expectations = [
     ['[System.Text.UTF8Encoding]::new($false)', '標準入力を UTF-8 で読む（日本語のパスが化けないように）'],
     ["return $read.IsCompleted -and ($null -eq $read.Result -or $read.Result -eq 'stop')", 'stop と、標準入力が閉じたことを、待たずに見る'],
+    ["return $bytes.Length -ge 12 -and $ascii.GetString($bytes, 4, 4) -eq 'ftyp'", 'm4a は、中身（4 バイト目からの ftyp）で見分ける'],
     ["$ascii.GetString($bytes, 0, 4) -ne 'RIFF'", 'WAV の形（先頭の RIFF）を確かめる'],
     ["$ascii.GetString($bytes, 8, 4) -ne 'WAVE'", 'WAV の形（WAVE）を確かめる'],
     ['$doneFlag = 1', '鳴り終わりの印は WHDR_DONE（1）'],
     ['$wakeAfterMs = 5000', '5 秒以上音を出していなければ、先に起こす'],
+    ['$startLimitMs = 5000', 'm4a が 5 秒たっても鳴り始めなければ、鳴らせなかったことにする'],
     ["[Delegate]::CreateDelegate([Action], $waker, 'PlaySync')", '起こすための無音は、鳴り終わるまで戻らない PlaySync() で鳴らす'],
     ['[System.Threading.Tasks.Task]::Run($wake)', '無音は別のスレッドで鳴らす（その間も stop を見る）'],
   ];
   for (const [fragment, label] of expectations) {
     assert.ok(script.includes(fragment), label);
   }
-  // 使わないと決めたもの（wav-player.js の PLAY_SCRIPT の上の説明）。スクリプトの中のコメントは除いて確かめる
-  const code = script.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n');
-  for (const unused of ['Add-Type', '[Console]::In.', '.Play()', 'MediaPlayer', '[Environment]::Exit']) {
-    assert.equal(code.includes(unused), false, `${unused} は使わない`);
+  // 使わないと決めたもの（wav-player.js の PLAY_SCRIPT の上の説明）。System.Windows.Media は WPF の MediaPlayer
+  for (const unused of ['Add-Type', '[Console]::In.', '$waker.Play()', 'System.Windows.Media', '[Environment]::Exit']) {
+    assert.equal(script.includes(unused), false, `${unused} は使わない`);
   }
 });
 
-test('Windows の再生のスクリプト: 鳴らす手順と、行を読むループが、決まりどおりの順に並んでいる（stopped を書くのは、ループの 1 か所だけ）', async () => {
+test('Windows の再生のスクリプト: 鳴らす手順と、m4a を鳴らせるかを調べる手順と、行を読むループが、決まりどおりの順に並んでいる（played と stopped を書くのは、それぞれ 1 か所だけ）', async () => {
   const { player, child } = await createOn('win32');
   player.close();
   const script = decodeScript(child);
-  const loopAt = script.indexOf('\n$read = $reader.ReadLineAsync()');
+  const loopAt = '\n$read = $reader.ReadLineAsync()';
   // [説明, 手順の入っている所, 手順]
   const cases = [
-    ['形式を確かめる', script.slice(script.indexOf("if ($id -eq 'fmt ') {"), script.indexOf("} elseif ($id -eq 'data') {")), [
+    ['MediaPlayer を作る', partOf(script, 'function New-M4aPlayer', 'function Test-M4aPlayable'), [
+      '[Windows.Media.Playback.MediaPlayer, Windows.Media, ContentType = WindowsRuntime]::new()',
+      '.AutoPlay = $false',
+      '.CommandManager.IsEnabled = $false', // 音量の表示や再生キーに、この音を出さない
+    ]],
+    ['m4a を鳴らせるかを調べる', partOf(script, 'function Test-M4aPlayable', 'function Test-M4a('), [
+      'try {',
+      "Import-Native 'mfplat.dll'",
+      '::MFStartup(0x20070, 1) -ne 0) { return $false }', // Media Foundation が失敗を返した
+      '$script:player = New-M4aPlayer', // 作れたら、鳴らすのに使い回す
+      'return $true',
+      '} catch {', // DLL がない、MediaPlayer を作れない
+      'return $false',
+    ]],
+    ['WAV の形式を確かめる', partOf(script, "if ($id -eq 'fmt ') {", "} elseif ($id -eq 'data') {"), [
       'if ($available -lt 16) { throw',
       // PCM（1）でなければ、cbSize が半分しかないもの（17 バイト）と、cbSize の分がそろっていないものを断る（16 バイトの IEEE float は受け入れる）
       'if ([BitConverter]::ToUInt16($bytes, $start) -ne 1 -and',
@@ -420,32 +564,60 @@ test('Windows の再生のスクリプト: 鳴らす手順と、行を読むル�
       '$format = [byte[]]::new([Math]::Max(18, $available))', // 足りない分は 0 で埋める（cbSize が 0 になる）
       '[Array]::Copy($bytes, $start, $format, 0, $available)',
     ]],
-    ['後始末に失敗したとき', script.slice(script.indexOf('function Assert-Cleanup'), script.indexOf('function Invoke-Play')), [
+    ['休んでいるかもしれない装置を起こす', partOf(script, 'function Wait-Awake', 'function Assert-Wave'), [
+      '$quiet.ElapsedMilliseconds -gt $wakeAfterMs) { Start-Wake }',
+      'while (-not $waking.IsCompleted) {', // 起きるのを待つ間も、stop を見る
+      'if (Test-StopRequested) { return $false }',
+      'return -not (Test-StopRequested)', // 起きたあとも、鳴らし始める前に stop を見る
+    ]],
+    ['後始末に失敗したとき', partOf(script, 'function Assert-Cleanup', 'function Invoke-Wave'), [
       'if ($code -ne 0) {',
       'Write-Message "fatal $name $code"', // 理由を書いてから終わる（プロセスが終わらない failed とは、別の行にする）
       'exit 1',
     ]],
-    ['WAV を 1 つ鳴らす', script.slice(script.indexOf('function Invoke-Play'), loopAt), [
-      '$wav = Read-Wav $file', // 読み込んで、WAV の形を確かめる
-      '$quiet.ElapsedMilliseconds -gt $wakeAfterMs) { Start-Wake }', // 休んでいるかもしれなければ、起こす
-      'while (-not $waking.IsCompleted) {', // 起きるのを待つ間も、stop を見る
-      'if (Test-StopRequested) { return }',
-      'if (Test-StopRequested) { return }', // 鳴らし始める前の stop では、started を書かない
+    ['WAV を鳴らす', partOf(script, 'function Invoke-Wave', 'function Invoke-M4a'), [
       '$winmm::waveOutOpen(',
       '$winmm::waveOutPrepareHeader(',
       '$winmm::waveOutWrite(',
       "Write-Message 'started'", // 音を渡してから書く
       '-band $doneFlag) -eq 0) {', // 鳴り終わりの印が付くまで、stop を見ながら待つ
-      'if (Test-StopRequested) { return }',
+      'if (Test-StopRequested) {',
+      '$stopped = $true',
       '} finally {', // 止めたときも、失敗したときも、装置を放す
       "Assert-Cleanup 'waveOutReset' ($winmm::waveOutReset($device))", // 1 つでも失敗したら、そこで終わる（Assert-Cleanup）
       "if ($prepared) { Assert-Cleanup 'waveOutUnprepareHeader' ($winmm::waveOutUnprepareHeader($device, $memory, $headerSize)) }",
       "Assert-Cleanup 'waveOutClose' ($winmm::waveOutClose($device))",
       '$marshal::FreeHGlobal($memory)', // 装置を放せたときだけ、WAV のメモリを片付ける
-      "Write-Message 'played'", // 片付けてから、最後まで鳴らしたか、失敗したかを書く
+      'return -not $stopped', // 片付けてから、最後まで鳴らしたかを返す
+    ]],
+    ['m4a を鳴らす', partOf(script, 'function Invoke-M4a', 'function Invoke-Play'), [
+      'if ($null -eq $player) { $script:player = New-M4aPlayer }', // 1 つを使い回す
+      '::CreateFromUri([System.Uri]::new($file))',
+      '$player.Source = $source',
+      '$player.Play()',
+      '$state = $player.PlaybackSession.PlaybackState',
+      "if ($source.State -eq 'Failed' -or ($opening -and $state -eq 'None')) { throw", // 開けない、鳴らせない形式
+      "if ($state -eq 'Paused') { return $true }", // 鳴り始めたあとで止まったら、鳴り終わり
+      "} elseif ($state -eq 'Playing') {",
+      "Write-Message 'started'", // 鳴り始めてから書く
+      '} elseif ($waited.ElapsedMilliseconds -gt $startLimitMs) {', // 鳴り始めないまま上限を過ぎたら、待つのをやめる
+      'throw [System.TimeoutException]::new()',
+      'if (Test-StopRequested) { return $false }',
+      '} finally {', // 止めたときも、失敗したときも、音を止めてファイルを放す
+      '$player.Pause()',
+      '$player.Source = $null',
+      '$source.Dispose()',
+    ]],
+    ['音声を 1 つ鳴らす', partOf(script, 'function Invoke-Play', loopAt), [
+      '$bytes = [System.IO.File]::ReadAllBytes($file)',
+      '$wav = if (Test-M4a $bytes) { $null } else { Read-Wav $bytes }', // 読み込んで、どちらかを見分ける
+      'if (-not (Wait-Awake)) { return }', // WAV も m4a も、先に装置を起こす。止められたら、started を書かない
+      '$finished = if ($null -eq $wav) { Invoke-M4a $file } else { Invoke-Wave $wav }',
+      "if ($finished) { Write-Message 'played' }", // 最後まで鳴らしたときだけ書く
+      '} catch {',
       "'failed {0} 0x{1:X8}'",
     ]],
-    ['行を読むループ', script.slice(loopAt), [
+    ['行を読むループ', script.slice(script.indexOf(loopAt)), [
       '$read = $reader.ReadLineAsync()',
       'Start-Wake', // 起動したときも、先に装置を起こす
       "Write-Message 'ready'",
@@ -453,6 +625,8 @@ test('Windows の再生のスクリプト: 鳴らす手順と、行を読むル�
       '$read = $reader.ReadLineAsync()', // 鳴らす前に、次の行を頼んでおく
       "if ($line -eq 'stop') {",
       "Write-Message 'stopped'",
+      "} elseif ($line -eq 'm4a') {", // 聞かれたときだけ、m4a を鳴らせるかを調べる
+      "Write-Message $(if (Test-M4aPlayable) { 'm4a yes' } else { 'm4a no' })",
       "} elseif ($line -ne '') {",
       'Invoke-Play $line',
     ]],
@@ -461,9 +635,8 @@ test('Windows の再生のスクリプト: 鳴らす手順と、行を読むル�
     const positions = positionsInOrder(part, steps);
     assert.deepEqual(steps.filter((_, index) => positions[index] < 0), [], `${label}: 手順がこの順に並んでいる`);
   }
-  assert.equal(script.split("'stopped'").length - 1, 1, 'stopped を書くのは 1 か所だけ');
+  for (const fragment of ["'played'", "'stopped'", '[Windows.Media.Playback.MediaPlayer,']) assert.equal(script.split(fragment).length - 1, 1, `${fragment} は 1 か所だけ`);
 });
-
 // ---- Mac の再生のスクリプト ----
 
 /** JavaScript for Automation の nil（isNil() が true） */
