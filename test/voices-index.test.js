@@ -257,7 +257,7 @@ test('AivisSpeech が読んでいる途中で失敗したら、そこでやめ�
 
 test('AivisSpeech で読んでいる間に kill() すると、AivisSpeech を止め、OS の声には切り替えない', async (t) => {
   const engine = await startFakeEngine(t);
-  // osascript は started だけを書き、止められるまで鳴らし終えない
+  // osascript は started だけを書き、stop で止められるまで鳴らし終えない
   const held = [];
   resetSpawn({ say: INSTANT.say, osascript: osascriptWith((file) => {
     held.push(file);
@@ -270,7 +270,8 @@ test('AivisSpeech で読んでいる間に kill() すると、AivisSpeech を止
   voice.kill();
 
   await speaking;
-  assert.deepEqual(spawnedBy('osascript')[0].kills, ['SIGKILL']);
+  const [player] = spawnedBy('osascript');
+  assert.deepEqual([player.input, player.kills], [`${held[0]}\nstop\n`, []], '再生のプロセスは強制終了せず、音だけを止める');
   assert.deepEqual(spawnedBy('say'), [], 'OS の声に切り替えない');
 });
 

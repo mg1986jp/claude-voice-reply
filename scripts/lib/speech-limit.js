@@ -27,7 +27,8 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * 声を止めてから、読み上げ（声の子プロセス）が終わるのを待つ上限。
- * ふつうは止めるとすぐに終わる（Mac は SIGKILL、Windows は TerminateProcess で強制的に終わらせる）。
+ * ふつうは止めるとすぐに終わる。OS の声は、子プロセスを強制終了する（Mac は SIGKILL、Windows は TerminateProcess）。エンジンの声は、
+ * 再生のプロセスに止める命令を送り、STOP_TIMEOUT_MS（lib/wav-player.js）のうちに返事がないときだけ強制終了するので、それより長くする。
  * それでも終わらないときは、待つのをやめて、ロックを返して終わる（ほかのタブを待たせ続けないため）。
  */
 const STOP_GRACE_MS = 2000;

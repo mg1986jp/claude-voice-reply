@@ -191,7 +191,7 @@ let drawn: {
 let viewSwitches = 0
 /** 焦点のある行の key（ui.focus で知る） */
 let focused: string | null = null
-/** mod が上下の矢印で動かしている先（焦点を置き終えたら null。続けて押したときは、ここから次を決める） */
+/** mod が上下の矢印か検索欄の Enter で動かしている先（焦点を置き終えたら null。続けて押したときは、ここから次を決める） */
 let requested: string | null = null
 /** 人が焦点を動かしたか、検索欄に打ったか（まだなら、一覧が届くたびに、選んでいる声の行に焦点を置く） */
 let moved = false
@@ -790,7 +790,7 @@ async function sendNearby($: EngineInterface, rows: readonly Row[], key: string 
 }
 
 /**
- * 上下の矢印で焦点を動かし、置けたら、その声で試し聞きする（検索欄なら、試し聞きを止める）。焦点の行が見えていなければ、Claude Code が
+ * 上下の矢印か検索欄の Enter で焦点を動かし、置けたら、その声で試し聞きする（検索欄なら、試し聞きを止める）。焦点の行が見えていなければ、Claude Code が
  * 見える所までスクロールする。mod が置いた焦点では ui.focus のフックが呼ばれないので、試し聞きはここで送る
  */
 async function moveFocus($: EngineInterface, key: string): Promise<void> {
@@ -941,11 +941,11 @@ async function setQuery($: EngineInterface, value: string): Promise<void> {
   await update($, pane, (state): PaneState => withSearch(state, value))
 }
 
-/** 検索欄で Enter。絞り込んだ一覧の最初の行（‹ Back を除く）に焦点を移す */
+/** 検索欄で Enter。絞り込んだ一覧の最初の行（‹ Back を除く）に焦点を移し、その声で試し聞きする（上下の矢印で移ったときと同じ。moveFocus()） */
 async function submitQuery($: EngineInterface, value: string): Promise<void> {
   await setQuery($, value)
   const key = firstFocusKey(viewRows(await read($, pane), await read($, voices), true))
-  if (key !== null) void placeFocus($, key)
+  if (key !== null) void moveFocus($, key)
 }
 
 /**

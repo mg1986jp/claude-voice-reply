@@ -726,24 +726,38 @@ test('行に焦点があるときの Backspace は、検索欄の終わりの 1 
   assert.equal(pane.state().query, 'a');
 });
 
-test('検索欄に打つと行を絞り込み、Enter で絞り込んだ最初の行に焦点を移す。当てはまる行がなければ「No matches」と出し、焦点は動かさない', async () => {
+test('検索欄に打つと行を絞り込み、Enter で絞り込んだ最初の行に焦点を移して、その声で試し聞きする。当てはまる行がなければ「No matches」と出し、焦点は動かさず、試し聞きもしない', async () => {
   const pane = await openPane();
   await pane.typeInField('kyo');
   assert.deepEqual(pane.buttons(), ['os:Kyoko@1']);
-  assert.deepEqual((await during(pane, () => pane.enterInField('kyoko'))).focus, ['os:Kyoko@1']);
+  assert.deepEqual(await during(pane, () => pane.enterInField('kyoko')), { result: undefined, commands: [PREVIEW.kyoko], focus: ['os:Kyoko@1'] });
   assert.equal(pane.state().query, 'kyoko');
-  assert.deepEqual((await during(pane, () => pane.enterInField('どこにもない'))).focus, []);
+  assert.deepEqual(await during(pane, () => pane.enterInField('どこにもない')), { result: undefined, ...NOTHING });
   assert.deepEqual(pane.lines(), ['検索欄（Filter by name）どこにもない', '<dim>No matches</>', '', FOOTER.open]);
 });
 
-test('スタイルの一覧でも、検索欄に打つと絞り込み、Enter で最初のスタイルに焦点を移す。「‹ Back」のある画面でも、Back でなくスタイルに移す', async () => {
+test('検索欄の Enter で移った先でも、焦点の近くの声を nearby で送る。焦点を置けなければ、試し聞きも nearby も送らない', async () => {
+  const pane = await openPane();
+  await pane.focusMoved(KEY.anna);
+  const before = pane.nearby().length;
+  await pane.enterInField('');
+  assert.deepEqual(pane.nearby().slice(before), [[{ engine: 'aivisspeech', styleId: 21 }]], 'Anna から最初の行（まお）に移ったので、近くの声は Anna');
+
+  const refused = await openPane();
+  refused.answers.focus = () => ({ deny: 'ほかの画面が使っている' });
+  const sent = refused.nearby().length;
+  const { commands } = await during(refused, () => refused.enterInField('kyo'));
+  assert.deepEqual([commands, refused.nearby().length], [[], sent], '焦点を置けなかった');
+});
+
+test('スタイルの一覧でも、検索欄に打つと絞り込み、Enter で最初のスタイルに焦点を移して、そのスタイルで試し聞きする。「‹ Back」のある画面でも、Back でなくスタイルに移す', async () => {
   const terminal = await openStyles();
   await terminal.typeInField('あま');
   assert.deepEqual(terminal.buttons(), ['style:aivisspeech:12@0']);
-  assert.deepEqual((await during(terminal, () => terminal.enterInField('あま'))).focus, ['style:aivisspeech:12@0']);
+  assert.deepEqual(await during(terminal, () => terminal.enterInField('あま')), { result: undefined, commands: [PREVIEW.mao], focus: ['style:aivisspeech:12@0'] });
 
   const desktop = await openStyles({ screen: { surface: 'desktop' } });
-  assert.deepEqual((await during(desktop, () => desktop.enterInField(''))).focus, [shifted(KEY.normal)]);
+  assert.deepEqual(await during(desktop, () => desktop.enterInField('')), { result: undefined, commands: [PREVIEW.maoNormal], focus: [shifted(KEY.normal)] });
 });
 
 test('検索欄に打ち始めたら、あとから届いた一覧で、選んでいる声の行に焦点を移さない', async () => {

@@ -15,11 +15,11 @@
  *   { type: 'list' }            声の一覧を返す。1 回目は、エンジンを起動する（下の「エンジン」）。
  *                               そのあとも、エンジンの状態が変わるたびと OS の声の一覧が取れたときに、一覧を送り直す
  *   { type: 'preview', voice }  その声で、試し聞きの文（previewText()）を読む（AivisHub の声は、AivisHub の試し聞きの音声を鳴らす）。前の試し聞きは、すぐに止める（合成の途中なら、HTTP の
- *                               要求を取りやめる）。すぐに鳴らせる声は、待たずに読み始める。その場で作る声と、続けて押したときは、
- *                               PREVIEW_DELAY_MS 待ってから読み始め、その間に次の preview が来たら読まない（Previewer の説明）。
+ *                               要求を取りやめる）。すぐに鳴らせる声は、待たずに読み始める。その場で作る声は PREVIEW_DELAY_MS、
+ *                               続けて押したときは BURST_WINDOW_MS 待ってから読み始め、その間に次の preview が来たら読まない（Previewer の説明）。
  *                               OS の声は、1 回目の list で声ごとに先に WAV に書いておく（voices/os-preview.js。say などは鳴り始めるまでに
  *                               約 2 秒かかるため）。エンジンの声は、作った 1 文目を取っておき、次からは作らずに鳴らす（voices/preview-cache.js）。
- *                               どちらも、先に起動しておいた再生のプロセスで鳴らす（lib/spare-players.js）
+ *                               どちらも、先に起動しておいた再生のプロセス 1 つを使い回して鳴らす（lib/spare-players.js）
  *   { type: 'stop' }            今の試し聞きを止める（読み始める前なら読まない）。画面は、焦点が声のない所（検索欄、‹ Back）に移ったときに送る。
  *                               答えは、止めた試し聞きの preview の答え（stopped か skipped）だけ
  *   { type: 'nearby', voices }  焦点の近くの声（voice の配列。すぐ下、すぐ上、2 つ下、2 つ上の順）。焦点が止まっていて、エンジンが空いているときに、
@@ -124,11 +124,15 @@ const { readVoice, writeVoice } = require('./lib/voice-settings');
 const { readSpeakPrompt } = require('./lib/prompts');
 
 /**
- * その場で作る声の試し聞きと、続けて押したときの試し聞きを、読み始めるまで待つ時間（Previewer の説明）。
- * 上下の矢印を 0.1 秒おきに押したときに、通り過ぎた行の声を作り始めない長さにする
+ * その場で作る声の試し聞きを、読み始めるまで待つ時間（Previewer の説明）。
+ * 上下の矢印を 0.1 秒おきに押したときに、最初の行の声を作り始めない長さにする
  */
 const PREVIEW_DELAY_MS = 150;
-/** 前の試し聞きが来てから、これより短い間に来た試し聞きは、続けて押したものとみなす */
+/**
+ * 前の試し聞きが来てから、これより短い間に来た試し聞きは、続けて押したものとみなす。続けて押したときに、読み始めるまで待つ時間にも使う。
+ * 2 つを同じにするのは、続けて押している間は、どの速さでも通り過ぎた行を鳴らさないため（待つ時間のほうが短いと、その間の速さ
+ * （150 ミリ秒だったときの 0.15〜0.3 秒おき）で押したときに、1 行ごとに鳴り始めては止まる。#82）
+ */
 const BURST_WINDOW_MS = 300;
 /** セッションが渡されなかったときに、読み上げの順番待ちで使うセッション（どのタブとも違うので、ほかのタブの読み上げを待つ） */
 const NO_SESSION = 'voice-picker';
@@ -214,9 +218,8 @@ const PreviewResult = Object.freeze({
  *   その場で作る声  PREVIEW_DELAY_MS。エンジンは、HTTP の要求を取りやめても、頼まれた声を作り続け、頼まれた順に 1 つずつ作る。
  *                   通り過ぎた行の声を作り始めると、目当ての声がその後ろに並ぶ（2026-12-10 に AivisSpeech Engine で、ほかの声を 1 つ
  *                   作っている途中に頼むと、1 文目ができるまでが 0.85 秒から 1.71 秒に延びた）
- *   続けて押したとき（前の試し聞きから BURST_WINDOW_MS のうち）  すぐに鳴らせる声でも PREVIEW_DELAY_MS。待たないと、通り過ぎた行の声が
- *                   それぞれ鳴りかけ、そのたびに先に起動しておいた再生のプロセス（lib/spare-players.js）を 1 つ使うので、目当ての行で、
- *                   代わりのプロセスが鳴らせるようになるのを待つ（約 0.5 秒）。続けて押したうちの最初の行は、続けて押すとはまだ分からないので、
+ *   続けて押したとき（前の試し聞きから BURST_WINDOW_MS のうち）  すぐに鳴らせる声でも BURST_WINDOW_MS。待たないと、通り過ぎた行の声が
+ *                   それぞれ鳴りかけては止まる。続けて押したうちの最初の行は、続けて押すとはまだ分からないので、
  *                   すぐに鳴らせる声なら鳴り始める（次に押したときに止める）
  * その前に、裏でその声を用意している途中なら（voices/preview-prefetch.js の inFlight()）、その段が終わるのを待つ。同じ文を並べて作ると、
  * どちらも遅くなる（2026-12-10 に AivisSpeech Engine で、裏で 1 文目を作っている途中に試し聞きを始めると、鳴り始めるまでが
@@ -294,7 +297,7 @@ class Previewer {
       }
       // 待つ時間（Previewer の説明）。止められたら、sleep() は reject して、すぐに終わる
       if (burst || !(await run.voice.canPlayAtOnce(text))) {
-        await sleep(PREVIEW_DELAY_MS, undefined, { signal: run.signal }).catch(() => {});
+        await sleep(burst ? BURST_WINDOW_MS : PREVIEW_DELAY_MS, undefined, { signal: run.signal }).catch(() => {});
       }
       if (run.stopped) return PreviewResult.SKIPPED;
       await previous;
@@ -326,7 +329,7 @@ class VoicePicker {
   #previewer;
   /** OS の声の試し聞きを、先に WAV に書いておくもの */
   #osPreview;
-  /** 先に起動しておく再生のプロセス（試し聞きで使う） */
+  /** 先に起動しておき、試し聞きで使い回す再生のプロセス */
   #players = new SparePlayers();
   /** エンジンの声の試し聞きの 1 文目を、取っておくもの */
   #previewCache;
@@ -366,7 +369,7 @@ class VoicePicker {
     this.#osPreview = new OsPreviewAudio({
       parentDir: getAudioDir(dataDir),
       makeVoice: (name) => getOsVoice(env, name),
-      takePlayer: () => this.#players.take(),
+      players: this.#players,
     });
   }
 
@@ -565,7 +568,7 @@ class VoicePicker {
       found.osVoice === undefined
         ? () =>
             engineVoice.createWithStyle(found.engine, this.#env, found.style.id, {
-              takePlayer: () => this.#players.take(),
+              players: this.#players,
               firstSentenceCache: this.#previewCache,
               activity: this.#prefetcher.activity(found.engine.name),
             })
@@ -590,7 +593,7 @@ class VoicePicker {
     const makeVoice = () =>
       new RenderedVoice(
         () => this.#samples.file(url),
-        () => this.#players.take(),
+        this.#players,
         () => this.#samples.has(url),
       );
     this.#previewer.play(makeVoice, '').then((result) => {

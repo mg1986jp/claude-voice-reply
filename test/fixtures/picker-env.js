@@ -22,11 +22,14 @@
  *     { event: 'abort' }                  startEngines() の signal で取りやめた
  *     { event: 'keepOnly', keep, reason } keepOnly() に渡したもの
  *     { event: 'render', voice, text }    say -o で書いた
+ *     { event: 'spawnPlayer' }            再生のプロセスを起動した
  *     { event: 'play', wav }              再生のプロセスが WAV を鳴らし始めた（中身）
- *     { event: 'stopPlaying' }            再生のプロセスを止めた
+ *     { event: 'stopPlaying' }            再生のプロセスに stop と書いた（鳴っている音だけを止めた）
+ *     { event: 'killPlayer', signal }     再生のプロセスを強制終了した
  *     { event: 'listed', engine }         係が、エンジンの声の一覧（scripts/voices/engine-voice.js の listSpeakers()）を受け取った
  *     { event: 'preload', engine, styleId }  係が、その声を前もって読み込ませた（engine-voice.js の createWithStyle() の preload()）
- *     { event: 'sleep', ms }              係が、node:timers/promises の setTimeout() で待ち始めた（試し聞きを読み始めるまでの待ちは 150）
+ *     { event: 'sleep', ms }              係が、node:timers/promises の setTimeout() で待ち始めた（試し聞きを読み始めるまでの待ちは、
+ *                                         その場で作る声が 150、続けて押したときが 300）
  * - FAKE_SIGTERM_ON_PLAY を付けると、WAV を鳴らし始めたときに、プロセスに SIGTERM が届いたことにする
  *   （Windows では外から送るとハンドラーが動かずに終わるため、process.emit で起こす）
  * - FAKE_STDOUT_ERROR を付けると、標準出力に最初に書いたあとで、標準出力の error を起こす（画面が先に閉じたとき）
@@ -159,11 +162,14 @@ const sigtermOnPlay = lookup({ true: () => setImmediate(() => process.emit('SIGT
 
 /** osascript の動き: 再生のプロセス。WAV の中身で応え方を決める */
 const playWav = (child) => {
+  log({ event: 'spawnPlayer' });
   const kill = child.kill.bind(child);
   child.kill = (signal) => {
-    log({ event: 'stopPlaying' });
+    log({ event: 'killPlayer', signal });
     return kill(signal);
   };
+  // 書いたときに書き留める（シグナルを受けたときは、偽の osascript が読む前に、係が終わることがある）
+  child.on('input', (text) => lookup({ 'stop\n': () => log({ event: 'stopPlaying' }) }, text, () => {})());
   osascript.runOsascript(child, {
     onFile: (file) => {
       const wav = fs.readFileSync(file, 'utf8');

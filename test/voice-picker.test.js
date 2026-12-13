@@ -191,8 +191,10 @@ const firstMade = (engine, name) =>
 /** 取っておいた試し聞きの 1 文目の WAV（voices/preview-cache.js の置き場所） */
 const cachedWavs = (ctx) =>
   fs.readdirSync(path.join(ctx.dataDir, 'preview-cache'), { recursive: true }).filter((name) => String(name).endsWith('.wav'));
-/** 試し聞きを読み始めるまで待った時間（test/fixtures/picker-env.js の sleep のうち、150 のもの） */
-const waits = (ctx) => ctx.events('sleep').map(({ ms }) => ms).filter((ms) => ms === 150);
+/** 試し聞きを読み始めるまで待った時間（test/fixtures/picker-env.js の sleep のうち、その場で作る声の 150 と、続けて押したときの 300） */
+const waits = (ctx) => ctx.events('sleep').map(({ ms }) => ms).filter((ms) => [150, 300].includes(ms));
+/** 再生のプロセスを起動した回数と、強制終了した回数 */
+const playerCounts = (ctx) => ['spawnPlayer', 'killPlayer'].map((event) => ctx.events(event).length);
 /** 読み上げの順番待ちに並んだタブ（lib/speech-queue.js の、タブごとの最新の要求のファイル） */
 const latestRequests = (workDir) => fs.readdirSync(workDir).filter((name) => name.startsWith('latest-'));
 
@@ -336,6 +338,7 @@ test('preview の結果: 鳴っている途中に次の preview が来たら sto
   assert.equal(ctx.events('stopPlaying').length, 1, '鳴っている音を止める');
   assert.equal(ctx.voicevox.count('/audio_query'), 0, '待っている間に取りやめた声は、合成しない');
   assert.equal(await closePicker(picker), 0);
+  assert.deepEqual(playerCounts(ctx), [1, 0], '止めたあとも同じ再生のプロセスで鳴らし、閉じるときも強制終了しない');
 
   // 合成の途中と、失敗
   const failing = await setUp(t, { aivisPlan: { '/synthesis': { 1: hold, 2: fail(500) } } });
@@ -350,6 +353,7 @@ test('preview の結果: 鳴っている途中に次の preview が来たら sto
   second.send({ type: 'preview', voice: MAO_AMAAMA });
   assert.equal((await second.answer(previewOf(MAO_AMAAMA), 'まお／あまあま')).result, 'failed', '鳴らし始める前に失敗した（エンジンが 500 を返した）');
   assert.equal(await closePicker(second), 0);
+  assert.deepEqual(playerCounts(failing), [2, 0], '鳴らしている途中で終わった再生のプロセスだけを、起動し直す');
 });
 
 test('stop は、今の試し聞きを止める（鳴っていれば stopped、読み始める前なら skipped）。答えは止めた試し聞きの preview だけで、試し聞きがなければ何も答えない。そのあとも命令を受ける', async (t) => {
@@ -475,7 +479,7 @@ test('裏で用意している途中の声を待っている試し聞きは、�
   assert.equal(await closePicker(picker), 0);
 });
 
-test('試し聞きを読み始めるまでの待ち: すぐに鳴らせる声は待たず、その場で作る声は 150ms 待つ。続けて押したとき（前の試し聞きから 300ms のうち）は、すぐに鳴らせる声も待つ', async (t) => {
+test('試し聞きを読み始めるまでの待ち: すぐに鳴らせる声は待たず、その場で作る声は 150ms 待つ。続けて押したとき（前の試し聞きから 300ms のうち）は、どの声も 300ms 待つ', async (t) => {
   const ctx = await setUp(t);
   const picker = startPicker(t, ctx);
   await listSettled(picker);
@@ -489,11 +493,15 @@ test('試し聞きを読み始めるまでの待ち: すぐに鳴らせる声は
   assert.equal((await picker.answer(previewOf(ZUNDA), 'ずんだもん')).result, 'finished');
   assert.deepEqual(waits(ctx), [150], 'その場で作る声は待つ');
   await h.sleep(400);
-  // 続けて押した（1 回の書き込みで送るので、2 つ目は 1 つ目から 300ms のうちに届く）
-  picker.sendLine(`${JSON.stringify({ type: 'preview', voice: KYOKO })}\n${JSON.stringify({ type: 'preview', voice: OTOYA })}`);
-  assert.equal((await picker.answer(previewOf(OTOYA), 'Otoya')).result, 'finished');
-  assert.equal((await picker.answer(previewOf(KYOKO), 'Kyoko')).result, 'skipped', '1 つ目は、すぐに鳴らせるので待たずに読み始め、2 つ目で止まる');
-  assert.deepEqual(waits(ctx), [150, 150], '続けて押したときは、すぐに鳴らせる声も待つ');
+  // 続けて押した（1 回の書き込みで送るので、どれも前の試し聞きから 300ms のうちに届く）
+  picker.sendLine([KYOKO, OTOYA, ZUNDA].map((voice) => JSON.stringify({ type: 'preview', voice })).join('\n'));
+  await until(() => picker.ofType('preview').length === 5, '続けて押した 3 つの答え');
+  assert.deepEqual(
+    picker.ofType('preview').slice(2).map(({ voice, result }) => [voice, result]),
+    [[KYOKO, 'skipped'], [OTOYA, 'skipped'], [ZUNDA, 'finished']],
+    '1 つ目は、すぐに鳴らせるので待たずに読み始め、2 つ目で止まる。2 つ目は、待っている間に 3 つ目で止まる',
+  );
+  assert.deepEqual(waits(ctx), [150, 300, 300], '続けて押したときは、すぐに鳴らせる声（Otoya）も、その場で作る声（ずんだもん）も、300ms 待つ');
   assert.equal(await closePicker(picker), 0);
 });
 
@@ -760,6 +768,7 @@ test('シグナル（SIGTERM）を受けたら、試し聞きの声を止め、�
   picker.send({ type: 'preview', voice: KYOKO });
   assert.equal(await picker.exited, 0);
   assert.equal(ctx.events('stopPlaying').length, 1, '試し聞きの声を止める');
+  assert.deepEqual(playerCounts(ctx), [1, 0], '再生のプロセスは強制終了しない（標準入力が閉じて、自分で終わる）');
   assert.equal(fs.existsSync(previewDir), false, '書いておいた WAV を消す');
   assert.deepEqual([picker.ofType('preview'), picker.ofType('done'), ctx.events('keepOnly')], [[], [], []], '答えを書かず、エンジンも止めない');
 });
@@ -940,6 +949,7 @@ test('AivisHub の声の preview は、AivisHub の試し聞きの音声を落�
   );
   assert.equal(fs.readdirSync(path.join(ctx.dataDir, 'hub', 'samples')).length, 2, '落とした音声は、データフォルダの hub/samples に取っておく');
   assert.equal(await closePicker(picker), 0);
+  assert.deepEqual(playerCounts(ctx), [1, 0], '再生のプロセスは 1 つを使い回す');
 });
 
 test('voice の形では、AivisHub に問い合わせず、AivisHub の声の preview は error', async (t) => {
