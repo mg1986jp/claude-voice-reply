@@ -3,8 +3,8 @@
  * 対応していない OS、初期の作り方
  *   npm test
  *
- * 再生のプロセスは、このテストの偽物（作った順の番号と、閉じた回数）にする。初期の作り方は、child_process.spawn を偽物
- * （test/fixtures/fake-spawn.js）に差し替えてから読み込んで確かめるので、本物の再生のプロセスは起動しない。
+ * 再生のプロセスは、このテストの偽物（作った順の番号と、閉じた回数）にする。初期の作り方と、本物の鳴らし方（lib/wav-player.js）との組み合わせは、
+ * child_process.spawn を偽物（test/fixtures/fake-spawn.js）に差し替えてから読み込んで確かめるので、本物の再生のプロセスは起動しない。
  *
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く）。
  */
@@ -13,9 +13,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const h = require('./helpers');
 const fake = require('./fixtures/fake-spawn').install();
+const osascript = require('./fixtures/fake-osascript');
 // spawn を差し替えたあとに読み込む（lib/wav-player.js は読み込んだ時点で spawn を受け取る）
 const { SparePlayers } = require('../scripts/lib/spare-players');
+const { createWavPlayer } = require('../scripts/lib/wav-player');
 const { WIN_POWERSHELL } = require('../scripts/lib/windows');
 
 /** 偽の再生のプロセスを作る。made に、作った順に入る（usable を false にすると、終わったプロセスになる。close() でも終わる） */
@@ -69,6 +72,38 @@ test('プロセスが終わっていたら（起動に失敗した、固まっ�
     assert.equal(made.length, 2, `${label}: 起動し直す`);
     assert.equal(spares.take().id, 2, `${label}: そのあとは、起動し直したものを使い回す`);
     assert.equal(made.length, 2, `${label}: もう起動しない`);
+  }
+});
+
+test('本物の鳴らし方（createWavPlayer()）と組み合わせると、fatal が届いたら、プロセスが終わるのを待たずに、次の take() か giveBack() で起動し直す。ふつうの failed では起動し直さない', async (t) => {
+  t.after(() => {
+    fake.onSpawn = () => {};
+  });
+  const responses = {
+    'fatal.wav': (child) => osascript.writeLines(child, 'started', 'fatal waveOutReset 5'),
+    'failed.wav': osascript.FAIL,
+    'next.wav': osascript.PLAY,
+  };
+  fake.onSpawn = (child) => osascript.runOsascript(child, { onFile: (file) => responses[file] });
+  // [説明, 先に鳴らす WAV, 鳴らしたあとにすること, そのときまでに起動した数, 次の take() までに起動した数]
+  const cases = [
+    ['fatal のあとの take()', 'fatal.wav', () => {}, 1, 2],
+    ['fatal のあとの giveBack()', 'fatal.wav', (spares) => spares.giveBack(), 2, 2],
+    ['failed のあとの take()', 'failed.wav', () => {}, 1, 1],
+    ['failed のあとの giveBack()', 'failed.wav', (spares) => spares.giveBack(), 1, 1],
+  ];
+  for (const [label, file, after, spawnedAfter, spawnedByNext] of cases) {
+    fake.spawned.length = 0;
+    const spares = new SparePlayers(() => createWavPlayer('win32'));
+    const first = h.track(spares.take().play(file));
+    await h.waitFor(() => first.settled, 5000, `${label}: 1 つ目の WAV の play() が終わる`);
+    assert.equal(first.value.played, false, label);
+    after(spares);
+    assert.equal(fake.spawned.length, spawnedAfter, label);
+    const next = spares.take();
+    assert.deepEqual([fake.spawned.length, fake.spawned[0].exitCode], [spawnedByNext, null], `${label}: 1 つ目のプロセスは、まだ終わっていない`);
+    assert.deepEqual(await next.play('next.wav'), { played: true, started: true }, `${label}: 次の WAV は鳴る`);
+    spares.close();
   }
 });
 

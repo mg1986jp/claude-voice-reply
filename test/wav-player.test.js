@@ -124,10 +124,37 @@ test('Windows と Mac: failed が届いたら、その WAV は鳴らせなかっ
     const { player, child } = await createOn(platform, { onFile: (file) => responses[file] });
     for (const [file, , expected, label] of cases) {
       assert.deepEqual(await player.play(file), expected, `${platform}: ${label}`);
+      assert.equal(player.usable, true, `${platform}: ${label}: まだ鳴らせる`);
     }
     assert.equal(fake.spawned.length, 1, `${platform}: 再生のプロセスは 1 つだけ起動する`);
     assert.equal(child.input, 'ok.wav\nmissing.wav\nnext.wav\n', platform);
     player.close();
+  }
+});
+
+test('Windows: fatal（音の後始末に失敗した）が届いたら、プロセスが終わるのを待たずに、もう鳴らせないことにしてから play() を終わらせる。次の WAV は渡さない', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // [説明, fatal の前にすること, play() の結果, fatal までに書いた行]
+  const cases = [
+    ['鳴らし終えたあと', (_player, child) => reply(child, 'started'), CUT_SHORT, 'a.wav\n'],
+    ['stop で止めたあと（stopped は届かない）', async (player, child) => {
+      await reply(child, 'started');
+      player.stop();
+    }, CUT_SHORT, 'a.wav\nstop\n'],
+    ['鳴らし始める前の失敗のあと', async () => {}, NOT_PLAYED, 'a.wav\n'],
+  ];
+  for (const [label, before, expected, input] of cases) {
+    const { player, child } = await createOn('win32');
+    const playing = h.track(player.play('a.wav').then((result) => ({ result, usable: player.usable })));
+    await before(player, child);
+    assert.deepEqual([playing.settled, player.usable], [false, true], `${label}: fatal の前`);
+    await reply(child, 'fatal waveOutReset 5');
+    assert.deepEqual(playing.value, { result: expected, usable: false }, `${label}: play() が終わったときには、もう鳴らせない`);
+    assert.equal(child.exitCode, null, `${label}: プロセスは、まだ終わっていない`);
+    assert.deepEqual(await player.play('b.wav'), NOT_PLAYED, `${label}: 次の WAV は鳴らさない`);
+    child.finish(1);
+    t.mock.timers.tick(60 * 1000);
+    assert.deepEqual([child.input, child.kills], [input, []], `${label}: 次の WAV は渡さない。自分で終わったので、強制終了しない`);
   }
 });
 
@@ -386,16 +413,16 @@ test('Windows の再生のスクリプト: 鳴らす手順と、行を読むル�
   const cases = [
     ['形式を確かめる', script.slice(script.indexOf("if ($id -eq 'fmt ') {"), script.indexOf("} elseif ($id -eq 'data') {")), [
       'if ($available -lt 16) { throw',
-      // PCM（1）でなく、cbSize まであるときだけ、cbSize の分がそろっているかを見る（16 バイトの IEEE float は受け入れる）
-      'if ([BitConverter]::ToUInt16($bytes, $start) -ne 1 -and $available -ge 18 -and',
-      '[BitConverter]::ToUInt16($bytes, $start + 16) -gt ($available - 18)) {',
+      // PCM（1）でなければ、cbSize が半分しかないもの（17 バイト）と、cbSize の分がそろっていないものを断る（16 バイトの IEEE float は受け入れる）
+      'if ([BitConverter]::ToUInt16($bytes, $start) -ne 1 -and',
+      '($available -eq 17 -or ($available -ge 18 -and [BitConverter]::ToUInt16($bytes, $start + 16) -gt ($available - 18)))) {',
       'throw [System.IO.InvalidDataException]::new()',
       '$format = [byte[]]::new([Math]::Max(18, $available))', // 足りない分は 0 で埋める（cbSize が 0 になる）
       '[Array]::Copy($bytes, $start, $format, 0, $available)',
     ]],
     ['後始末に失敗したとき', script.slice(script.indexOf('function Assert-Cleanup'), script.indexOf('function Invoke-Play')), [
       'if ($code -ne 0) {',
-      'Write-Message "failed $name $code"', // 理由を書いてから終わる
+      'Write-Message "fatal $name $code"', // 理由を書いてから終わる（プロセスが終わらない failed とは、別の行にする）
       'exit 1',
     ]],
     ['WAV を 1 つ鳴らす', script.slice(script.indexOf('function Invoke-Play'), loopAt), [
@@ -628,6 +655,7 @@ test('Mac の再生のスクリプト: 読み込めたら started、鳴らし終
     const { lines } = runMacScript(script, { input: [[0, 'a.wav\n'], [50, 'b.wav\n']], sounds: { 'a.wav': sound } });
     assert.deepEqual(lines, ['ready', ...expected, 'started', 'played'], label);
   }
+  assert.equal(script.includes('fatal'), false, 'fatal は書かない（書くのは Windows のスクリプトだけ）');
 });
 
 test('Mac の再生のスクリプト: stop 1 つに、いつも stopped を 1 つ返す。鳴っている間の stop では音を止め、そのあとの WAV も鳴らす。標準入力が閉じたら、音を止めて、何も書かずに終わる', async () => {

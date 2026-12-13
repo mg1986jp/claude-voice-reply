@@ -9,16 +9,18 @@
  *                 started  音を鳴らし始めたか（音を出す処理が実際に始まったか。false なら、まだ何も聞こえていない）
  *   stop(): void  鳴っている音を止める。再生のプロセスは残るので、そのあとの play() で、また鳴らせる。鳴らしていなければ何もしない
  *   close(): void もう鳴らさないことを伝え、再生のプロセスを終わらせる（鳴っている音も止まる）
- *   usable: boolean  まだ鳴らせるか（close() していない、再生のプロセスが終わっていない、強制終了していない）
+ *   usable: boolean  まだ鳴らせるか（close() していない、再生のプロセスが終わっていない、強制終了していない、fatal が届いていない）
  *
- * 再生のプロセスとのやり取り（Mac と Windows で同じ。どちらも 1 行ずつ、UTF-8）:
+ * 再生のプロセスとのやり取り（Mac と Windows で同じ。ただし、fatal を書くのは Windows だけ。どちらも 1 行ずつ、UTF-8）:
  *   標準入力   （WAV のパス）   その WAV を鳴らす
  *              stop             鳴っている音を止める
  *              （閉じる）       鳴っている音を止めて、終わる。このプログラムが終わったとき（強制終了されたときも）は、OS が閉じる
  *   標準出力   ready            鳴らす用意ができた（起動したあとに 1 回だけ）
  *              started          鳴らし始めた
  *              played           最後まで鳴らした
- *              failed （理由）  鳴らせなかった。プロセスは終わらず、次の行を待つ（Windows で、音の後始末に失敗したときだけは、書いてから終わる）
+ *              failed （理由）  鳴らせなかった。プロセスは終わらず、次の行を待つ
+ *              fatal （理由）   音の後始末に失敗した。プロセスは、書いたあとすぐに自分で終わるので、終わるのを待たずに、もう使わない。
+ *                               Windows のスクリプトだけが書く（Mac のスクリプトは書かない）
  *              stopped          stop を読んだ。stop 1 つに、いつも 1 つ返す（読んだときに、もう鳴らし終えていても）
  *   WAV のパスを書くのは、ready が届いたあとで、stop の返事（stopped）を待っていないときだけ。鳴り終わりと stop がすれ違っても、
  *   前の WAV への返事を、次の WAV への返事と取り違えないため
@@ -71,7 +73,7 @@ const STOP_TIMEOUT_MS = 1000;
  */
 class PersistentPlayer {
   #proc;
-  /** もう鳴らせないか（プロセスが終わった、強制終了した、close() した） */
+  /** もう鳴らせないか（プロセスが終わった、強制終了した、close() した、fatal が届いた） */
   #ended = false;
   /**
    * プロセスの返事（起動したあとの ready か、stop を書いたあとの stopped）を待つタイマー。待っていなければ null。
@@ -149,6 +151,11 @@ class PersistentPlayer {
       case 'failed':
         this.#settle(false);
         break;
+      case 'fatal':
+        // プロセスは、このあとすぐに終わる。play() を終わらせる前に、もう鳴らせないことにする（呼んだ側が、終わりかけのプロセスで次を鳴らさないように）
+        this.#ended = true;
+        this.#settle(false);
+        break;
       case 'ready':
       case 'stopped':
         this.#clearReplyTimer();
@@ -222,8 +229,9 @@ const WIN_READY_TIMEOUT_MS = 15 * 1000;
  *   ファイルが途中で切れていれば、ある分だけ鳴らす
  * - PCM でない形式は、あとに続く説明の長さ（cbSize）が、ファイルにある分に収まっているかも確かめる。waveOutOpen() は cbSize を信じて読むので、
  *   足りないまま渡すと、形式の外のメモリまで読まれることがあるため。形式が 16 バイトの WAV（PCM のほか、IEEE float にもある）は cbSize を
- *   持たないので、確かめずに受け入れる（足りない分を 0 で埋めるので、cbSize は 0 になり、追加の説明はないものとして読まれる）
- * - 後始末（waveOutReset()、waveOutUnprepareHeader()、waveOutClose()）のどれかに失敗したら、failed と、失敗した関数の名前と番号を書いて、
+ *   持たないので、確かめずに受け入れる（足りない分を 0 で埋めるので、cbSize は 0 になり、追加の説明はないものとして読まれる）。
+ *   17 バイトのものは、17 バイト目が cbSize の半分で、0 で埋めても cbSize が 0 になるとは限らないので、受け入れない
+ * - 後始末（waveOutReset()、waveOutUnprepareHeader()、waveOutClose()）のどれかに失敗したら、fatal と、失敗した関数の名前と番号を書いて、
  *   プロセスを終わらせる（終了コード 1）。OS がまだ WAV のメモリを使っているかもしれないので、片付けずに終わる（片付けると、使っている途中の
  *   メモリを壊す）。開いたままの装置を抱えて次を鳴らすこともない。プロセスが終わればどちらも OS が片付け、次に鳴らすときに起動し直す。
  *   終わらせるのは exit で、[Environment]::Exit() は使わない。PowerShell 5.1 では、呼んでから終わるまでに約 2.25 秒かかり（exit は 0.1 秒ほど。
@@ -304,12 +312,13 @@ function Read-Wav($file) {
     $available = [Math]::Min($size, $bytes.Length - $start)
     if ($id -eq 'fmt ') {
       if ($available -lt 16) { throw [System.IO.InvalidDataException]::new() }
-      # PCM（1）でない形式で、cbSize まで（18 バイト）あれば、そのあとに cbSize バイトの説明が続く。その分がそろっていなければ、渡さない
-      if ([BitConverter]::ToUInt16($bytes, $start) -ne 1 -and $available -ge 18 -and
-          [BitConverter]::ToUInt16($bytes, $start + 16) -gt ($available - 18)) {
+      # PCM（1）でない形式は、16 バイトより長ければ、cbSize（2 バイト）と、cbSize バイトの説明が続く。そろっていなければ、渡さない
+      # （17 バイトなら cbSize が半分しかない。18 バイト以上なら、説明が cbSize に足りないことがある）
+      if ([BitConverter]::ToUInt16($bytes, $start) -ne 1 -and
+          ($available -eq 17 -or ($available -ge 18 -and [BitConverter]::ToUInt16($bytes, $start + 16) -gt ($available - 18)))) {
         throw [System.IO.InvalidDataException]::new()
       }
-      # WAVEFORMATEX の大きさ（18 バイト）に足りないときは、0 で埋める（cbSize が 0 になり、追加の説明はないものとして読まれる）
+      # WAVEFORMATEX の大きさ（18 バイト）に足りないときは、0 で埋める（16 バイトなら cbSize が 0 になり、追加の説明はないものとして読まれる）
       $format = [byte[]]::new([Math]::Max(18, $available))
       [Array]::Copy($bytes, $start, $format, 0, $available)
     } elseif ($id -eq 'data') {
@@ -334,7 +343,7 @@ function Assert-Wave($code) {
 # 後始末に失敗したら、理由を書いて、プロセスを終わらせる（OS がまだ使っているかもしれないので、WAV のメモリは片付けない）
 function Assert-Cleanup($name, $code) {
   if ($code -ne 0) {
-    Write-Message "failed $name $code"
+    Write-Message "fatal $name $code"
     exit 1
   }
 }
