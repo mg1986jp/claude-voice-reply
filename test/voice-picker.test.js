@@ -20,7 +20,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { performance } = require('node:perf_hooks');
 const h = require('./helpers');
-const { startFakeEngine, closedUrl, fail, json, hold } = require('./fixtures/fake-engine');
+const { startFakeEngine, fail, json, hold } = require('./fixtures/fake-engine');
 const aivishub = require('./fixtures/fake-aivishub');
 const { findEngine } = require('../scripts/engines/catalog');
 const { SpeechQueue } = require('../scripts/lib/speech-queue');
@@ -79,7 +79,7 @@ async function until(condition, label, timeoutMs = 10 * 1000) {
 
 /**
  * 係を動かす用意をする（データフォルダ、偽のエンジン）。返すもの:
- *   dataDir, logFile, aivis, voicevox（偽のエンジン）, routes（エンジンの初期の URL から偽のエンジンへの表）, blocked
+ *   dataDir, logFile, aivis, voicevox（偽のエンジン）, routes（エンジンの初期の URL から偽のエンジンへの表）
  *   current(voice)  選んだ声（current-voice.json）を置く
  *   disable()       読み上げをオフにする
  */
@@ -93,7 +93,6 @@ async function setUp(t, { aivisPlan = {}, voicevoxPlan = {}, aivisSpeakers = AIV
     aivis,
     voicevox,
     routes: { [`http://127.0.0.1:${AIVISSPEECH.port}`]: aivis.url, [`http://127.0.0.1:${VOICEVOX.port}`]: voicevox.url },
-    blocked: await closedUrl(),
   };
   ctx.current = (voice) => fs.writeFileSync(path.join(dataDir, 'current-voice.json'), JSON.stringify(voice));
   ctx.disable = () => fs.writeFileSync(path.join(dataDir, 'disabled'), '');
@@ -119,7 +118,6 @@ function startPicker(t, ctx, { env = {}, args = ['S1'], requires = [PICKER_ENV] 
       CLAUDE_PLUGIN_DATA: ctx.dataDir,
       FAKE_LOG: ctx.logFile,
       FAKE_ROUTES: JSON.stringify(ctx.routes),
-      FAKE_BLOCKED: ctx.blocked,
       FAKE_OS_VOICES: SAY_VOICES,
       ...env,
     },

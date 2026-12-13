@@ -18,7 +18,7 @@ const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const h = require('./helpers');
 const aivishub = require('./fixtures/fake-aivishub');
-const { startFakeEngine, closedUrl, ...fakeEngine } = require('./fixtures/fake-engine');
+const { startFakeEngine, ...fakeEngine } = require('./fixtures/fake-engine');
 const { routedFetch } = require('./fixtures/route-fetch');
 const { findEngine } = require('../scripts/engines/catalog');
 const { InstallStep, InstallFailure, installHubModel, partialFileOf } = require('../scripts/hub/installer');
@@ -65,7 +65,7 @@ async function setUp(t, { details = DETAILS, hubPlan = {}, enginePlan = {}, inst
   });
   const engine = await startFakeEngine(t, { installs, plan: enginePlan });
   const routes = { [HUB_API]: hub.url, [aivishub.DOWNLOAD_ORIGIN]: hub.url, [ENGINE_ORIGIN]: engine.url };
-  t.mock.method(globalThis, 'fetch', routedFetch(routes, await closedUrl(), REAL_FETCH));
+  t.mock.method(globalThis, 'fetch', routedFetch(routes, REAL_FETCH));
   t.mock.method(fs, 'statfsSync', () => ({ bavail: freeBytes, bsize: 1 }));
   const recordFile = path.join(dataDir, 'hub', 'installed.json');
   const ctx = { dataDir, hub, engine, routes, progress: [], partial: partialFileOf(dataDir, UUID), lockFile: `${recordFile}.lock` };

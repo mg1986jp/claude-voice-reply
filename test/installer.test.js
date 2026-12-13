@@ -5,7 +5,7 @@
  * 本物の GitHub やエンジンにはつながない。
  * - fetch の行き先を差し替え（test/fixtures/route-fetch.js）、https://github.com への要求は偽の GitHub（test/fixtures/fake-github.js）に、
  *   エンジンのポートへの要求は、エンジンを起動したことにしてから偽のエンジン（test/fixtures/fake-engine.js）に届ける。
- *   表にない行き先への要求は、何も待ち受けていないポートに送る（つながらずに失敗する）
+ *   表にない行き先への要求は、どこにもつながずに、つながらない例外にする
  * - tar とエンジンは、child_process.spawn を偽物（test/fixtures/fake-spawn.js）にして、起動したことにする
  * - 待ち時間の上限（何も届かない、展開が終わらない、エンジンが応答しない・止まらない）は、t.mock.timers で進める
  */
@@ -18,7 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
 const fake = require('./fixtures/fake-spawn').install();
-const { startFakeEngine, closedUrl, fail, AIVISSPEECH_UUID, DEFAULT_SPEAKERS } = require('./fixtures/fake-engine');
+const { startFakeEngine, fail, AIVISSPEECH_UUID, DEFAULT_SPEAKERS } = require('./fixtures/fake-engine');
 const github = require('./fixtures/fake-github');
 const { routedFetch } = require('./fixtures/route-fetch');
 const { ENGINES, GITHUB_URL } = require('../scripts/engines/catalog');
@@ -106,7 +106,7 @@ async function setUp(t, { platform = 'darwin', parts = PARTS, engine: change = (
   ctx.running = await runningServers[String(running === null)]();
   const startRunning = { true: () => {}, false: () => (ctx.routes[ENGINE_ORIGIN] = ctx.running.url) };
   startRunning[String(running === null)]();
-  t.mock.method(globalThis, 'fetch', routedFetch(ctx.routes, await closedUrl(), REAL_FETCH));
+  t.mock.method(globalThis, 'fetch', routedFetch(ctx.routes, REAL_FETCH));
   const behaviors = { tar: extract(ctx.archives), 'tar.exe': extract(ctx.archives), run: launch(ctx, ctx.server), 'run.exe': launch(ctx, ctx.server), ...spawns };
   fake.spawned.length = 0;
   fake.onSpawn = (child) => h.lookup(behaviors, path.basename(child.command), unexpected)(child);

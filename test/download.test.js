@@ -17,7 +17,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
 const { startFakeAivisHub, fail, redirect, hold, cut, stall } = require('./fixtures/fake-aivishub');
-const { closedUrl } = require('./fixtures/fake-engine');
 const { routedFetch } = require('./fixtures/route-fetch');
 const { STALL_TIMEOUT_MS, DownloadErrorKind, DownloadError, downloadFile, retryAfterSeconds } = require('../scripts/lib/download');
 
@@ -37,7 +36,7 @@ const sha256 = (content) => crypto.createHash('sha256').update(content).digest('
  */
 async function setUp(t, { plan = {}, files = { '/file.bin': CONTENT } } = {}) {
   const hub = await startFakeAivisHub(t, { samples: files, plan });
-  t.mock.method(globalThis, 'fetch', routedFetch({ [ORIGIN]: hub.url }, await closedUrl(), REAL_FETCH));
+  t.mock.method(globalThis, 'fetch', routedFetch({ [ORIGIN]: hub.url }, REAL_FETCH));
   const file = path.join(h.makeWorkDir(t), 'downloaded.bin');
   const handle = await fs.promises.open(file, 'w');
   t.after(() => handle.close());
@@ -220,7 +219,7 @@ test('downloadFile: 60 秒のあいだ何も届かなければ stalled。答え�
 
 test('downloadFile: つながらない、途中で切れたときは network の失敗で、わけ（reason）を添える', async (t) => {
   const refused = await setUp(t);
-  t.mock.method(globalThis, 'fetch', routedFetch({}, await closedUrl(), REAL_FETCH));
+  t.mock.method(globalThis, 'fetch', routedFetch({}));
   const { kind, reason } = await refused.failure();
   assert.equal(kind, 'network');
   assert.match(reason, /ECONNREFUSED/);

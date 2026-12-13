@@ -9,8 +9,7 @@
  *     FAKE_KEEP_ONLY_AFTER_LIST  を付けると、keepOnly() は、係が問い合わせているエンジンの声の一覧が全部届き、係がそれを受け取り終えてから終わる
  *                        （save か close の片付けの途中に一覧が届いたときを、時間に頼らずに起こす）
  * - fetch の行き先を差し替える（test/fixtures/route-fetch.js。本物のエンジンにつながないため）
- *     FAKE_ROUTES        origin から行き先の URL（偽のエンジン）への表の JSON
- *     FAKE_BLOCKED       表にない origin への要求を送る URL（何も待ち受けていない URL）
+ *     FAKE_ROUTES        origin から行き先の URL（偽のエンジン）への表の JSON。表にない origin には、つながらない
  * - child_process.spawn を偽物にする（test/fixtures/fake-spawn.js）
  *     say -v ?           FAKE_OS_VOICES（say -v '?' の出力）を書いて終わる。FAKE_OS_LIST が fail なら、終了コード 1 で終わる（一覧を取れない）。
  *                        FAKE_OS_LIST_AFTER_ABORT を付けると、startEngines() の signal で取りやめたあと（係が save か close に入ったあと）に終わる
@@ -136,7 +135,7 @@ keeperClient.keepOnly = (_dataDir, keep, reason) => {
 };
 
 // エンジンへの要求
-globalThis.fetch = routedFetch(JSON.parse(env.FAKE_ROUTES || '{}'), env.FAKE_BLOCKED);
+globalThis.fetch = routedFetch(JSON.parse(env.FAKE_ROUTES || '{}'));
 
 // 偽の子プロセス
 const isRunning = (child) => child.exitCode === null && child.signalCode === null;

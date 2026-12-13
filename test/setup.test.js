@@ -3,7 +3,7 @@
  *   npm test
  *
  * フックは、偽の PC（test/fixtures/fake-setup.js）の上で動かす。OS、CPU、ディスクの空き、メモリ、tar --version は偽物にし、
- * fetch の行き先は差し替える（エンジンのポートへの要求は、テストの中で動く偽のエンジンか、何も待ち受けていないポートに届く）。
+ * fetch の行き先は差し替える（エンジンのポートへの要求は、テストの中で動く偽のエンジンに届くか、つながらない例外になる）。
  * 入れる処理（setup-worker.js）は起動せず、起動を頼まれたこと（コマンド、引数、options）を書き留めるだけにする。
  * フックが問い合わせる偽のエンジンが応えられるよう、フックは spawnSync ではなく、待たずに起動する。
  */
@@ -16,7 +16,7 @@ const { once } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
-const { startFakeEngine, closedUrl } = require('./fixtures/fake-engine');
+const { startFakeEngine } = require('./fixtures/fake-engine');
 const { ENGINES } = require('../scripts/engines/catalog');
 const { enginePaths, readState, runnableEngine, isReplacing } = require('../scripts/engines/engine-files');
 const { assetFor, findProblems } = require('../scripts/engines/installer');
@@ -72,7 +72,7 @@ async function runSetup(t, { input = inputWith({ command_args: '' }), pc = {}, d
   const workDir = h.makeWorkDir(t);
   const spawnLog = path.join(workDir, 'spawn.log');
   fs.writeFileSync(spawnLog, '');
-  const config = { ...PC, blockedUrl: await closedUrl(), spawnLog, ...pc };
+  const config = { ...PC, spawnLog, ...pc };
   const result = await runNode(['--require', FAKE_SETUP, ...fixtures.flatMap((fixture) => ['--require', fixture]), SETUP], {
     env: { ...h.envWithoutVoiceReply(), CLAUDE_PLUGIN_DATA: dataDir, FAKE_SETUP: JSON.stringify(config), ...env },
     input,

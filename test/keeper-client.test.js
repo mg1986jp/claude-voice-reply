@@ -26,7 +26,7 @@ const { EventEmitter, getEventListeners } = require('node:events');
 const { performance } = require('node:perf_hooks');
 const h = require('./helpers');
 const fake = require('./fixtures/fake-spawn').install();
-const { startFakeEngine, closedUrl } = require('./fixtures/fake-engine');
+const { startFakeEngine } = require('./fixtures/fake-engine');
 const { routedFetch } = require('./fixtures/route-fetch');
 const { makeDataDir, installEngine, startFakeKeeper, ANSWER, writeState, macRoutes, routeSockets } = require('./fixtures/keeper-env');
 const { ENGINES } = require('../scripts/engines/catalog');
@@ -98,7 +98,7 @@ async function setUp(t, { install = [VOICEVOX] } = {}) {
   const dataDir = makeDataDir(t);
   for (const engine of install) installEngine(dataDir, engine);
   const routes = {};
-  t.mock.method(globalThis, 'fetch', routedFetch(routes, await closedUrl(), REAL_FETCH));
+  t.mock.method(globalThis, 'fetch', routedFetch(routes, REAL_FETCH));
   const ctx = { dataDir, keepers: {} };
   ctx.paths = (engine) => enginePaths(dataDir, engine);
   ctx.running = async (engine, uuid = engine.uuid) => {

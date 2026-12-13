@@ -15,7 +15,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
-const { startFakeEngine, closedUrl, fail, hold } = require('./fixtures/fake-engine');
+const { startFakeEngine, fail, hold } = require('./fixtures/fake-engine');
+const { unreachableUrl } = require('./fixtures/route-fetch');
 
 h.clearVoiceReplyEnv();
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -87,7 +88,7 @@ test('chooseVoice() に環境変数を渡さないときは、process.env のデ
 });
 
 test('声を選んでいないときは、AivisSpeech Engine に問い合わせて決める。応えれば AivisSpeech、応えなければ OS の声', async (t) => {
-  const unreachable = await closedUrl();
+  const unreachable = unreachableUrl(t);
   // エンジンの様子: { エンジンの応え方, 声につながせる URL }
   const STATES = {
     up: { plan: {}, url: (engine) => engine.url },
@@ -132,7 +133,7 @@ function dataDirWithVoice(t, content) {
 
 /** 偽の AivisSpeech と偽の VOICEVOX を動かす。urls は、声につながせる URL（様子 up は偽物、down は何も待ち受けていない URL） */
 async function startBothEngines(t) {
-  const unreachable = await closedUrl();
+  const unreachable = unreachableUrl(t);
   const aivis = await startFakeEngine(t);
   const voicevox = await startFakeEngine(t, { speakers: VOICEVOX_SPEAKERS });
   const URLS = { up: (engine) => engine.url, down: () => unreachable };
