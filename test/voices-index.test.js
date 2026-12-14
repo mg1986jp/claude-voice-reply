@@ -131,7 +131,7 @@ function dataDirWithVoice(t, content) {
   return dataDir;
 }
 
-/** 偽の AivisSpeech と偽の VOICEVOX を動かす。urls は、声につながせる URL（様子 up は偽物、down は何も待ち受けていない URL） */
+/** 偽の AivisSpeech と偽の VOICEVOX を動かす。urls は、声につながせる URL（様子 up は偽物、down は、つながらないことにする URL） */
 async function startBothEngines(t) {
   const unreachable = unreachableUrl(t);
   const aivis = await startFakeEngine(t);

@@ -33,7 +33,7 @@
  *   GET  /user_dict    ユーザー辞書（userDict。初期値は {}）
  *   POST /aivm_models/install  multipart の file を受け取り（received に入れ）、installs の話者を一覧に足して、204
  *
- * エンジンが動いていないとき（何も待ち受けていない URL）は、route-fetch.js の unreachableUrl() を使う。
+ * エンジンが動いていないことにする URL（どこにもつながずに、つながらない例外にする）は、route-fetch.js の unreachableUrl() で作る。
  *
  * 待ち受けるポートは OS に選ばせるが、エンジンの表のポートを引いたら、閉じて選び直す（engine-ports.js の listenOutsideEnginePorts()。
  * わけは、engine-ports.js の頭に書いた）
