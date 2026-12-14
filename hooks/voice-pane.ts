@@ -740,15 +740,15 @@ function stopSpinner(): void {
   spinner = null
 }
 
-/** 会話に、知らせを 1 行ずつ出す。足せなくても例外を投げない */
+/** 会話に、知らせを 1 行ずつ出す。足せない行があっても、次の行は足してみる。例外を投げない */
 async function appendNotices($: EngineInterface, texts: readonly string[]): Promise<void> {
-  try {
-    // 名前のない知らせは、ターミナルに描かれない（名前付きの行は、その 1 行目が薄い字で描かれる）
-    for (const text of texts) {
+  for (const text of texts) {
+    try {
+      // 名前のない知らせは、ターミナルに描かれない（名前付きの行は、その 1 行目が薄い字で描かれる）
       await $.session.append({ message: { type: 'system', name: 'voice-reply.saved', content: [{ type: 'text', text }] } })
+    } catch {
+      // 会話に足せなくても、声は書けている
     }
-  } catch {
-    // 会話に足せなくても、声は書けている
   }
 }
 
