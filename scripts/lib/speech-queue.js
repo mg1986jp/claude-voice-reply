@@ -24,6 +24,14 @@ const STALE_AFTER_MS = 3000;
 const NO_STATE_GRACE_MS = 5000;
 /** 同じタブの持ち主が、合図を書いているのにロックを返さないとき、待つのをあきらめるまでの時間 */
 const SAME_TAB_GIVE_UP_MS = 5000;
+/**
+ * latest-<タブ> を置き換える前に待つ時間（1 回目は待たない。合わせて 0.3 秒）。失敗したら、次の時間だけ待って置き換え直す。
+ * 前の読み上げがファイルを開いているのは 1 ミリ秒より短いので、ふつうは 2 回目で通る。あとのほうを長くするのは、ウイルス対策のソフトなどが
+ * しばらく開いているときのため
+ */
+const REPLACE_DELAYS_MS = [0, 10, 20, 40, 80, 150];
+/** 置き換える先を、ほかのプロセスが開いているときの失敗（Windows）。これだけ、置き換え直す */
+const REPLACE_BLOCKED_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 /** これより長く更新されていない、タブごとの一時ファイルは片付ける */
 const TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 /** 片付けの対象: latest-<タブ>、その書きかけ（latest-<タブ>.<PID>）、state の書きかけ（state.tmp.<PID>）。lock と state は対象外 */
@@ -32,6 +40,11 @@ const TEMP_FILE_PATTERN = /^(?:latest-[0-9a-f]{16}(?:\.\d+)?|state\.tmp\.\d+)$/;
 /** #readState() の結果 */
 const ABSENT = Object.freeze({ kind: 'absent' }); // state がない、または読めない形（書く前、古い版の形式など）
 const UNREADABLE = Object.freeze({ kind: 'unreadable' }); // 一時的に読めない（書き換えと重なったときなど）。判断を次に回す
+
+/** ms ミリ秒だけ、同期のまま待つ */
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 
 function removeQuietly(remove, target) {
   try {
@@ -54,6 +67,8 @@ function removeQuietly(remove, target) {
  *   読んでいる本人が startWatching() で latest-<タブ> を見張り、自分の番号でなくなったら自分の声を止めてロックを返す。
  *   待っている間に同じタブから新しい返事が来たら、読まずに終了する。
  *   持ち主が合図を書いているのに SAME_TAB_GIVE_UP_MS たってもロックを返さないときは、読まずに終了する（相手は止めない）。
+ *   置き換え直しても latest-<タブ> に書けなかった要求は、別のタブの要求として順番を待つ（register()）。置き換え直す前に、
+ *   同じタブのもっと新しい要求が登録されていたら、上書きせずに、読まずに終了する。
  *
  * 別セッション（別タブ）:
  *   ロックが解放されるまで順番待ちする。
@@ -83,19 +98,21 @@ class SpeechQueue {
    * @param {string} workDir   ロックと状態のファイルを置くフォルダ
    */
   constructor(sessionId, workDir) {
-    this.#sessionId = sessionId;
     this.#workDir = workDir;
     this.#lockDir = path.join(workDir, 'lock');
     this.#stateFile = path.join(workDir, 'state');
     this.#stateTmp = `${this.#stateFile}.tmp.${process.pid}`;
-    const sessionHash = crypto.createHash('sha256').update(sessionId).digest('hex').slice(0, 16);
-    this.#latestPath = path.join(workDir, `latest-${sessionHash}`);
+    this.#useSession(sessionId);
   }
 
   /**
    * この要求を、そのタブの最新の要求として登録する（同じタブの前の要求は、順番待ちをやめる）。2 回目からは登録し直さない。
    * acquire() も、まだなら登録する。acquire() の前に時間のかかる用意をするときは、その前に呼ぶ
-   * （用意が遅れて、あとから来た同じタブの新しい返事より後に登録すると、古い返事を読むため）
+   * （用意が遅れて、あとから来た同じタブの新しい返事より後に登録すると、古い返事を読むため）。
+   *
+   * 置き換え直しても登録できなかったときは、どのタブとも違うセッションの要求として、順番を待つ。前の読み上げは、新しい要求に
+   * 気づけないので最後まで読むが、この要求も、そのあとで読まれる（読まずに終わらない）。
+   * 置き換え直すのを待つ間に、同じタブのもっと新しい要求が登録されたときは、登録しない（acquire() が false を返し、読まずに終わる）。
    */
   register() {
     fs.mkdirSync(this.#workDir, { recursive: true });
@@ -241,10 +258,61 @@ class SpeechQueue {
     return this.#retries <= SpeechQueue.MAX_RETRIES;
   }
 
+  /** 要求のセッションと、その latest-<タブ> の場所を決める */
+  #useSession(sessionId) {
+    this.#sessionId = sessionId;
+    const sessionHash = crypto.createHash('sha256').update(sessionId).digest('hex').slice(0, 16);
+    this.#latestPath = path.join(this.#workDir, `latest-${sessionHash}`);
+  }
+
+  /**
+   * latest-<タブ> に自分の番号を書く。一時ファイルに書いてから置き換える。
+   * Windows では、ほかのプロセスが latest-<タブ> を開いている瞬間（同じタブの前の読み上げが、最新の要求を確かめているときなど）は、
+   * 置き換えが失敗する（#91）。少し待って置き換え直し、それでも置き換えられなければ、どのタブとも違うセッションの要求にする。
+   * ほかの失敗は、そのまま外に出す。
+   *
+   * 待っている間に、ほかのプロセスが同じタブの新しい要求を登録していたら、上書きしないよう、置き換え直さずにやめる。latest-<タブ> の
+   * 中身が、1 回目の置き換えの前に読んだものから変わっていれば、登録されたとみなす。
+   * 確かめてから置き換えるまでの、ごく短い間に登録されたものには気づけず、上書きする。
+   * また、古い要求と新しい要求が、ほぼ同時に両方とも 1 回目に失敗したときは、先に置き換え直せた古いほうを、新しいほうが「新しい要求」と
+   * 取り違えて、読まずに終わることがある（番号だけでは、どちらが新しいか分からないため）。
+   * 同じプロセスの中（声を選ぶ画面の係）では、同期のまま待つので、待っている間に次の試し聞きが登録することはない。
+   */
   #registerRequest() {
     const tmp = `${this.#latestPath}.${process.pid}`;
+    let before = this.#readLatest();
     fs.writeFileSync(tmp, this.#requestId);
-    fs.renameSync(tmp, this.#latestPath);
+    for (const delayMs of REPLACE_DELAYS_MS) {
+      sleepSync(delayMs);
+      if (delayMs > 0) {
+        const latest = this.#readLatest();
+        if (latest === null) continue; // 確かめられないまま上書きしない。次の回に確かめ直す
+        // 1 回目の前に読めなかったときは、初めて読めた中身と比べていく（読めない間は、ほかの要求も置き換えられないため）
+        before ??= latest;
+        // なくなったのは、古いものの片付け（cleanupTempFiles()）なので、新しい要求ではない
+        if (latest !== before && latest !== '') {
+          removeQuietly(fs.rmSync, tmp);
+          return;
+        }
+      }
+      try {
+        fs.renameSync(tmp, this.#latestPath);
+        return;
+      } catch (err) {
+        if (!REPLACE_BLOCKED_CODES.has(err.code)) throw err;
+      }
+    }
+    removeQuietly(fs.rmSync, tmp);
+    this.#useSession(this.#requestId);
+  }
+
+  /** latest-<タブ> の中身（最新の要求の番号）。ないときは空文字、一時的に読めないときは null */
+  #readLatest() {
+    try {
+      return fs.readFileSync(this.#latestPath, 'utf8').trim();
+    } catch (err) {
+      return err.code === 'ENOENT' ? '' : null;
+    }
   }
 
   #isLatestRequest() {
