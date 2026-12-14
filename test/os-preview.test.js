@@ -232,6 +232,24 @@ test('speak() は、書けなかったとき（false、例外）と、再生の�
   await throwing.audio.close();
 });
 
+test('canRender() は、その声の試し聞きを WAV に書けたら true。まだなら書き始めて、書き終わるのを待つ（書いてあれば書き直さない）。書けなければ false（reject しない）。鳴らさない', async (t) => {
+  const ctx = setUp(t, { throws: ['Ayumi'] });
+  const checking = h.track(ctx.audio.canRender('Kyoko', textOf('Kyoko')));
+  assert.deepEqual(renderedNames(ctx), ['Kyoko'], 'すぐに書き始める');
+  await h.sleep(20);
+  assert.equal(checking.settled, false, '書き終わるのを待つ');
+  ctx.renderOf('Kyoko').write();
+  assert.equal(await checking.promise, true);
+  assert.equal(await ctx.audio.canRender('Kyoko', textOf('Kyoko')), true, '書いてある');
+  assert.equal(ctx.renders.length, 1, '書き直さない');
+  const failing = ctx.audio.canRender('Otoya', textOf('Otoya'));
+  ctx.renderOf('Otoya').fail();
+  assert.equal(await failing, false, '書けなかった');
+  assert.equal(await ctx.audio.canRender('Ayumi', textOf('Ayumi')), false, '書くときに例外が起きた');
+  assert.deepEqual(ctx.players.calls, [], '鳴らさない');
+  await ctx.audio.close();
+});
+
 test('kill() は、書き終わるのを待っている間なら、待つのをやめて STOPPED（再生のプロセスを受け取らない）。鳴っている間なら、音だけを止めて、プロセスを終わらせずに返し、STOPPED。kill() のあとの speak() は、プロセスを受け取らずに STOPPED', async (t) => {
   const ctx = setUp(t);
   ctx.audio.prepare([{ name: 'Kyoko', text: textOf('Kyoko') }]);

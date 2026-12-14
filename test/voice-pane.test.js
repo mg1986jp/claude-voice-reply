@@ -19,6 +19,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const h = require('./helpers');
 const { loadPane, passed, ENV } = require('./fixtures/fake-claude-code');
 const { HELPER_STOPPED_LINE, TOO_OLD_LINE } = require('../hooks/voice-pane-logic.ts');
 
@@ -373,6 +374,15 @@ test('見出しに添える言葉と、エンジンの案内の行は薄い字�
     '<bold>OS voices<dim> (一覧を取れなかった)</></>',
     FOOTER.open,
   ]);
+});
+
+test('選んでいた声がなくなったことの 1 行（list の lostVoice）を、検索欄と一覧の間に薄い字で描き、その幅にペインを広げる', async () => {
+  const lostVoice = 'Voice: 花 (ノーマル) was removed - switched to まお (ノーマル). Pick another.';
+  const pane = await openPane({ answer: list({ lostVoice }) });
+  assert.deepEqual(pane.lines().slice(0, 2), ['検索欄（Filter by name）', `<dim>${lostVoice}</>`]);
+  assert.equal(columnsOf(pane).at(-1), 77);
+  await pane.answer(list());
+  assert.equal(pane.lines().includes(`<dim>${lostVoice}</>`), false, '知らせのない一覧が届いたら、消える');
 });
 
 test('ボタンの名前（label）は、描く名前と同じにする', async () => {
@@ -873,11 +883,51 @@ test('読み上げをオンにしたときは、その知らせの行と、次�
   ]);
 });
 
-test('会話に知らせを足せなくても、ペインを閉じる', async () => {
+test('会話に知らせも要約の指示も足せなくても、ペインを閉じ、そのあとの答えも受ける', async () => {
   const pane = await openPane({ answers: { append: fail('足せない') } });
   await pane.press(KEY.kyoko);
-  await pane.answer({ type: 'save', voice: KYOKO_SAVED, notice: null });
+  await pane.answer({ type: 'save', voice: KYOKO_SAVED, notice: null, prompt: '要約の指示' });
   assert.deepEqual(pane.calls.close, [{ id: 'voice' }]);
+  await pane.answer({ type: 'cleanup', kept: null, restartFailed: 'AivisSpeech Engine' });
+  await pane.answer({ type: 'done' });
+  assert.deepEqual(pane.calls.end, ['helper-1']);
+});
+
+test('会話に知らせの 1 行を足せなくても、次の行は足してみる（順番は変えない）', async () => {
+  const added = [];
+  const refuse = fail('足せない');
+  const add = (message) => added.push(message.content[0].text);
+  // [説明, 断る行の頭, 会話に入る行の頭]
+  const cases = [
+    ['1 行目だけ断る', 'Old voices', ['Voice', 'Engine']],
+    ['2 行目だけ断る', 'Engine', ['Voice', 'Old voices']],
+    ['断らない', null, ['Voice', 'Old voices', 'Engine']],
+  ];
+  const headingOf = (text) => text.split(':')[0];
+  for (const [label, refused, headings] of cases) {
+    added.length = 0;
+    const append = ({ message }) => h.lookup({ [refused]: refuse }, headingOf(message.content[0].text), add)(message);
+    const pane = await openPane({ answers: { append } });
+    await pane.press(KEY.kyoko);
+    await pane.answer({ type: 'save', voice: KYOKO_SAVED, notice: null });
+    await pane.answer({ type: 'cleanup', kept: { names: ['花'], reason: 'reading', detail: null }, restartFailed: 'AivisSpeech Engine' });
+    assert.deepEqual(added.map(headingOf), headings, label);
+    assert.deepEqual(pane.calls.append.map(({ content }) => headingOf(content[0].text)), ['Voice', 'Old voices', 'Engine'], `${label}: どの行も 1 回ずつ、順に試す`);
+  }
+});
+
+test('声を決めたあとの片付けがうまくいかなかったら（cleanup）、画面を閉じたあとでも、会話に 1 行ずつ足す。画面は開き直さない', async () => {
+  const pane = await openPane();
+  await pane.press(KEY.kyoko);
+  await pane.answer({ type: 'save', voice: KYOKO_SAVED, notice: null });
+  const opens = pane.calls.open.length;
+  await pane.answer({ type: 'cleanup', kept: { names: ['花', '空'], reason: 'reading', detail: null }, restartFailed: 'AivisSpeech Engine' });
+  assert.deepEqual(pane.calls.append, [
+    notice('Voice: Kyoko'),
+    notice('Old voices: kept 花, 空 - another reply is still being read. Will retry next time you pick a voice.'),
+    notice('Engine: could not restart AivisSpeech Engine - it did not come back up. It starts again on your next message; if not, run /voice-reply:setup status.'),
+  ]);
+  assert.deepEqual([pane.calls.open.length, pane.calls.close, pane.state().line], [opens, [{ id: 'voice' }], null]);
 });
 
 test('保存できなかったら、ペインを開いたまま 1 行で知らせ、続けて決められる', async () => {

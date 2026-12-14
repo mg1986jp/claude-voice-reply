@@ -29,6 +29,10 @@ const { getOsVoice, listOsVoices, chooseVoice, prepareVoice } = require('../scri
 const { WIN_POWERSHELL } = require('../scripts/lib/windows');
 const { makeDataDir, startFakeKeeper, ANSWER, macRoutes, routeSockets } = require('./fixtures/keeper-env');
 const { findEngine } = require('../scripts/engines/catalog');
+const { readVoice } = require('../scripts/lib/voice-settings');
+
+/** 偽の AivisSpeech のまおのスタイル（ノーマル と あまあま） */
+const AIVISSPEECH_STYLES = [{ name: 'ノーマル', id: 888753760, type: 'talk' }, { name: 'あまあま', id: 888753761, type: 'talk' }];
 
 const finishSoon = (child) => setImmediate(() => child.finish(0));
 /** 偽の osascript の動き: WAV に onFile が返す応え方で応える（onFile を渡さなければ、すぐに鳴らし終える） */
@@ -302,6 +306,42 @@ test('chooseVoice() に prepareVoice() の結果を渡すと、見張り役の�
   assert.equal(engine.count('/version'), 1);
   // OS の声を選んでいれば（使う声のエンジンがない）、OS の声
   assert.equal(nameOf(await chooseVoice(env, { saved: null, engine: null, hold: null })), 'MacSay');
+});
+
+test('順番を待っている間に声を選び直していたら、同じエンジンの声なら新しい声で、ほかのエンジンの声なら、用意したエンジンの前の声で読む', async (t) => {
+  const [NORMAL, AMAAMA] = AIVISSPEECH_STYLES;
+  const aivisVoice = ({ id, name }) => ({ engine: 'aivisspeech', speakerUuid: 'fake-mao', styleId: id, speakerName: 'まお', styleName: name, osVoice: null });
+  // 前の声は、初期の声（ノーマル）でない声にする（前の声で読んだことを、初期の声で読んだことと見分けるため）
+  const before = aivisVoice(AMAAMA);
+  // [説明, 順番を待っている間に選んだ声（current-voice.json の中身）, 読むスタイル]
+  const cases = [
+    ['選び直していない', JSON.stringify(before), AMAAMA],
+    ['同じエンジンのほかの声', JSON.stringify(aivisVoice(NORMAL)), NORMAL],
+    ['ほかのエンジンの声', JSON.stringify(ZUNDAMON), AMAAMA],
+    ['OS の声', JSON.stringify({ engine: 'os' }), AMAAMA],
+    ['current-voice.json を読めなくなった', '{', AMAAMA],
+  ];
+  for (const [label, latest, style] of cases) {
+    const engine = await startFakeEngine(t, { speakers: [{ name: 'まお', speaker_uuid: 'fake-mao', styles: AIVISSPEECH_STYLES }] });
+    resetSpawn(INSTANT);
+    const prepared = { saved: before, engine: findEngine('aivisspeech'), hold: { state: 'ready' } };
+    const voice = await chooseVoice({ CLAUDE_PLUGIN_DATA: dataDirWithVoice(t, latest), VOICE_REPLY_AIVIS_URL: engine.url }, prepared);
+    await voice.speak('読みます。');
+    const queried = engine.requests.filter((request) => request.path === '/audio_query').map(({ speaker }) => speaker);
+    assert.deepEqual(queried, [String(style.id)], label);
+  }
+});
+
+test('選んだ声も同じ話者もエンジンになければ、初期の声（まお）で読み、選んだ声を初期の声に戻す', async (t) => {
+  const engine = await startFakeEngine(t);
+  const lost = { engine: 'aivisspeech', speakerUuid: 'fake-hana', styleId: 31, speakerName: '花', styleName: 'ノーマル', osVoice: null };
+  const dataDir = dataDirWithVoice(t, JSON.stringify(lost));
+  resetSpawn(INSTANT);
+  const voice = await chooseVoice({ CLAUDE_PLUGIN_DATA: dataDir, VOICE_REPLY_AIVIS_URL: engine.url });
+  await voice.speak('読みます。');
+  assert.equal(engine.requests.find((request) => request.path === '/audio_query').speaker, '888753760');
+  assert.equal(readVoice(dataDir).speakerName, 'まお');
+  assert.equal(fs.existsSync(path.join(dataDir, 'lost-voice.json')), true, '知らせを書く');
 });
 
 test('prepareVoice() は、データフォルダがないとき、読み上げが動かない OS では、見張り役を使わない（hold は null）', async (t) => {

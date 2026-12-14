@@ -1,16 +1,19 @@
 /**
  * テストの中で動く偽の AivisSpeech Engine（node:http）
  *
- *   const engine = await startFakeEngine(t, { speakers, plan, uuid, version, installs, enginePorts })
+ *   const engine = await startFakeEngine(t, { speakers, plan, uuid, version, installs, models, enginePorts })
  *     engine.url          つなぐ URL（http://127.0.0.1:<空いているポート。エンジンの表のポートは使わない>）。テストが終わると閉じる
- *     engine.requests     届いた要求（届いた順）: { path, n（その path への何回目か）, speaker, text, query（本文の JSON） }
+ *     engine.requests     届いた要求（届いた順）: { method, path, n（その path への何回目か）, speaker, text, query（本文の JSON） }
  *     engine.aborted      応えずにいる間に、つないだ側が取りやめた要求（requests と同じもの）
  *     engine.count(path)  その path に届いた要求の数
  *     engine.loaded       /initialize_speaker で読み込んだスタイル ID（文字列）
+ *     engine.models       入っている声のモデル（options の models。消す要求で減る）
  *     engine.received     /aivm_models/install に届いたファイル（届いた順）: { name（ファイルの名前）, content（中身の Buffer） }
  *
  *   speakers  GET /speakers が返す一覧（初期値は まお／ノーマル だけ）
  *   installs  /aivm_models/install が成功したら、GET /speakers の一覧に足す話者（初期値は []。入れた声が一覧に出ないことになる）
+ *   models    入っている声のモデル（GET /aivm_models が返すもの。初期値は []）: { uuid, speakerUuid（その声の話者）, isDefault（エンジンの
+ *             初期のモデルか。初期値は false） }。読み込んであるか（is_loaded）は、その話者のスタイルを読み込んだか（engine.loaded）で決まる
  *   uuid      GET /engine_manifest が返す uuid（初期値は AivisSpeech Engine の uuid）
  *   version   GET /version が返す版（初期値は、表の AivisSpeech Engine の版より 1 段古い版）
  *   userDict  GET /user_dict が返すもの（初期値は {}）
@@ -32,6 +35,8 @@
  *   GET  /is_initialized_speaker  そのスタイルを /initialize_speaker で読み込んだか（true か false）
  *   GET  /user_dict    ユーザー辞書（userDict。初期値は {}）
  *   POST /aivm_models/install  multipart の file を受け取り（received に入れ）、installs の話者を一覧に足して、204
+ *   GET  /aivm_models  モデルの UUID ごとの { is_loaded, is_default_model, speakers: [{ speaker: { speaker_uuid } }] }（本物にはほかの欄もある）
+ *   DELETE /aivm_models/（UUID）/uninstall  そのモデルと、その話者を消して、204。入っていなければ 404
  *
  * エンジンが動いていないことにする URL（どこにもつながずに、つながらない例外にする）は、route-fetch.js の unreachableUrl() で作る。
  *
@@ -76,8 +81,31 @@ const ANSWERS = {
   },
   '/is_initialized_speaker': ({ res, record, engine }) => sendJson(res, engine.loaded.has(record.speaker)),
   '/user_dict': ({ res, userDict }) => sendJson(res, userDict),
+  '/aivm_models': (args) => listModels(args),
 };
 const notFound = ({ res }) => res.writeHead(404).end();
+
+/** 声のモデルを消す要求の path */
+const uninstallPath = (uuid) => `/aivm_models/${uuid}/uninstall`;
+/** GET /aivm_models の応え: 入っているモデル。読み込んであるかは、その話者のスタイルを読み込んだかで決める */
+const listModels = ({ res, engine, listed }) => {
+  const loadedSpeakers = listed.speakers
+    .filter(({ styles }) => styles.some(({ id }) => engine.loaded.has(String(id))))
+    .map((speaker) => speaker.speaker_uuid);
+  const infoOf = ({ speakerUuid, isDefault = false }) => ({
+    is_loaded: loadedSpeakers.includes(speakerUuid),
+    is_default_model: isDefault,
+    speakers: [{ speaker: { speaker_uuid: speakerUuid } }],
+  });
+  sendJson(res, Object.fromEntries(engine.models.map((model) => [model.uuid, infoOf(model)])));
+};
+/** DELETE /aivm_models/（UUID）/uninstall の応え: そのモデルと、その話者を消す（入っているモデルの path だけが、この応えになる） */
+const uninstallModel = ({ res, engine, listed, record }) => {
+  const [removed] = engine.models.filter(({ uuid }) => uninstallPath(uuid) === record.path);
+  engine.models = engine.models.filter((model) => model !== removed);
+  listed.speakers = listed.speakers.filter((speaker) => speaker.speaker_uuid !== removed.speakerUuid);
+  res.writeHead(204).end();
+};
 
 /** plan に入れる応え: その status で失敗を返す */
 const fail = (status) => ({ res }) => res.writeHead(status).end('injected failure');
@@ -122,6 +150,7 @@ async function startFakeEngine(
     version = olderVersion(AIVISSPEECH.version),
     userDict = {},
     installs = [],
+    models = [],
     enginePorts = ENGINE_PORTS,
   } = {},
 ) {
@@ -132,6 +161,7 @@ async function startFakeEngine(
     aborted: [],
     received: [],
     loaded: new Set(),
+    models,
     count: (target) => engine.requests.filter((request) => request.path === target).length,
   };
   /** GET /speakers が返す一覧（speakers。/aivm_models/install が入れ替える） */
@@ -142,6 +172,7 @@ async function startFakeEngine(
     engine.received.push(...(await filesOf(body, req.headers['content-type'])));
     counts[url.pathname] = lookup(counts, url.pathname, 0) + 1;
     const record = {
+      method: req.method,
       path: url.pathname,
       n: counts[url.pathname],
       speaker: url.searchParams.get('speaker'),
@@ -150,7 +181,9 @@ async function startFakeEngine(
     };
     engine.requests.push(record);
     const calls = lookup(plan, url.pathname, {});
-    const answer = lookup(calls, record.n, lookup(calls, 'other', lookup(ANSWERS, url.pathname, notFound)));
+    // 入っているモデルを消す path は、モデルごとに違うので、要求のたびに表に足す
+    const answers = { ...ANSWERS, ...Object.fromEntries(engine.models.map((model) => [uninstallPath(model.uuid), uninstallModel])) };
+    const answer = lookup(calls, record.n, lookup(calls, 'other', lookup(answers, url.pathname, notFound)));
     answer({ res, record, engine, speakers: listed.speakers, listed, uuid, version, userDict, installs });
   });
   engine.url = `http://127.0.0.1:${await listenOutsideEnginePorts(server, enginePorts)}`;
@@ -161,4 +194,4 @@ async function startFakeEngine(
   return engine;
 }
 
-module.exports = { startFakeEngine, fail, json, hold, cut, DEFAULT_SPEAKERS, AIVISSPEECH_UUID };
+module.exports = { startFakeEngine, uninstallPath, fail, json, hold, cut, DEFAULT_SPEAKERS, AIVISSPEECH_UUID };

@@ -50,7 +50,7 @@ test('routedFetch は、表にある origin への要求を、path とクエリ�
   await assert.rejects(routed('https://engine.example/version'), TypeError, '表に入れる前');
   routes['https://engine.example'] = engine.url;
   assert.equal((await routed('https://engine.example/audio_query?text=a&speaker=1', { method: 'POST', body: '{"a":1}' })).status, 200);
-  assert.deepEqual(engine.requests, [{ path: '/audio_query', n: 1, speaker: '1', text: 'a', query: { a: 1 } }]);
+  assert.deepEqual(engine.requests, [{ method: 'POST', path: '/audio_query', n: 1, speaker: '1', text: 'a', query: { a: 1 } }]);
 });
 
 test('routedFetch は、表にない origin への要求を、本物の fetch が、何も待ち受けていないポートにつなごうとしたときと同じ形の例外にする', async (t) => {

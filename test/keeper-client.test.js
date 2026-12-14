@@ -1,6 +1,7 @@
 /**
  * 見張り役を呼ぶ部品（scripts/engines/keeper-client.js）のテスト: 命令の送り方、見張り役の起動、読み上げの間のつながり、
- * 声を選ぶ画面のためにエンジンを順に起動すること（起動の結果、つながり、取りやめ）、取り残されたエンジンの片付け、
+ * 声を選ぶ画面のためにエンジンを順に起動すること（起動の結果、つながり、取りやめ）、声を決めたあとにエンジンを立ち上げ直すこと、
+ * 取り残されたエンジンの片付け、
  * 表の版が上がったときの入れ替えの処理の起動
  *   npm test
  *
@@ -613,6 +614,114 @@ test('startEngines() は、取りやめたら（signal）、そのときのつ�
     assert.deepEqual(await client.startEngines([VOICEVOX], ctx.dataDir, {}, controller.signal).get('voicevox'), CANCELLED, label);
     await until(() => keeper.closed.length === 1, `${label}: 切る`);
     assert.deepEqual(fake.spawned, [], `${label}: 見張り役を起動しない`);
+  }
+});
+
+/** 見張り役の status の答え（本物と同じく、見張り役の番号を付ける） */
+const statusOf = (state, keeperPid) => ANSWER.lines(line({ state, keeperPid }));
+/** 立ち上げ直すときに、見張り役に送る stop */
+const RESTART_STOP = { type: 'stop', reason: 'メモリを空ける' };
+const restart = (ctx) => client.restartEngine(AIVISSPEECH, ctx.dataDir, {}, RESTART_STOP.reason);
+/** 届いた命令のうち、状態の問い合わせ（status）を除いたもの */
+const orders = (keeper) => keeper.messages.filter(({ type }) => type !== 'status');
+
+test('restartEngine() は、見張り役に stop を送り、いなくなってから、見張り役を起動し直し、起動し終わったら true を返して、つながり（pick）を切る', async (t) => {
+  const ctx = await setUp(t, { install: [AIVISSPEECH] });
+  const old = await startFakeKeeper(t, ctx.dataDir, AIVISSPEECH, { status: statusOf('ready', 101) });
+  ctx.onSpawn(spawned, { pick: ANSWER.send('starting') });
+  const restarting = h.track(restart(ctx));
+  await until(() => orders(old).length === 1, 'stop');
+  assert.deepEqual(old.messages[0], { type: 'status' }, '見張り役がいるかを先に確かめる');
+  assert.deepEqual(orders(old), [RESTART_STOP]);
+  await pause(600);
+  assert.deepEqual(fake.spawned, [], 'いなくなるまでは起動しない');
+  await old.close();
+  await until(() => ctx.keepers.aivisspeech?.connections.length === 1, 'pick');
+  assert.deepEqual(fake.spawned.map((child) => child.args), [[KEEPER, 'aivisspeech', '--for-picker']]);
+  await pause(100);
+  assert.equal(restarting.settled, false, '起動し終わるまで待つ');
+  writeState(ctx.keepers.aivisspeech.connections[0], 'ready');
+  assert.equal(await restarting.promise, true);
+  assert.deepEqual(ctx.keepers.aivisspeech.messages, [{ type: 'pick' }]);
+  await until(() => ctx.keepers.aivisspeech.closed.length === 1, 'つながりを切る（見張り役が、止めるまでの時間を数え始める）');
+});
+
+test('restartEngine() は、見張り役がいなければ、何も送らず、起動もせずに true を返す（利用者が起動したエンジンには触らない）', async (t) => {
+  const ctx = await setUp(t, { install: [AIVISSPEECH, VOICEVOX] });
+  await ctx.running(AIVISSPEECH);
+  const voicevox = await startFakeKeeper(t, ctx.dataDir, VOICEVOX);
+  assert.equal(await restart(ctx), true);
+  assert.deepEqual([fake.spawned, voicevox.messages], [[], []]);
+});
+
+test('restartEngine() は、ほかのエンジンの見張り役が止めている途中なら、それも止め終わるのを待ってから起動する。止めていなければ待たない。ほかの見張り役には stop を送らない', async (t) => {
+  const notStarted = async (label) => {
+    await pause(600);
+    assert.deepEqual(fake.spawned, [], `${label}: 止め終わるまでは起動しない`);
+  };
+  const startsAtOnce = (label) => until(() => fake.spawned.length === 1, `${label}: 待たずに起動する`);
+  // [説明, ほかのエンジンの見張り役の状態, その見張り役がいる間の確かめ]
+  const cases = [
+    ['止めている途中', 'stopping', notStarted],
+    ['動いている', 'ready', startsAtOnce],
+  ];
+  for (const [label, state, whileOtherIsUp] of cases) {
+    const ctx = await setUp(t, { install: [AIVISSPEECH, VOICEVOX] });
+    const old = await startFakeKeeper(t, ctx.dataDir, AIVISSPEECH, { status: statusOf('ready', 101) });
+    const other = await startFakeKeeper(t, ctx.dataDir, VOICEVOX, { status: statusOf(state, 202) });
+    ctx.onSpawn(spawned, { pick: ANSWER.send('ready') });
+    const restarting = h.track(restart(ctx));
+    await until(() => orders(old).length === 1 && other.messages.length > 0, `${label}: stop と status`);
+    await old.close();
+    await whileOtherIsUp(label);
+    await other.close();
+    assert.equal(await restarting.promise, true, label);
+    assert.deepEqual(fake.spawned.map((child) => child.args[1]), ['aivisspeech'], label);
+    assert.deepEqual(orders(other), [], `${label}: 止めるように頼むのは keepOnly()`);
+  }
+});
+
+test('restartEngine() は、20 秒のうちに見張り役がいなくならなければ（ほかのタブの読み上げの途中）、起動し直さずに true を返す（見張り役は、読み終わってから止める）', async (t) => {
+  const ctx = await setUp(t, { install: [AIVISSPEECH] });
+  const old = await startFakeKeeper(t, ctx.dataDir, AIVISSPEECH, { status: statusOf('ready', 101) });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const started = Date.now();
+  const restarting = h.track(restart(ctx));
+  await until(() => orders(old).length === 1, 'stop');
+  assert.equal(await drive(t, restarting, 50), true);
+  const waited = Date.now() - started;
+  assert.ok(waited >= 20 * 1000 && waited < 22 * 1000, `20 秒待つ（${waited} ミリ秒）`);
+  assert.deepEqual([fake.spawned, orders(old)], [[], [RESTART_STOP]]);
+});
+
+test('restartEngine() は、待っている間に、ほかの処理が次の見張り役を起動していたら（番号が変わった）、前の見張り役はいなくなったものとして、その見張り役につなぐ', async (t) => {
+  const ctx = await setUp(t, { install: [AIVISSPEECH] });
+  const keeperPids = [101, 102];
+  const next = await startFakeKeeper(t, ctx.dataDir, AIVISSPEECH, {
+    status: (socket) => statusOf('ready', keeperPids.shift())(socket),
+    pick: ANSWER.send('ready'),
+  });
+  assert.equal(await restart(ctx), true);
+  assert.deepEqual(next.messages, [{ type: 'status' }, RESTART_STOP, { type: 'status' }, { type: 'pick' }]);
+  assert.deepEqual(fake.spawned, []);
+});
+
+test('restartEngine() は、起動し直してエンジンが動かなければ false を返す。止めたあとに、利用者のエンジンがポートで動いていれば true', async (t) => {
+  // [説明, 用意（ctx を受け取る）, 結果]
+  const cases = [
+    ['見張り役を起動できない', (ctx) => ctx.onSpawn(spawnFails), false],
+    ['起動の途中で終わった', (ctx) => ctx.onSpawn(spawned, { pick: ANSWER.lines(line({ state: 'starting' })) }), false],
+    ['ほかのものがポートで動いている', (ctx) => ctx.running(AIVISSPEECH, 'other'), false],
+    ['利用者のエンジンがポートで動いている', (ctx) => ctx.running(AIVISSPEECH), true],
+  ];
+  for (const [label, prepare, expected] of cases) {
+    const ctx = await setUp(t, { install: [AIVISSPEECH] });
+    await prepare(ctx);
+    const old = await startFakeKeeper(t, ctx.dataDir, AIVISSPEECH, { status: statusOf('ready', 101) });
+    const restarting = h.track(restart(ctx));
+    await until(() => orders(old).length === 1, `${label}: stop`);
+    await old.close();
+    assert.equal(await restarting.promise, expected, label);
   }
 });
 

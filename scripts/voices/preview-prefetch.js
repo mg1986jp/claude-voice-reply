@@ -11,6 +11,8 @@
  *                                          resolve する Promise（reject しない）。途中でなければ null。試し聞きが、同じ声を並べて作らずに、
  *                                          裏の段が終わるのを待つのに使う
  *   prefetcher.close()                     それ以上始めない（save、close）
+ *   prefetcher.settled()                   進めている途中の段がすべて終わったら resolve する Promise（reject しない）。close() のあとに待つと、
+ *                                          そのあとは、裏の用意がエンジンにモデルを読み込ませない（声を決めたあとに、読み込みの状態を見る前。#79）
  *
  * 用意すること（1 人ずつ。エンジンの声だけ。OS の声は、voices/os-preview.js が画面を開いたときに書いておく）:
  *   1. 試し聞きの 1 文目を取ってあれば（voices/preview-cache.js）、何もしない
@@ -180,6 +182,11 @@ class PreviewPrefetcher {
     this.#plan = [];
     if (this.#timer !== null) clearTimeout(this.#timer);
     this.#timer = null;
+  }
+
+  /** 進めている途中の段が、すべて終わるまで待つ（close() のあとに呼ぶ。閉じる前だと、待っている間に次の段が始まることがある） */
+  async settled() {
+    await Promise.all(this.#inFlight.values());
   }
 
   /** PREFETCH_DELAY_MS を、今から数え直す */

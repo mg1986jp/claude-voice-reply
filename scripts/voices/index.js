@@ -30,6 +30,7 @@
 const macSay = require('./mac-say');
 const windowsSapi = require('./windows-sapi');
 const engineVoice = require('./engine-voice');
+const { createChosenVoice } = require('./lost-voice');
 const { DEFAULT_VOICE_ENGINE, findEngine } = require('../engines/catalog');
 const { KeeperState } = require('../engines/keeper');
 const { ORPHAN_WAIT_MS, holdEngine, releaseOthers, sweepOrphans } = require('../engines/keeper-client');
@@ -135,14 +136,20 @@ async function prepareVoice(env, session, at) {
  * prepared は prepareVoice() の結果（渡さなければ、見張り役を使わずに決める）。
  * 見張り役につながっていないとき（利用者のエンジンなど）は、エンジンに問い合わせるので、ほかのタブの読み上げと重ならないよう、
  * ロックを取ってから呼ぶ（ほかのタブがエンジンで音声を作っている最中に問い合わせると、応答が遅れて OS の声に切り替わるおそれがあるため）。
+ * 順番を待っている間に、声を選ぶ画面で同じエンジンのほかの声を選んでいれば、その声で読む（前の声は、エンジンから消えているかもしれないため。
+ * hub/old-voices.js）。ほかのエンジンの声に変わっていたときは、用意したエンジンのまま、前の声で読む。
+ * 選んだ声がエンジンからなくなっていれば、初期の声で読み、選んだ声を初期の声に戻す（voices/lost-voice.js）
  */
 async function chooseVoice(env = process.env, prepared = null) {
-  const saved = prepared === null ? readVoice(getDataDir(env)) : prepared.saved;
+  const dataDir = getDataDir(env);
+  const latest = readVoice(dataDir);
+  const usesPreparedEngine = latest !== null && chosenEngine(latest)?.name === prepared?.engine?.name;
+  const saved = prepared === null || usesPreparedEngine ? latest : prepared.saved;
   const osVoice = getOsVoice(env, saved?.osVoice ?? null);
   if (!osVoice) return null;
   const engine = prepared === null ? chosenEngine(saved) : prepared.engine;
   if (engine === null) return osVoice;
-  const voice = engineVoice.create(engine, env, saved);
+  const voice = createChosenVoice(engine, env, dataDir, saved);
   const keeperState = prepared?.hold?.state ?? null;
   if (keeperState === KeeperState.READY) return new EngineVoiceWithFallback(voice, osVoice);
   // 起動を待つ上限を超えた（見張り役は起動を続けるので、次の返事からエンジンの声で読む）

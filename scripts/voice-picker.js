@@ -27,7 +27,8 @@
  *                               一覧が届いて焦点の近くの行が変わったときに送る。一覧にない声と OS の声は用意しない。答えはない
  *   { type: 'save', voice }     その声を選んだ声として書き（current-voice.json。lib/voice-settings.js の writeVoice()）、
  *                               読み上げがオフならオンにして、答えを返す。そのあと、読み上げに使うエンジンに、その声を前もって読み込ませ
- *                               （/initialize_speaker）、そのエンジンだけを残して、ほかのエンジンを止め、終わる
+ *                               （/initialize_speaker）、前に入れた声を消し、そのエンジンだけを残して、ほかのエンジンを止め、要るときだけエンジンを
+ *                               立ち上げ直して、終わる（下の「声を決めたあと」）
  *   { type: 'install', voice }  AivisHub の声（voice の engine が hub）を DL して、エンジンに入れる（fullvoice の形だけ。下の「AivisHub の声」）。
  *                               待たずに受け、進み具合と結果は install の答えで返す。入れられるのは 1 度に 1 つ（入れている途中は error で答える）
  *   { type: 'cancel' }          入れている途中なら、取り消す（DL している途中なら、すぐにやめて、途中のファイルを消す）。エンジンに渡し始めたあとは
@@ -45,7 +46,7 @@
  *   試し聞きも保存もしない（error で答える）
  *
  * 答え（標準出力。1 行に 1 つの JSON）:
- *   { type: 'list', enabled, current, engines, os, hub }
+ *   { type: 'list', enabled, current, engines, os, hub, lostVoice }
  *       enabled  読み上げがオンか
  *       current  選んでいる声（current-voice.json の中身。lib/voice-settings.js の readVoice()。選んでいなければ null）
  *       engines  表のエンジンごとに { engine, displayName, state, speakers }。表の順（AivisSpeech Engine が先）
@@ -59,6 +60,7 @@
  *                        unavailable（エンジンが動いていないので、入っている声を見分けられない。並べない）
  *                line    画面に出す 1 行（古い一覧を使った、取れなかった。hub/models.js の loadHubModels()）か null
  *                voices  まだ入っていない声（hub/models.js の hubVoices()。types/index.d.ts の PickerHubVoice）。ready のときだけ中身がある
+ *       lostVoice  選んでいた声がエンジンからなくなり、初期の声に戻したことの 1 行（英語。voices/lost-voice.js）。なければ null
  *   { type: 'preview', voice, result }  試し聞きが終わった。result は PreviewResult
  *   { type: 'save', voice, notice, prompt }
  *                                       書いた。voice は書いた中身。notice は、読み上げをオンにしたときの 1 行（ENABLED_NOTICE）か null。
@@ -76,6 +78,10 @@
  *                                                    英語の状態の言葉を決める）、message は、その「 - 」のあとに出す英語（詳しくと、次にすること）
  *                                       done と failed の recordError は、入れた記録を書こうとして書けなかったときの理由か null。
  *                                       done、cancelled、failed の leftover は、DL の途中のファイルを消せなかったときの、そのパスか null
+ *   { type: 'cleanup', kept, restartFailed }
+ *                                       声を決めたあとの片付けで、知らせることがあるときだけ、done の前に書く（うまくいったときは書かない）。
+ *                                       kept は、消せなかった前の声（hub/old-voices.js の removeOldVoices() の kept）か null。
+ *                                       restartFailed は、立ち上げ直そうとして動かなかったエンジンの表示名か null
  *   { type: 'done' }                    save か close の片付けが終わった。このあと係は終わる
  *   { type: 'error', request, message } 命令を受けられなかった（request は命令の type。読めない行なら null）。係は続ける
  *   データフォルダが渡されていないとき、声を選べない OS では、{ type: 'error', request: null, message } を書いて、すぐに終わる
@@ -98,6 +104,17 @@
  *   install で、その声を DL して自分の PC のエンジンに入れる（hub/installer.js。ディスクの空きを確かめ、DL し、大きさと checksum を照らし、
  *   エンジンに渡し、入れた記録を書き、/speakers に出たことを確かめる）。入れ終えたら、エンジンの声の一覧を取り直して、一覧を送り直す
  *
+ * 声を決めたあと（save。#79。#finishSave()）:
+ *   1. 決めた声を、エンジンに前もって読み込ませる。裏での用意の途中の段が終わるのも待つ（そのあとは、ほかのモデルを読み込ませない）
+ *   2. 前に入れた声を消す（hub/old-voices.js。入れた記録にある声だけ。決めた声で短い文を作れること（OS の声なら WAV に書けること）を確かめ、
+ *      ほかのタブの読み上げが終わるのを待ってから消す）。AivisSpeech の声でない声（VOICEVOX、OS の声）を決めたときも消す
+ *   3. 見張り役とのつながりを切り、使うエンジンだけを残して、ほかを止める
+ *   4. 決めた声のほかのモデルを AivisSpeech Engine が読み込んでいて（2 で見る）、そのエンジンを見張り役が起動していれば、立ち上げ直す
+ *      （engines/keeper-client.js の restartEngine()。読み込んだモデルのメモリは、エンジンを止めるまで空かないため）。利用者が起動した
+ *      エンジンは、立ち上げ直さない
+ *   画面は、save の答えで閉じる（片付けは裏で続く）ので、消せなかった、立ち上げ直せなかったことは、cleanup の答えで返し、画面が会話に 1 行で出す。
+ *   決めずに閉じたとき（close）は、声を消さず、立ち上げ直しもしない
+ *
  * シグナル（SIGTERM、SIGINT、SIGHUP）を受けたときは、試し聞きの声を止め、声を入れている途中なら、途中のファイルを消して、すぐに終わる。
  * エンジンに渡し始めていた（POST を送った）ときは、終わったあとでエンジンが入れ終えるかもしれないので、入れた記録を書いてから終わる
  * （hub/installer.js の「入れた記録」。入れ終わるのは待たない。POST の時間切れは 3 分あり、その間、係が終わらなくなるため。
@@ -110,9 +127,10 @@ const fs = require('node:fs');
 const readline = require('node:readline');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { ENGINES } = require('./engines/catalog');
-const { StartResult, startEngines, keepOnly } = require('./engines/keeper-client');
+const { StartResult, startEngines, keepOnly, restartEngine } = require('./engines/keeper-client');
 const engineVoice = require('./voices/engine-voice');
 const { getOsVoice, listOsVoices, chosenEngine } = require('./voices');
+const { LostVoicePlace, createChosenVoice, takeLostVoiceLine, clearLostVoice } = require('./voices/lost-voice');
 const { OsPreviewAudio, RenderedVoice } = require('./voices/os-preview');
 const { PreviewCache } = require('./voices/preview-cache');
 const { PreviewPrefetcher } = require('./voices/preview-prefetch');
@@ -121,6 +139,7 @@ const { SparePlayers } = require('./lib/spare-players');
 const { loadHubModels, hubVoices, findSampleUrl } = require('./hub/models');
 const { SampleAudio } = require('./hub/sample-audio');
 const { InstallStep, installHubModel, partialFileOf } = require('./hub/installer');
+const { removeOldVoices } = require('./hub/old-voices');
 const { getDataDir, getWorkDir, getAudioDir, getPreviewCacheDir, getHubDir } = require('./lib/paths');
 const { isEnabled, setEnabled } = require('./lib/state');
 const { readVoice, writeVoice } = require('./lib/voice-settings');
@@ -139,6 +158,16 @@ const PREVIEW_DELAY_MS = 150;
 const BURST_WINDOW_MS = 300;
 /** セッションが渡されなかったときに、読み上げの順番待ちで使うセッション（どのタブとも違うので、ほかのタブの読み上げを待つ） */
 const NO_SESSION = 'voice-picker';
+/**
+ * 前に入れた声を消す前に、読み上げの順番待ちに並ぶときのセッション。どのタブとも違うので、この画面のタブの読み上げも、止めずに終わるのを待つ。
+ * 係ごとに分けるのは、2 つの画面で同時に声を決めたときに、片方が並ぶのをやめないため
+ */
+const CLEANUP_SESSION = `voice-picker-cleanup-${process.pid}`;
+/**
+ * 前に入れた声を消す前に、ほかの読み上げが終わるのを待つ上限。読み上げの要約は 30 秒から 1 分くらい（prompts/speak.md）なので、その 1 つを待てる長さにする。
+ * 過ぎたら消さずに残す（次に声を決めたときに消す）。待っている間に画面を開き直すと、この係が終わるまで一覧が出ないので、長くしすぎない
+ */
+const READING_WAIT_MS = 60 * 1000;
 /** 起動の 2 つ目の引数。これなら /voice-reply:fullvoice の形で動く（ファイルの頭の説明） */
 const FULLVOICE = 'fullvoice';
 /** AivisHub の声の voice の engine（ファイルの頭の「voice の形」） */
@@ -338,6 +367,10 @@ class VoicePicker {
   #previewCache;
   /** 焦点の近くのキャラクターの試し聞きを、裏で用意するもの */
   #prefetcher = new PreviewPrefetcher();
+  /** 見張り役が起動したエンジンの名前（利用者が起動したエンジンは、立ち上げ直さないため） */
+  #keptByKeeper = new Set();
+  /** 選んでいた声がなくなって初期の声に戻したことの 1 行（voices/lost-voice.js）。なければ null */
+  #lostVoice = null;
   /** エンジンの名前ごとの { engine, state, speakers } */
   #engines = new Map(ENGINES.map((engine) => [engine.name, { engine, state: EngineState.STARTING, speakers: [] }]));
   #os = { state: 'loading', voices: [] };
@@ -467,6 +500,7 @@ class VoicePicker {
    * fullvoice の形なら、AivisHub の一覧も取る（ファイルの頭の「AivisHub の声」）
    */
   #start() {
+    this.#lostVoice = takeLostVoiceLine(this.#dataDir, LostVoicePlace.PICKER);
     this.#players.fill();
     if (this.#withHub) {
       Promise.all([loadHubModels(getHubDir(this.#dataDir), HUB_ENGINE.hub), this.#players.canPlayM4a()]).then(([{ models, line }, canPlayM4a]) => {
@@ -489,14 +523,19 @@ class VoicePicker {
     }
   }
 
-  /** エンジンを起動し終わった（起動しなかったときも）。動いていれば、声の一覧を問い合わせる */
+  /**
+   * エンジンを起動し終わった（起動しなかったときも）。動いていれば、声の一覧を問い合わせる。選んである声がその一覧になければ、
+   * 初期の声に戻して、1 行で知らせる（voices/lost-voice.js）
+   */
   async #afterStart(engine, result) {
     if (result === StartResult.CANCELLED) return;
     if (result !== StartResult.READY && result !== StartResult.RUNNING) {
       this.#setEngine(engine, result, []);
       return;
     }
-    const speakers = await engineVoice.create(engine, this.#env).listSpeakers();
+    if (result === StartResult.READY) this.#keptByKeeper.add(engine.name);
+    const speakers = await createChosenVoice(engine, this.#env, this.#dataDir, readVoice(this.#dataDir)).listSpeakers();
+    this.#lostVoice ??= takeLostVoiceLine(this.#dataDir, LostVoicePlace.PICKER);
     if (speakers === null) {
       this.#setEngine(engine, EngineState.NO_RESPONSE, []);
       return;
@@ -524,6 +563,7 @@ class VoicePicker {
       })),
       os: this.#os,
       hub: this.#withHub ? this.#hubList() : null,
+      lostVoice: this.#lostVoice,
     });
   }
 
@@ -753,6 +793,8 @@ class VoicePicker {
       this.#error('save', `Could not save - ${err.message}. Check that the data folder is writable.`);
       return;
     }
+    // 選び直したので、声がなくなった知らせは、もう出さない
+    clearLostVoice(this.#dataDir);
     // 書けたら、裏の用意はそれ以上始めない（書けなかったときは、画面を開いたままなので続ける）
     this.#prefetcher.close();
     this.#write({
@@ -762,9 +804,55 @@ class VoicePicker {
       // 指示を読めないときは、渡さない（toggle.js と同じ）
       prompt: wasEnabled ? null : readSpeakPrompt() || null,
     });
+    await this.#finishSave(found, record);
+  }
+
+  /** 声を決めたあとの片付け（ファイルの頭の「声を決めたあと」）。found は #find() が返した声、record は書いた中身。reject しない */
+  async #finishSave(found, record) {
     const keep = chosenEngine(record);
     if (keep !== null) await engineVoice.create(keep, this.#env, record).preload();
+    await this.#prefetcher.settled();
+    const restartable = keep?.name === HUB_ENGINE.name && this.#keptByKeeper.has(HUB_ENGINE.name);
+    const { kept, otherLoaded } = await removeOldVoices({
+      engine: HUB_ENGINE,
+      env: this.#env,
+      dataDir: this.#dataDir,
+      chosen: record,
+      running: this.#engines.get(HUB_ENGINE.name).state === EngineState.READY,
+      checkLoaded: restartable,
+      confirmNewVoice: () => this.#canRead(found),
+      waitForTurn: () => this.#waitForReadings(),
+    });
     await this.#finish(keep?.name ?? null, '声を選ぶ画面で、ほかのエンジンの声を選んだ');
+    const restarted =
+      !restartable ||
+      !otherLoaded ||
+      (await restartEngine(HUB_ENGINE, this.#dataDir, this.#env, '声を選ぶ画面で声を決めたので、使わない声のモデルの分のメモリを空けるために立ち上げ直す'));
+    if (kept !== null || !restarted) this.#write({ type: 'cleanup', kept, restartFailed: restarted ? null : HUB_ENGINE.displayName });
+  }
+
+  /** 決めた声（#find() が返した声）で読めるかを、鳴らさずに確かめる。エンジンの声は、そのスタイルだけで短い文を作る。OS の声は、試し聞きを WAV に書く */
+  #canRead(found) {
+    if (found.osVoice !== undefined) return this.#osPreview.canRender(found.osVoice.name, previewText(found.osVoice.spokenName));
+    return engineVoice.createWithStyle(found.engine, this.#env, found.style.id).canSynthesize();
+  }
+
+  /**
+   * 読み上げの順番待ちに並び、どのタブも読んでいなくなるのを待つ。順番が来たら、順番を返す関数を返す（返すまで、ほかのタブは読み始めない）。
+   * READING_WAIT_MS のうちに来なければ、並ぶのをやめて null を返す。reject しない
+   */
+  async #waitForReadings() {
+    const queue = new SpeechQueue(CLEANUP_SESSION, getWorkDir(this.#dataDir));
+    const deadline = Date.now() + READING_WAIT_MS;
+    try {
+      if (!(await queue.acquire(() => Date.now() >= deadline))) return null;
+    } catch {
+      // 順番待ちのファイルを書けなかった
+      return null;
+    }
+    // 持っている間、生存の合図を書き続ける（途切れると、ほかのタブに取られる）
+    queue.startWatching(() => {});
+    return () => queue.release();
   }
 
   /**

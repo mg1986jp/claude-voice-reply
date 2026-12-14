@@ -2,18 +2,22 @@
  * テスト用: 声を選ぶ画面の係（scripts/voice-picker.js）を、本物の見張り役、エンジン、OS の声、音を使わずに動かす（node --require で読み込む）
  *
  * - 動いている OS を FAKE_PLATFORM（初期値は darwin）にする。OS の声は偽の say で、どの OS でも同じに確かめる
- * - 見張り役を呼ぶ部品（scripts/engines/keeper-client.js）の startEngines() と keepOnly() を差し替える（係は、読み込んだときに受け取る）
+ * - 見張り役を呼ぶ部品（scripts/engines/keeper-client.js）の startEngines()、keepOnly()、restartEngine() を差し替える（係は、読み込んだときに受け取る）
  *     FAKE_STARTS        エンジンの名前ごとの startEngines() の結果（StartResult の値）の JSON。表にないエンジンは ready。
  *                        wait なら、取りやめる（signal）まで待って cancelled
  *     FAKE_KEEP_ONLY_MS  keepOnly() が終わるまでのミリ秒（初期値 0）
  *     FAKE_KEEP_ONLY_AFTER_LIST  を付けると、keepOnly() は、係が問い合わせているエンジンの声の一覧が全部届き、係がそれを受け取り終えてから終わる
  *                        （save か close の片付けの途中に一覧が届いたときを、時間に頼らずに起こす）
+ *     FAKE_RESTART       restartEngine() の結果。fail なら false（エンジンが動かなかった）。初期値は true
+ * - 読み上げの順番待ち（scripts/lib/speech-queue.js の acquire()）を、待ち続けるかを確かめるときだけ、時計を FAKE_CLOCK_AHEAD_MS ミリ秒
+ *   進める（片付けが順番を待つ上限を、そのとおりの時間を待たずに確かめるため。ほかのタブの生存の合図が古いとみなされないよう、ほかでは進めない）
  * - fetch の行き先を差し替える（test/fixtures/route-fetch.js。本物のエンジンにつながないため）
  *     FAKE_ROUTES        origin から行き先の URL（偽のエンジン）への表の JSON。表にない origin には、つながらない
  * - child_process.spawn を偽物にする（test/fixtures/fake-spawn.js）
  *     say -v ?           FAKE_OS_VOICES（say -v '?' の出力）を書いて終わる。FAKE_OS_LIST が fail なら、終了コード 1 で終わる（一覧を取れない）。
  *                        FAKE_OS_LIST_AFTER_ABORT を付けると、startEngines() の signal で取りやめたあと（係が save か close に入ったあと）に終わる
- *     say -o（ファイル）  文を受け取ったら、ファイルに「WAV:（声）:（文）」を書いて終わる。取りやめたら（signal。偽の spawn が止める）、書かずに終わる
+ *     say -o（ファイル）  文を受け取ったら、ファイルに「WAV:（声）:（文）」を書いて終わる。取りやめたら（signal。偽の spawn が止める）、書かずに終わる。
+ *                        FAKE_OS_RENDER が fail なら、書かずに終了コード 1 で終わる
  *     osascript          再生のプロセス（test/fixtures/fake-osascript.js）。鳴らす WAV の中身に、FAKE_PLAY（文字から応え方の名前への表の JSON。
  *                        HOLD、FAIL、EXIT_AFTER_START など）の文字が入っていれば、その応え方で応える。なければ PLAY
  *     PowerShell         FAKE_M4A（yes か no）を付けたときの再生のプロセス。再生のプロセスだけを Windows の鳴らし方にする（Mac では、m4a を
@@ -23,6 +27,8 @@
  *     { event: 'startEngines', engines }  startEngines() に渡したエンジンの名前
  *     { event: 'abort' }                  startEngines() の signal で取りやめた
  *     { event: 'keepOnly', keep, reason } keepOnly() に渡したもの
+ *     { event: 'restartEngine', engine, reason }  restartEngine() に渡したもの
+ *     { event: 'request', method, path, speaker }  係が、エンジンか AivisHub に要求を送った（speaker は、クエリーのスタイル ID。なければ null）
  *     { event: 'render', voice, text }    say -o で書いた
  *     { event: 'spawnPlayer' }            再生のプロセスを起動した
  *     { event: 'play', wav }              再生のプロセスが WAV を鳴らし始めた（中身）
@@ -51,6 +57,7 @@ const osascript = require('./fake-osascript');
 const { routedFetch } = require('./route-fetch');
 const { WIN_POWERSHELL } = require('../../scripts/lib/windows');
 const wavPlayer = require('../../scripts/lib/wav-player');
+const { SpeechQueue } = require('../../scripts/lib/speech-queue');
 
 const env = process.env;
 // 再生のプロセスの OS（使う側は読み込んだ時点で createWavPlayer() を受け取るので、使う側より先に差し替える）
@@ -134,8 +141,38 @@ keeperClient.keepOnly = (_dataDir, keep, reason) => {
   return keepOnlyWaits();
 };
 
-// エンジンへの要求
-globalThis.fetch = routedFetch(JSON.parse(env.FAKE_ROUTES || '{}'));
+/** restartEngine() の結果 */
+const isRestarted = lookup({ fail: false }, env.FAKE_RESTART, true);
+keeperClient.restartEngine = (engine, _dataDir, _env, reason) => {
+  log({ event: 'restartEngine', engine: engine.name, reason });
+  return Promise.resolve(isRestarted);
+};
+
+// 読み上げの順番待ち
+const realNow = Date.now;
+const clockAheadMs = Number(env.FAKE_CLOCK_AHEAD_MS || 0);
+/** 時計を進めて check() を呼ぶ */
+const withClockAhead = (check) => {
+  Date.now = () => realNow() + clockAheadMs;
+  try {
+    return check();
+  } finally {
+    Date.now = realNow;
+  }
+};
+const realAcquire = SpeechQueue.prototype.acquire;
+SpeechQueue.prototype.acquire = function acquire(shouldStop) {
+  return realAcquire.call(this, () => withClockAhead(shouldStop));
+};
+
+// エンジンと AivisHub への要求
+const sendRouted = routedFetch(JSON.parse(env.FAKE_ROUTES || '{}'));
+globalThis.fetch = (url, init) => {
+  const { pathname, searchParams } = new URL(url);
+  const { method } = { method: 'GET', ...init };
+  log({ event: 'request', method, path: pathname, speaker: searchParams.get('speaker') });
+  return sendRouted(url, init);
+};
 
 // 偽の子プロセス
 const isRunning = (child) => child.exitCode === null && child.signalCode === null;
@@ -162,7 +199,8 @@ const renderWav = (child) => {
     fs.writeFileSync(file, `WAV:${voice}:${child.input}`);
     child.finish(0);
   };
-  child.once('input-end', () => setImmediate(() => lookup({ true: write }, String(isRunning(child)), () => {})()));
+  const render = lookup({ fail: () => child.finish(1) }, env.FAKE_OS_RENDER, write);
+  child.once('input-end', () => setImmediate(() => lookup({ true: render }, String(isRunning(child)), () => {})()));
 };
 
 const plays = Object.entries(JSON.parse(env.FAKE_PLAY || '{}'));

@@ -59,14 +59,28 @@ export type PickerHubVoice = {
  */
 export type PickerHub = { engine: string; state: string; line: string | null; voices: PickerHubVoice[] }
 
-/** 係の list の答え（type を除いたもの） */
+/**
+ * 係の list の答え（type を除いたもの）。lostVoice は、選んでいた声がエンジンからなくなり、初期の声に戻したことの 1 行（係の
+ * voices/lost-voice.js）。なければ null（なくてもよい欄なので、atom の shape の札は変えない）
+ */
 export type PickerList = {
   enabled: boolean
   current: PickerCurrent | null
   engines: PickerEngine[]
   os: { state: string; voices: PickerOsVoice[] }
   hub: PickerHub | null
+  lostVoice?: string | null
 }
+
+/**
+ * 声を決めたあとに、消せなかった前の声（係の cleanup の答えの kept。hub/old-voices.js の KeptReason）。names は残した声の名前、detail は
+ * 英語の詳しいわけ（unchecked と failed のときだけ。ほかは null）
+ *   unchecked    エンジンが動いていないなどで、消す声があるかを確かめられなかった（names は空）
+ *   unconfirmed  決めた声で読めると確かめられなかった
+ *   reading      ほかのタブの読み上げが終わるのを待ちきれなかった
+ *   failed       エンジンが消さなかった、つながらなかった
+ */
+export type PickerKept = { names: string[]; reason: 'unchecked' | 'unconfirmed' | 'reading' | 'failed'; detail: string | null }
 
 /**
  * 試し聞きと保存で係に送る声（係の「voice の形」）。AivisHub の声は、試し聞きと入れる（install）だけ（model はモデルの UUID、

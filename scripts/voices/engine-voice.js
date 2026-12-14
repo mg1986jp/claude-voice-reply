@@ -120,6 +120,9 @@ const PROBE_TIMEOUT_MS = 1500;
  */
 const PRELOAD_TIMEOUT_MS = 60 * 1000;
 
+/** 読めるかを確かめるために作る文（canSynthesize()。鳴らさない） */
+const CHECK_SENTENCE = 'こんにちは。';
+
 /** 声の一覧（/speakers）を待つ上限（声を選ぶ画面。listSpeakers()） */
 const LIST_TIMEOUT_MS = 10 * 1000;
 
@@ -136,6 +139,9 @@ const CACHE_CHECK_TIMEOUT_MS = 300;
  * （2026-12-10 に AivisSpeech Engine で、読み込ませている 3.3 秒の間）ので、出したときから数えると、エンジンが忙しいだけで取っておけなくなるため
  */
 const CACHE_FACTS_GRACE_MS = 300;
+
+/** 自分の PC とみなす、エンジンの URL のホスト（isLocalEngine()） */
+const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost']);
 
 /** 一時ファイルの WAV の名前 */
 const AUDIO_FILE_PATTERN = /^[0-9a-f-]{36}\.wav$/;
@@ -341,6 +347,7 @@ class EngineVoice {
   #players;
   #cache;
   #activity;
+  #onSpeakers;
   /** activity に begin() したまま、まだ end() していないか */
   #reserved = false;
   #abort = null;
@@ -350,7 +357,7 @@ class EngineVoice {
   /** speak() で音を鳴らし始めたか（一度鳴らし始めたら、あとの文で失敗しても true のまま） */
   #started = false;
 
-  constructor({ engine, baseUrl, choices, speed, pause, audioDir, players = ONE_TIME_PLAYERS, firstSentenceCache = null, activity = null }) {
+  constructor({ engine, baseUrl, choices, speed, pause, audioDir, players = ONE_TIME_PLAYERS, firstSentenceCache = null, activity = null, onSpeakers = () => {} }) {
     this.#engine = engine;
     this.#baseUrl = baseUrl;
     this.#choices = choices;
@@ -360,6 +367,7 @@ class EngineVoice {
     this.#players = players;
     this.#cache = firstSentenceCache;
     this.#activity = activity;
+    this.#onSpeakers = onSpeakers;
     if (activity !== null) {
       activity.begin();
       this.#reserved = true;
@@ -500,6 +508,21 @@ class EngineVoice {
   }
 
   /**
+   * 使うスタイルで短い文を作ってみて、読めるかを確かめる（鳴らさない。声を選ぶ画面が、前に入れた声を消す前に呼ぶ。hub/old-voices.js）。
+   * モデルを読み込めるだけでなく、WAV ができたときだけ true。reject しない
+   */
+  async canSynthesize() {
+    const signal = AbortSignal.timeout(PRELOAD_TIMEOUT_MS);
+    try {
+      const prepared = await this.#prepare(CHECK_SENTENCE, await this.#resolveStyle(signal), signal);
+      discard(prepared);
+      return prepared.error === undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * text の 1 文目を作って、取っておく（声を選ぶ画面の裏での用意。鳴らさない）。もう取ってあれば作らない。
    * 取ってある（取っておけた）なら true。firstSentenceCache を渡していないとき、取っておく見分けを決められないとき
    * （エンジンの版かユーザー辞書を取れない）、作れなかったときは false。reject しない
@@ -529,7 +552,9 @@ class EngineVoice {
   async listSpeakers() {
     try {
       const response = await this.#request(`${this.#baseUrl}/speakers`, { signal: AbortSignal.timeout(LIST_TIMEOUT_MS) });
-      return speakerList(await response.json());
+      const speakers = await response.json();
+      this.#onSpeakers(speakers);
+      return speakerList(speakers);
     } catch {
       return null;
     }
@@ -575,6 +600,7 @@ class EngineVoice {
       // 声の一覧を取れなかったときも、見分けの問い合わせを残さない
       late.abort();
     }
+    this.#onSpeakers(speakers);
     const style = findStyle(this.#choices, speechStyles(speakers));
     if (style === undefined) throw new Error(`${this.#engine.displayName} に、読み上げに使える声が 1 つもない`);
     return {
@@ -699,6 +725,14 @@ function engineUrlOf(engine, env) {
   return parseUrl(env[`VOICE_REPLY_${engine.voice.envPrefix}_URL`], defaultUrl(engine));
 }
 
+/**
+ * エンジンの URL が、自分の PC（127.0.0.1 か localhost）か。声を入れる、消す、なくなった声を初期の声に戻すのは、自分の PC のエンジンだけにする
+ * （環境変数で、ほかの PC のエンジンにしているときは、その PC に入っている声を、このプラグインの都合で変えないため。#68）
+ */
+function isLocalEngine(engine, env) {
+  return LOCAL_HOSTS.has(new URL(engineUrlOf(engine, env)).hostname);
+}
+
 /** 環境変数（VOICE_REPLY_（接頭辞）_URL）で、エンジンの URL を初期値から変えているか */
 function usesCustomUrl(engine, env) {
   return engineUrlOf(engine, env) !== defaultUrl(engine);
@@ -708,9 +742,11 @@ function usesCustomUrl(engine, env) {
  * エンジンの表の 1 つ（voice を持つもの）と、選んだ声から作る。URL、速さ、文と文の間は、環境変数の設定を使う
  * @param {object} engine       エンジンの表（engines/catalog.js）の 1 つ
  * @param {object|null} saved  選んだ声（lib/voice-settings.js の readVoice()）。ほかのエンジンの声のときは使わない
+ * @param {{ onSpeakers?: (speakers: unknown) => void }} [options]  onSpeakers は、エンジンの声の一覧（/speakers の中身）を取るたびに、
+ *                             使うスタイルを決める前に呼ぶ（選んだ声がなくなったことに気づくため。voices/lost-voice.js。例外を投げないこと）
  */
-function create(engine, env, saved = null) {
-  return build(engine, env, styleChoices(engine.voice, saved?.engine === engine.name ? saved : null));
+function create(engine, env, saved = null, options = {}) {
+  return build(engine, env, styleChoices(engine.voice, saved?.engine === engine.name ? saved : null), options);
 }
 
 /**
@@ -724,7 +760,7 @@ function createWithStyle(engine, env, styleId, options = {}) {
 }
 
 /** 使うスタイルの探し方（choices）を決めて作る（create() と createWithStyle() の中身） */
-function build(engine, env, choices, { players, firstSentenceCache, activity } = {}) {
+function build(engine, env, choices, { players, firstSentenceCache, activity, onSpeakers }) {
   const dataDir = getDataDir(env);
   return new EngineVoice({
     engine,
@@ -736,7 +772,8 @@ function build(engine, env, choices, { players, firstSentenceCache, activity } =
     players,
     firstSentenceCache,
     activity,
+    onSpeakers,
   });
 }
 
-module.exports = { create, createWithStyle, speakerList, defaultVoice, resolveSavedStyle, usesCustomUrl, engineUrlOf, SpeakOutcome };
+module.exports = { create, createWithStyle, speakerList, defaultVoice, resolveSavedStyle, usesCustomUrl, engineUrlOf, isLocalEngine, SpeakOutcome };

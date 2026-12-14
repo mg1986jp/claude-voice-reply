@@ -440,6 +440,33 @@ test('決めた答えが届くと、会話に「Voice: 名前」を出してペ�
   ])
 })
 
+test('声を決めたあとの片付けがうまくいかなかった答え（cleanup）が届くと、ペインを閉じたあとでも、会話に 1 行ずつ出す', async ($, on) => {
+  const world = setUp(on)
+  await openPane($, world)
+  await world.answer(list())
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: PANE, props: PANE_PROPS })
+  await ui.press({ key: KEY.kyoko })
+  await world.answer({ type: 'save', voice: { engine: 'os', osVoice: 'Kyoko' }, notice: null, prompt: null })
+  await ui.unmount()
+  await world.answer({ type: 'cleanup', kept: { names: ['花'], reason: 'unconfirmed', detail: null }, restartFailed: 'AivisSpeech Engine' })
+  expect(world.session.appended().map(row => row.message)).toEqual([
+    'Voice: Kyoko',
+    'Old voices: kept 花 - could not confirm that the new voice works. Will retry next time you pick a voice.',
+    'Engine: could not restart AivisSpeech Engine - it did not come back up. It starts again on your next message; if not, run /voice-reply:setup status.',
+  ].map(text => ({ type: 'system', name: 'voice-reply.saved', content: [{ type: 'text', text }] })))
+  expect(world.closes).toHaveLength(1)
+})
+
+test('選んでいた声がなくなったことの 1 行（list の lostVoice）を、一覧の上に描く', async ($, on) => {
+  const world = setUp(on)
+  await openPane($, world)
+  const lostVoice = 'Voice: 花 (ノーマル) was removed - switched to まお (ノーマル). Pick another.'
+  await world.answer(list({ lostVoice }))
+  const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: PANE, props: PANE_PROPS })
+  expect((await ui.find({ type: 'Text', text: /^Voice: 花/ }))?.text).toBe(lostVoice)
+  await ui.unmount()
+})
+
 test('保存できなかった答えでは、ペインを開いたまま 1 行で知らせ、続けて決められる', async ($, on) => {
   const world = setUp(on)
   await openPane($, world)

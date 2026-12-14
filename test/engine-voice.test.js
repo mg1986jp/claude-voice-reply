@@ -727,6 +727,69 @@ test('preload() は、エンジンが応答しないとき、失敗したとき�
   for (const [label, url] of cases) assert.equal(await aivisspeech.create({ [urlEnv('aivisspeech')]: url }).preload(), false, label);
 });
 
+test('canSynthesize() は、使うスタイルで短い文の音声を作れたら true。鳴らさず、作った WAV を残さない', async (t) => {
+  const env = await setup(t);
+  assert.equal(await env.voice.canSynthesize(), true);
+  assert.deepEqual(
+    env.engine.requests.map(({ path: target, speaker }) => [target, speaker]),
+    [['/speakers', null], ['/audio_query', '888753760'], ['/synthesis', '888753760']],
+    '読み込み（/initialize_speaker）だけでなく、音声を作ってみる',
+  );
+  assert.deepEqual([env.played, fake.spawned, fs.readdirSync(env.audioDir)], [[], [], []]);
+});
+
+test('canSynthesize() は、エンジンが応答しない、声の一覧を取れない、スタイルがない、読み方や音声を作れないときは false（reject しない）', async (t) => {
+  const failing = (target) => ({ plan: { [target]: { other: fail(500) } } });
+  // [説明, 用意（setup() の options）]
+  const cases = [
+    ['応答しない', { env: { [urlEnv('aivisspeech')]: unreachableUrl(t) } }],
+    ['声の一覧を取れない', failing('/speakers')],
+    ['使えるスタイルがない', { speakers: [] }],
+    ['読み方を作れない', failing('/audio_query')],
+    ['音声を作れない', failing('/synthesis')],
+  ];
+  for (const [label, options] of cases) assert.equal(await (await setup(t, options)).voice.canSynthesize(), false, label);
+});
+
+test('create() の onSpeakers は、声の一覧（/speakers の中身）を取るたびに、使うスタイルを決める前に呼ぶ。取れなければ呼ばない', async (t) => {
+  const settings = (engine, received) => [
+    { CLAUDE_PLUGIN_DATA: h.makeWorkDir(t), [urlEnv('aivisspeech')]: engine.url },
+    null,
+    { onSpeakers: (speakers) => received.push(speakers) },
+  ];
+  const create = (engine, received) => engineVoice.create(findEngine('aivisspeech'), ...settings(engine, received));
+  // [説明, 声の一覧を取る関数を呼ぶ, その結果（使えるスタイルがないので、決められない）]
+  const cases = [
+    ['声の一覧', (voice) => voice.listSpeakers(), []],
+    ['前もって読み込む', (voice) => voice.preload(), false],
+    ['読み上げ', (voice) => voice.speak('読みます。'), SpeakOutcome.FAILED_BEFORE_START],
+  ];
+  for (const [label, ask, result] of cases) {
+    const received = [];
+    const engine = await startFakeEngine(t, { speakers: [] });
+    assert.deepEqual(await ask(create(engine, received)), result, label);
+    assert.deepEqual(received, [[]], `${label}: スタイルを決められなくても、その前に呼んでいる`);
+  }
+  const received = [];
+  const failing = await startFakeEngine(t, { plan: { '/speakers': { other: fail(500) } } });
+  assert.equal(await create(failing, received).listSpeakers(), null);
+  assert.deepEqual(received, [], '声の一覧を取れない');
+});
+
+test('isLocalEngine() は、エンジンの URL のホストが 127.0.0.1 か localhost のときだけ true（初期値の URL も）', () => {
+  // [設定する URL, 結果]
+  const cases = [
+    [undefined, true],
+    ['http://127.0.0.1:50100', true],
+    ['http://localhost:50100', true],
+    ['http://192.0.2.1:10101', false],
+    ['http://localhost.example.com:10101', false],
+  ];
+  for (const name of ENGINE_NAMES) {
+    for (const [url, expected] of cases) assert.equal(engineVoice.isLocalEngine(findEngine(name), { [urlEnv(name)]: url }), expected, `${name}: ${url}`);
+  }
+});
+
 test('usesCustomUrl() は、エンジンの URL の環境変数で、初期値でない http・https の URL を指定したときだけ true', () => {
   for (const name of ENGINE_NAMES) {
     const engine = findEngine(name);
