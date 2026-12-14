@@ -24,6 +24,14 @@ const STALE_AFTER_MS = 3000;
 const NO_STATE_GRACE_MS = 5000;
 /** 同じタブの持ち主が、合図を書いているのにロックを返さないとき、待つのをあきらめるまでの時間 */
 const SAME_TAB_GIVE_UP_MS = 5000;
+/**
+ * latest-<タブ> を置き換える前に待つ時間（1 回目は待たない。合わせて 0.3 秒）。失敗したら、次の時間だけ待って置き換え直す。
+ * 前の読み上げがファイルを開いているのは 1 ミリ秒より短いので、ふつうは 2 回目で通る。あとのほうを長くするのは、ウイルス対策のソフトなどが
+ * しばらく開いているときのため
+ */
+const REPLACE_DELAYS_MS = [0, 10, 20, 40, 80, 150];
+/** 置き換える先を、ほかのプロセスが開いているときの失敗（Windows）。これだけ、置き換え直す */
+const REPLACE_BLOCKED_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 /** これより長く更新されていない、タブごとの一時ファイルは片付ける */
 const TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 /** 片付けの対象: latest-<タブ>、その書きかけ（latest-<タブ>.<PID>）、state の書きかけ（state.tmp.<PID>）。lock と state は対象外 */
@@ -32,6 +40,11 @@ const TEMP_FILE_PATTERN = /^(?:latest-[0-9a-f]{16}(?:\.\d+)?|state\.tmp\.\d+)$/;
 /** #readState() の結果 */
 const ABSENT = Object.freeze({ kind: 'absent' }); // state がない、または読めない形（書く前、古い版の形式など）
 const UNREADABLE = Object.freeze({ kind: 'unreadable' }); // 一時的に読めない（書き換えと重なったときなど）。判断を次に回す
+
+/** ms ミリ秒だけ、同期のまま待つ */
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 
 function removeQuietly(remove, target) {
   try {
@@ -54,6 +67,7 @@ function removeQuietly(remove, target) {
  *   読んでいる本人が startWatching() で latest-<タブ> を見張り、自分の番号でなくなったら自分の声を止めてロックを返す。
  *   待っている間に同じタブから新しい返事が来たら、読まずに終了する。
  *   持ち主が合図を書いているのに SAME_TAB_GIVE_UP_MS たってもロックを返さないときは、読まずに終了する（相手は止めない）。
+ *   置き換え直しても latest-<タブ> に書けなかった要求は、別のタブの要求として順番を待つ（register()）。
  *
  * 別セッション（別タブ）:
  *   ロックが解放されるまで順番待ちする。
@@ -83,24 +97,25 @@ class SpeechQueue {
    * @param {string} workDir   ロックと状態のファイルを置くフォルダ
    */
   constructor(sessionId, workDir) {
-    this.#sessionId = sessionId;
     this.#workDir = workDir;
     this.#lockDir = path.join(workDir, 'lock');
     this.#stateFile = path.join(workDir, 'state');
     this.#stateTmp = `${this.#stateFile}.tmp.${process.pid}`;
-    const sessionHash = crypto.createHash('sha256').update(sessionId).digest('hex').slice(0, 16);
-    this.#latestPath = path.join(workDir, `latest-${sessionHash}`);
+    this.#useSession(sessionId);
   }
 
   /**
    * この要求を、そのタブの最新の要求として登録する（同じタブの前の要求は、順番待ちをやめる）。2 回目からは登録し直さない。
    * acquire() も、まだなら登録する。acquire() の前に時間のかかる用意をするときは、その前に呼ぶ
-   * （用意が遅れて、あとから来た同じタブの新しい返事より後に登録すると、古い返事を読むため）
+   * （用意が遅れて、あとから来た同じタブの新しい返事より後に登録すると、古い返事を読むため）。
+   *
+   * 置き換え直しても登録できなかったときは、どのタブとも違うセッションの要求として、順番を待つ。前の読み上げは、新しい要求に
+   * 気づけないので最後まで読むが、この要求も、そのあとで読まれる（読まずに終わらない）。
    */
   register() {
     fs.mkdirSync(this.#workDir, { recursive: true });
     if (this.#registered) return;
-    this.#registerRequest();
+    if (!this.#registerRequest()) this.#useSession(this.#requestId);
     this.#registered = true;
   }
 
@@ -241,10 +256,33 @@ class SpeechQueue {
     return this.#retries <= SpeechQueue.MAX_RETRIES;
   }
 
+  /** 要求のセッションと、その latest-<タブ> の場所を決める */
+  #useSession(sessionId) {
+    this.#sessionId = sessionId;
+    const sessionHash = crypto.createHash('sha256').update(sessionId).digest('hex').slice(0, 16);
+    this.#latestPath = path.join(this.#workDir, `latest-${sessionHash}`);
+  }
+
+  /**
+   * latest-<タブ> に自分の番号を書く。一時ファイルに書いてから置き換える。書けたら true。
+   * Windows では、ほかのプロセスが latest-<タブ> を開いている瞬間（同じタブの前の読み上げが、最新の要求を確かめているときなど）は、
+   * 置き換えが失敗する（#91）。少し待って置き換え直し、それでも置き換えられなければ false。ほかの失敗は、そのまま外に出す。
+   * 同期のまま待つのは、声を選ぶ画面の係で、待っている間に次の試し聞きが先に登録して、新しさの順番が入れ替わらないようにするため。
+   */
   #registerRequest() {
     const tmp = `${this.#latestPath}.${process.pid}`;
     fs.writeFileSync(tmp, this.#requestId);
-    fs.renameSync(tmp, this.#latestPath);
+    for (const delayMs of REPLACE_DELAYS_MS) {
+      sleepSync(delayMs);
+      try {
+        fs.renameSync(tmp, this.#latestPath);
+        return true;
+      } catch (err) {
+        if (!REPLACE_BLOCKED_CODES.has(err.code)) throw err;
+      }
+    }
+    removeQuietly(fs.rmSync, tmp);
+    return false;
   }
 
   #isLatestRequest() {
