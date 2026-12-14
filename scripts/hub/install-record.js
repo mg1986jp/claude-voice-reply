@@ -123,12 +123,12 @@ function appendRecord(dataDir, entry) {
 }
 
 /**
- * 記録にある声（UUID の形のものだけ）。uuid は、エンジンの答えと比べられるよう小文字にそろえる。name は画面に出す名前（文字列でなければ UUID）
+ * 記録にある声（UUID が文字列で、UUID の形のものだけ）。uuid は、エンジンの答えと比べられるよう小文字にそろえる。name は画面に出す名前（文字列でなければ UUID）
  * @returns {{ uuid: string, name: string }[]}
  */
 function recordedVoices(dataDir) {
   return readModels(recordFileOf(dataDir))
-    .filter((model) => UUID_PATTERN.test(String(model?.uuid)))
+    .filter((model) => typeof model?.uuid === 'string' && UUID_PATTERN.test(model.uuid))
     .map(({ uuid, name }) => ({ uuid: uuid.toLowerCase(), name: typeof name === 'string' ? name : uuid }));
 }
 

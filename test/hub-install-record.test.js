@@ -29,11 +29,12 @@ function setUp(t, content) {
 }
 const recordOf = (models) => JSON.stringify({ format: 1, models });
 
-test('recordedVoices() は、記録にある声を { uuid（小文字）, name } で返す。UUID の形でないものは除き、名前が文字列でなければ UUID を名前にする', (t) => {
+test('recordedVoices() は、記録にある声を { uuid（小文字）, name } で返す。UUID が文字列でないもの、UUID の形でないものは除き、名前が文字列でなければ UUID を名前にする', (t) => {
   // [説明, 記録の中身, 声]
   const cases = [
     ['声がある', recordOf([A, B]), [{ uuid: A.uuid, name: '花' }, { uuid: B.uuid.toLowerCase(), name: '空' }]],
     ['UUID の形でない', recordOf([{ ...A, uuid: '../x' }, { name: '名前だけ' }, null, B]), [{ uuid: B.uuid.toLowerCase(), name: '空' }]],
+    ['UUID が文字列でない（文字にすると UUID の形になる並びも）', recordOf([{ ...A, uuid: [A.uuid] }, { ...A, uuid: 5 }, B]), [{ uuid: B.uuid.toLowerCase(), name: '空' }]],
     ['名前が文字列でない', recordOf([{ uuid: A.uuid }]), [{ uuid: A.uuid, name: A.uuid }]],
     ['JSON でない', '{', []],
     ['形の版が違う', JSON.stringify({ format: 2, models: [A] }), []],
