@@ -35,6 +35,7 @@ import type {
   PickerHubStyle,
   PickerHubVoice,
   PickerInstalled,
+  PickerKept,
   PickerList,
   PickerOsVoice,
   PickerSpeaker,
@@ -167,6 +168,7 @@ export type Answer =
   | { type: 'preview'; voice: PickerVoice; result: string }
   | { type: 'save'; voice: PickerCurrent; notice: string | null; prompt?: string | null }
   | ({ type: 'install'; voice: PickerVoice } & InstallAnswer)
+  | { type: 'cleanup'; kept: PickerKept | null; restartFailed: string | null }
   | { type: 'done' }
   | { type: 'error'; request: string | null; message: string }
 
@@ -1404,7 +1406,7 @@ export function viewRows(state: PaneState, list: PickerList | null, terminal: bo
 }
 
 /**
- * 検索欄と一覧の行の間に出す知らせ（読み込み中、オフ、係のエラー、絞り込んで何もない、AivisHub の一覧のこと）。声を入れる処理の状態の行は、
+ * 検索欄と一覧の行の間に出す知らせ（読み込み中、選んでいた声がなくなった、オフ、係のエラー、絞り込んで何もない、AivisHub の一覧のこと）。声を入れる処理の状態の行は、
  * ここでなく、ライセンスの画面ではキーの説明のすぐ下、ほかの画面では見出しのすぐ下の塊に出す（installStatus()、paneLayout()）
  */
 function statusLines(state: PaneState, list: PickerList | null, rows: readonly Row[]): StatusLine[] {
@@ -1414,6 +1416,7 @@ function statusLines(state: PaneState, list: PickerList | null, rows: readonly R
     if (state.line === null) lines.push(plainLine('Loading…'))
     return lines
   }
+  if (list.lostVoice) lines.push(plainLine(list.lostVoice))
   if (!list.enabled) lines.push(plainLine('Speech: off (turns on when you pick a voice)'))
   if (state.view.kind === 'characters') {
     const hubLine = list.hub?.line ?? null
@@ -1596,15 +1599,15 @@ export function parseAnswer(line: string): Answer | null {
   try {
     const answer: unknown = JSON.parse(line)
     if (answer === null || typeof answer !== 'object' || !('type' in answer)) return null
-    return ['list', 'preview', 'save', 'install', 'done', 'error'].includes(String(answer.type)) ? (answer as Answer) : null
+    return ['list', 'preview', 'save', 'install', 'cleanup', 'done', 'error'].includes(String(answer.type)) ? (answer as Answer) : null
   } catch {
     return null
   }
 }
 
-/** list の答えから、画面が持つ一覧（type を除く）。hub のない答え（前の版の係）は、hub を null にする */
+/** list の答えから、画面が持つ一覧（type を除く）。hub と lostVoice のない答え（前の版の係）は、null にする */
 export function toList(answer: Extract<Answer, { type: 'list' }>): PickerList {
-  return { enabled: answer.enabled, current: answer.current, engines: answer.engines, os: answer.os, hub: answer.hub ?? null }
+  return { enabled: answer.enabled, current: answer.current, engines: answer.engines, os: answer.os, hub: answer.hub ?? null, lostVoice: answer.lostVoice ?? null }
 }
 
 /**
@@ -1615,6 +1618,39 @@ export function savedNotices(answer: Extract<Answer, { type: 'save' }>): string[
   const voice = answer.voice
   const name = voice.engine === 'os' ? (voice.osVoice ?? '') : `${voice.speakerName ?? ''} (${voice.styleName ?? ''})`
   return [`Voice: ${name}`, ...(answer.notice ? [answer.notice] : [])]
+}
+
+/** 消せなかった前の声の 1 行の終わり（次にすること。記録に残るので、次に声を決めたときに、係がもう一度消す） */
+const KEPT_NEXT_STEP = 'Will retry next time you pick a voice.'
+
+/** 消せなかった前の声の 1 行 */
+function keptNotice(kept: PickerKept): string {
+  const names = kept.names.join(', ')
+  // エンジンが返したわけの終わりの句点は、英語の行につなぐので外す
+  const detail = (kept.detail ?? '').replace(/[。.]$/, '')
+  switch (kept.reason) {
+    case 'unchecked':
+      return `Old voices: could not check - ${detail}. ${KEPT_NEXT_STEP}`
+    case 'unconfirmed':
+      return `Old voices: kept ${names} - could not confirm that the new voice works. ${KEPT_NEXT_STEP}`
+    case 'reading':
+      return `Old voices: kept ${names} - another reply is still being read. ${KEPT_NEXT_STEP}`
+    case 'failed':
+      return `Old voices: could not remove ${names} - ${detail}. ${KEPT_NEXT_STEP}`
+  }
+}
+
+/**
+ * 声を決めたあとの片付けで、うまくいかなかったことの、会話に出す知らせの行（係の cleanup の答え）。画面はもう閉じているので、声を決めた知らせ
+ * （savedNotices()）と同じく、1 行ずつ別の知らせにして会話に出す
+ */
+export function cleanupNotices(answer: Extract<Answer, { type: 'cleanup' }>): string[] {
+  return [
+    ...(answer.kept === null ? [] : [keptNotice(answer.kept)]),
+    ...(answer.restartFailed === null
+      ? []
+      : [`Engine: could not restart ${answer.restartFailed} - it did not come back up. It starts again on your next message; if not, run /voice-reply:setup status.`]),
+  ]
 }
 
 /**

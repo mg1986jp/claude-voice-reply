@@ -18,6 +18,8 @@
  *                                                              エンジンごとに、起動し終わるのを待て、画面を開いている間、見張り役に
  *                                                              つながったままにする（pick。つながっている間は、オフでも時間でも止まらない）
  *                                              keepOnly()      指定したエンジンを残し、ほかの見張り役に止めるように頼む（ほかのタブが使っていても止める）
+ *                                              restartEngine() 見張り役が起動したエンジンを、止め終えてから起動し直す（声を決めたあとに、使わない
+ *                                                              声のモデルの分のメモリを空けるため。#79）
  *
  * beginWork() と holdEngine() は、入っている版と表の版を比べ、プラグインの更新で表の版が上がっていれば（表の版のほうが新しいときだけ。
  * 表の版より新しい版か、比べられない版が入っていれば、入れ替えない。issue #58）、入れ替えの処理
@@ -50,6 +52,8 @@ const WORKER = path.join(__dirname, '..', 'setup-worker.js');
 const REQUEST_TIMEOUT_MS = 3 * 1000;
 /** 起動した見張り役が、待ち受けを始めるまで待つ上限 */
 const LISTEN_WAIT_MS = 5 * 1000;
+/** 見張り役が止め終わったかを確かめ直す間隔（restartEngine()） */
+const STOP_POLL_MS = 250;
 /** 起動した見張り役に、つながるかを確かめ直す間隔 */
 const LISTEN_POLL_MS = 50;
 /** startEngines() で、エンジンごとに起動し終わるのを待つ上限（見張り役が /version を待つ 5 分と、前もって読み込む 1 分） */
@@ -533,6 +537,51 @@ function startEngines(engines, dataDir, env, signal) {
   return results;
 }
 
+/**
+ * 見張り役が止め終わる（いなくなる）まで待つ。deadline までにいなくなれば true。keeperPid は待つ見張り役の番号で、
+ * ほかの処理が、もう次の見張り役を起動していたときも、いなくなったものとする
+ */
+async function waitKeeperGone(paths, keeperPid, deadline) {
+  for (;;) {
+    const status = await request(paths, { type: 'status' });
+    if (status === null || status.keeperPid !== keeperPid) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(STOP_POLL_MS);
+  }
+}
+
+/** 見張り役が止めている途中なら、止め終わるまで待つ（いない、止めていないときは、すぐに終わる） */
+async function waitStoppingKeeper(paths, deadline) {
+  const status = await request(paths, { type: 'status' });
+  if (status?.state === KeeperState.STOPPING) await waitKeeperGone(paths, status.keeperPid, deadline);
+}
+
+/**
+ * 見張り役が起動したエンジンを、止め終えてから起動し直す（声を選ぶ画面で、声を決めたあと。#79）。見張り役がいなければ（利用者が起動した
+ * エンジンなど）何もしない。エンジンには立ち上げ直す API がない（AivisSpeech Engine 1.3.1 の API の説明）ので、見張り役に stop を送って
+ * 止めさせ、いなくなってから、startEngines() と同じ形（pickEngine()）で起動する。
+ *   - 呼ぶ前に、この画面の pick を切っておく（つながっている間は、見張り役が止めない）
+ *   - ほかのエンジンの見張り役が止めている途中なら（keepOnly() のあと）、止め終わるのも待つ（VOICEVOX ENGINE が動いている間に AivisSpeech Engine を
+ *     起動すると、起動が遅れたため。startEngines() の説明）
+ *   - ほかのタブが読み上げの途中なら、見張り役は読み終わってから止める。STOPPING_WAIT_MS のうちに止まらなければ、起動し直さずに終わる
+ *     （見張り役は読み終わったら止め、次に入力を送ったときか読み上げのときに、beginWork() か holdEngine() が起動する。メモリはそこで空く）
+ * 起動し直そうとして、エンジンが動かなかったときだけ false で resolve する（理由は見張り役の記録 keeper.json）。reject しない
+ */
+async function restartEngine(engine, dataDir, env, reason) {
+  const deadline = Date.now() + STOPPING_WAIT_MS;
+  const paths = enginePaths(dataDir, engine);
+  const keeper = await request(paths, { type: 'status' });
+  if (keeper === null) return true;
+  await request(paths, { type: 'stop', reason });
+  const others = allPaths(dataDir).filter((item) => item.engine.name !== engine.name);
+  const [gone] = await Promise.all([waitKeeperGone(paths, keeper.keeperPid, deadline), ...others.map((item) => waitStoppingKeeper(item.paths, deadline))]);
+  if (!gone) return true;
+  const { result, hold } = await pickEngine(engine, dataDir, env, new AbortController().signal);
+  // つながりを切る（見張り役は、ここから止めるまでの時間を数える）
+  hold?.close();
+  return result === StartResult.READY || result === StartResult.RUNNING;
+}
+
 /** 取り残されたエンジンを止めたことを、記録に書く（ほかの見張り役が、もう新しい記録を書いていれば書かない） */
 function markOrphanStopped(paths, pid) {
   const record = readRecord(paths);
@@ -581,5 +630,6 @@ module.exports = {
   keepOnly,
   keeperStatus,
   startEngines,
+  restartEngine,
   sweepOrphans,
 };

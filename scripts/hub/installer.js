@@ -22,6 +22,7 @@
  *     recordError  入れた記録を書こうとして、書けなかったときの理由。書かなかった、書けたときは null
  *     leftover     DL の途中のファイルを消せなかったときの、そのパス。消せたとき、なかったときは null
  *   partialFileOf(dataDir, uuid)  DL の途中のファイルのパス（係が、シグナルで終わるときに消す）。UUID の形でなければ投げる
+ *   detailOf(response)            エンジンの失敗の答えの理由（{ detail } の文字列。読めなければ null）。声を消す処理（hub/old-voices.js）も使う
  *
  * 流れ:
  *   1. エンジンの URL が、自分の PC（127.0.0.1 か localhost）か確かめる。環境変数で、ほかの PC のエンジンにしていれば入れない
@@ -43,20 +44,13 @@
  * 取り消す: 1〜5 の間は、signal で取り消す（DL している途中なら、すぐに DL をやめる）。6 からは取り消さない。エンジンの install には、
  * 途中でやめる API がなく、渡している途中で切ると、エンジンが入れたかどうかが分からなくなるため（画面は「cannot cancel」と出す）。
  *
- * 入れた記録（hub/installed.json）: #68 の PR 3（#79）で、この記録にある声だけを、次に声を決めたときに消すために書く（ここでは読まない）。
+ * 入れた記録（hub/installed.json。形と書き方は hub/install-record.js）: 次に声を決めたときに、この記録にある声だけを消す（hub/old-voices.js。#79）。
  * エンジンに声が入ったのに記録がないと消せないので、入ったかもしれないときは書く。
  *   - 書く: エンジンの POST が 2xx を返したとき（/speakers を待つ前に書く。/speakers に出なくても、エンジンには入っているかもしれない）。
  *     POST を送ったあとに、時間切れか、つながりが切れて答えが分からなかったとき（エンジンが入れ終えたかもしれない。失敗として知らせる）。
  *     POST を送ったあとに、係がシグナルで終わるとき（答えを待たずに終わるので、入ったかもしれない。onSend の recordNow()）
  *   - 書かない: エンジンがはっきり失敗を返したとき（4xx、5xx）。エンジンにつながらず、送れなかったとき（ECONNREFUSED など）。POST の前の段
- *   - #79 では、記録にあってもエンジンにない声は、もう消えたもの（入らなかった、手で消した）として扱う
  *   - 1 つの声を入れる間に書くのは 1 回だけ（recordNow() と、答えが届いたときの両方が呼ばれても、同じ書き込みを待つ）
- *   - 読んでから置き換えるまでは、hub/installed.json.lock の印（engines/engine-files.js の acquireLockFile()）を持って行う。2 つのタブの係が
- *     同時に書いて、片方の声が記録から消えないため。ほかのプロセスが印を持っていれば、RECORD_LOCK_TIMEOUT_MS まで待って取り直し、
- *     それでも取れなければ書かない（recordError で知らせる）
- *   - 書いたあとに印を消せなかったら（Windows で、ほかのプロセスが開いているときなど）、その印を覚えておき（unreleasedLocks）、次に印を取る
- *     前に消し直す。印の pid のプロセス（この係）は動き続けるので、残したままだと、この係もほかの係も、ずっと印を取れないため。
- *     覚えていない自分の印（使っている途中のもの）は、ほかのプロセスの印と同じに待つ（再入はしない）
  *
  * ここに置くのは AivisHub の声のことだけ。DL の処理そのものは lib/download.js（エンジンの配布物と共通）、ディスクの空きは
  * engines/platforms.js の freeSpace() を使う。画面に出す英語の状態の言葉は、画面の側（hooks/voice-pane-logic.ts）が reason で決める。
@@ -67,11 +61,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DownloadErrorKind, STALL_TIMEOUT_MS, downloadFile, discardBody, retryAfterSeconds } = require('../lib/download');
 const { getHubDir } = require('../lib/paths');
-const { acquireLockFile, releaseLockFile } = require('../engines/engine-files');
 const { freeSpace } = require('../engines/platforms');
 const { formatGb } = require('../engines/installer');
 const { isNewerVersion } = require('../engines/versions');
-const { engineUrlOf } = require('../voices/engine-voice');
+const { engineUrlOf, isLocalEngine } = require('../voices/engine-voice');
+const { UUID_PATTERN, appendRecord } = require('./install-record');
 
 /** AivisHub のモデルの情報を待つ上限（一覧の 1 回の問い合わせと同じ。hub/models.js の REQUEST_TIMEOUT_MS。2026-12-11 に 0.2 秒だった） */
 const DETAILS_TIMEOUT_MS = 15 * 1000;
@@ -94,27 +88,10 @@ const SPEAKERS_REQUEST_TIMEOUT_MS = 10 * 1000;
 const SPEAKERS_POLL_MS = 1000;
 /** DL している間に、進み具合を知らせる間隔（画面を描き直す回数を抑える） */
 const PROGRESS_INTERVAL_MS = 500;
-/** 入れる先として許すエンジンの URL のホスト（自分の PC） */
-const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost']);
-/** 入れた記録のファイル（hub の下） */
-const RECORD_FILE = 'installed.json';
-/** 入れた記録の形の版（{ format, models: [{ uuid, name, version, installedAt }] }）。形を変えたら上げる */
-const RECORD_FORMAT = 1;
-/** 入れた記録の印を、ほかのプロセスが持っているときに、取り直す間隔 */
-const RECORD_LOCK_RETRY_MS = 100;
-/**
- * 入れた記録の印を待つ上限。印を持つのは、小さなファイルを読んで置き換える間だけ（ふつうは数ミリ秒）なので、3 秒で取れなければ、
- * 待っても取れない見込み（残った印の pid が、ほかのプロセスに使い回されたときなど）。係がシグナルで終わるときも、ここまで待つ
- */
-const RECORD_LOCK_TIMEOUT_MS = 3 * 1000;
-/** 書いたあとに消せずに残った、このプロセスの、入れた記録の印のパス（ファイルの頭の「入れた記録」。次に印を取る前に消し直す） */
-const unreleasedLocks = new Set();
 /** POST を送れなかった（エンジンに届いていない）ときの、つなぎの失敗のコード。これのときは、入れた記録を書かない */
 const NOT_SENT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EADDRNOTAVAIL']);
 /** AivisHub の checksum の形（64 桁の 16 進。SHA-256） */
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
-/** AivisHub のモデルの UUID の形（ファイルの名前に使うので、この形のものだけを使う。2026-12-11 の 78 件は、どれもこの形） */
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * 進み具合の段（onProgress の step）
@@ -220,7 +197,7 @@ function timeoutOrCancel(signal, ms) {
 /** 1. エンジンの URL が自分の PC か確かめ、その URL を返す */
 function localEngineUrl(engine, env) {
   const url = engineUrlOf(engine, env);
-  if (!LOCAL_HOSTS.has(new URL(url).hostname)) {
+  if (!isLocalEngine(engine, env)) {
     throw new HubInstallError(
       InstallFailure.REMOTE_ENGINE,
       `engine URL ${url} is not on this PC. Unset VOICE_REPLY_${engine.voice.envPrefix}_URL or use 127.0.0.1 or localhost.`,
@@ -456,71 +433,6 @@ async function waitForSpeakers(engineUrl, speakers) {
   );
 }
 
-/**
- * 入れた記録の印を消す。消せずに残ったら覚え（unreleasedLocks）、消せたら忘れる。例外は投げない（記録は、もう書けているため）。
- * 消せたかは、例外ではなく、印が残っているかで決める（releaseLockFile() は、印の中身を読めないと、消さずに何も言わず終わるため）。
- * 消した直後にほかのプロセスが印を作ると、それも覚えるが、releaseLockFile() はほかのプロセスの印を消さないので、害はない
- */
-function releaseRecordLock(lockFile) {
-  try {
-    releaseLockFile(lockFile);
-  } catch {
-    // 消せなかった（下で、残っているかを見る）
-  }
-  if (fs.existsSync(lockFile)) unreleasedLocks.add(lockFile);
-  else unreleasedLocks.delete(lockFile);
-}
-
-/** 入れた記録の印を取ってみる。前に消せなかった自分の印を覚えていれば、先に消し直す。取れたら true */
-function tryLockRecord(lockFile) {
-  if (unreleasedLocks.has(lockFile)) releaseRecordLock(lockFile);
-  if (!acquireLockFile(lockFile)) return false;
-  // 取れたのは新しい印なので、使っている途中に消し直さないよう、忘れる
-  unreleasedLocks.delete(lockFile);
-  return true;
-}
-
-/**
- * 入れた記録の印を取る（ファイルの頭の「入れた記録」）。取れなければ、待って取り直す（前に消せなかった自分の印は、そのたびに消し直す）。
- * 待っても取れなければ、画面に出す英語の理由で例外を投げる
- */
-async function lockRecord(lockFile) {
-  const deadline = Date.now() + RECORD_LOCK_TIMEOUT_MS;
-  while (!tryLockRecord(lockFile)) {
-    if (Date.now() >= deadline) throw new Error('another process is still writing it');
-    await new Promise((resolve) => setTimeout(resolve, RECORD_LOCK_RETRY_MS));
-  }
-}
-
-/** 入れた記録を読み、その声を足したもの（同じ UUID があれば置き換える）に置き換える（別の名前で書いてから置き換える） */
-function replaceRecord(file, entry) {
-  let models = [];
-  try {
-    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (record?.format === RECORD_FORMAT && Array.isArray(record.models)) models = record.models;
-  } catch {
-    // ない、読めない記録は、空の記録から書き直す
-  }
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify({ format: RECORD_FORMAT, models: [...models.filter((model) => model?.uuid !== entry.uuid), entry] }, null, 2));
-  fs.renameSync(temp, file);
-}
-
-/**
- * 7. 入れた記録に、その声を書き足す（印を持っている間に、読んで置き換える）。書けなければ例外を投げる（印を消せないだけなら投げない。
- * 次に書くときに消し直す）
- */
-async function appendRecord(dataDir, entry) {
-  const file = path.join(getHubDir(dataDir), RECORD_FILE);
-  const lockFile = `${file}.lock`;
-  await lockRecord(lockFile);
-  try {
-    replaceRecord(file, entry);
-  } finally {
-    releaseRecordLock(lockFile);
-  }
-}
-
 /** 入れたあとに焦点を置く話者とスタイル（styleIndex 番目のスタイル。hub/models.js と同じく、話者ごとのスタイルを並んだ順につないで数える） */
 function targetOf(speakers, styleIndex) {
   const styles = speakers.flatMap((speaker) => speaker.styles.map((styleName) => ({ speakerUuid: speaker.uuid, styleName })));
@@ -581,4 +493,4 @@ async function installHubModel({ uuid, styleIndex, engine, env, dataDir, signal,
   }
 }
 
-module.exports = { InstallStep, InstallFailure, installHubModel, partialFileOf };
+module.exports = { InstallStep, InstallFailure, installHubModel, partialFileOf, detailOf };

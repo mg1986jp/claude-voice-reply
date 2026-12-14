@@ -22,7 +22,7 @@
  *      （VOICEVOX ENGINE 0.26.2 で、ポートが使われていると、約 1.4 秒の準備のあとで終了コード 3 で終わった。2026-12-03 に Mac で確かめた）。
  *   5. エンジンを自分の子として起動し（engines/launched-engine.js。標準出力は捨て、標準エラー出力だけを engine.log に書く）、
  *      /version が応答するまで待つ。応答したら、ポートの uuid が表のエンジンかを確かめ、使う声を前もって読み込ませる
- *      （voices/engine-voice.js の preload()。どのエンジンでも行う）。ここまでが「起動している途中」（starting）。
+ *      （voices/engine-voice.js の preload()。どのエンジンでも行う。選んだ声がなくなっていれば、初期の声に戻す。voices/lost-voice.js）。ここまでが「起動している途中」（starting）。
  *   6. 動いている間（ready）は、命令を受け、使われなくなってからの時間を数える。
  *
  * 命令（1 つのつながりで、1 行の JSON を 1 つ受ける。答えも 1 行の JSON）:
@@ -42,7 +42,8 @@
  *                                         ほかのタブが、作業中でなく、止めるまでの時間のうちにこのエンジンを使ってもいなければ、すぐ止める。
  *                                         このエンジンを使ったことのないセッションからも受ける（新しいタブで声を変えたときも、
  *                                         ほかに使っているタブがなければ止めるため）
- *   { type: 'stop', reason }              止める（/voice-reply:toggle off、声を選ぶ画面で声を決めたとき。ほかのタブが使っていても止める）
+ *   { type: 'stop', reason }              止める（/voice-reply:toggle off、声を選ぶ画面で声を決めたとき（ほかのエンジンを止めるときと、エンジンを
+ *                                         立ち上げ直すとき。#79）。ほかのタブが使っていても止める）
  *   { type: 'pick' }                      声を選ぶ画面を開いている間、つながったままにする（#29。voice-picker.js が、engines/keeper-client.js の
  *                                         startEngines() でつなぐ）。つながっている間は、読み上げがオフでも、使われない時間が過ぎても止めず、
  *                                         stop を受けても、切れてから止める（release では止めない）。作業中としては数えない。
@@ -80,6 +81,7 @@ const { LaunchedEngine, STOP_TIMEOUT_MS } = require('./launched-engine');
 const { logsToCheck } = require('./installer');
 const { readRecord, writeRecord, processInfo, isOrphanedEngine, terminate } = require('./keeper-record');
 const engineVoice = require('../voices/engine-voice');
+const { createChosenVoice } = require('../voices/lost-voice');
 const { readVoice } = require('../lib/voice-settings');
 const { isEnabled } = require('../lib/state');
 
@@ -352,7 +354,8 @@ class EngineKeeper {
       await this.#stop(`ポート ${this.#engine.port} で応答したのが ${this.#engine.displayName} ではなかった（/engine_manifest の uuid が違う）`);
       return;
     }
-    await engineVoice.create(this.#engine, this.#env, readVoice(this.#dataDir)).preload();
+    // 選んだ声が、エンジンからなくなっていれば（エンジンは起動のときに、声を自分で消すことがある）、ここで初期の声に戻す（voices/lost-voice.js）
+    await createChosenVoice(this.#engine, this.#env, this.#dataDir, readVoice(this.#dataDir)).preload();
     if (this.#state === KeeperState.STOPPING) return;
     this.#readyAt = new Date().toISOString();
     this.#lastActivity = Date.now();

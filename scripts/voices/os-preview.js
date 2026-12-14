@@ -21,6 +21,7 @@
  *   prepare(items)     [{ name, text }] を、RENDER_CONCURRENCY ずつ、並んだ順に書く
  *   voice(name, text)  その声の試し聞きを鳴らす声（RenderedVoice）。鳴らすとき（speak()）に、まだ書き始めていなければ、書き始める
  *                      （並んだ順を待たない）。声を作っただけでは書き始めない（続けて押して通り過ぎた行の声を、待っている間に書き始めないため）
+ *   canRender(name, text)  その声の試し聞きを WAV に書けるか（まだなら書いてみる）。声を決めたあとに、その声で読めるかを確かめるのに使う（#79）
  *   close()            書いている途中のものを取りやめ、フォルダを消す
  *
  * RenderedVoice は、AivisHub の声の試し聞きの音声（hub/sample-audio.js が落として取っておいた WAV か m4a）を鳴らすのにも使う（voice-picker.js）
@@ -155,6 +156,13 @@ class OsPreviewAudio {
       return entry.done;
     };
     return new RenderedVoice(file, this.#players, () => entry.rendered);
+  }
+
+  /** その声の試し聞きを WAV に書けるか（書いてあれば true。まだなら、書き終わるのを待つ）。reject しない */
+  async canRender(name, text) {
+    const entry = this.#entry(name, text);
+    if (entry.done === null) this.#render(name);
+    return (await entry.done) !== null;
   }
 
   /** 書いている途中のものを取りやめ、書き終わるのを待ってからフォルダを消す。reject しない */

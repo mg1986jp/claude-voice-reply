@@ -30,8 +30,8 @@ function getPreviewCacheDir(dataDir) {
 
 /**
  * AivisHub の声（/voice-reply:fullvoice）のものを置くフォルダ。取っておいた一覧（models.json。hub/models.js）と、
- * 試し聞きの音声（samples/。hub/sample-audio.js）と、声を入れるときの、DL の途中のファイル（（UUID）.aivmx.download）と
- * 入れた記録（installed.json。どちらも hub/installer.js）
+ * 試し聞きの音声（samples/。hub/sample-audio.js）と、声を入れるときの、DL の途中のファイル（（UUID）.aivmx.download。hub/installer.js）と
+ * 入れた記録（installed.json。hub/install-record.js）
  */
 function getHubDir(dataDir) {
   return path.join(dataDir, 'hub');
@@ -42,4 +42,9 @@ function getVoiceFile(dataDir) {
   return path.join(dataDir, 'current-voice.json');
 }
 
-module.exports = { getDataDir, getWorkDir, getAudioDir, getPreviewCacheDir, getHubDir, getVoiceFile };
+/** 選んだ声がなくなって初期の声に戻したことの、まだ出していない知らせ（voices/lost-voice.js） */
+function getLostVoiceFile(dataDir) {
+  return path.join(dataDir, 'lost-voice.json');
+}
+
+module.exports = { getDataDir, getWorkDir, getAudioDir, getPreviewCacheDir, getHubDir, getVoiceFile, getLostVoiceFile };

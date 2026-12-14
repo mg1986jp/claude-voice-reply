@@ -34,6 +34,8 @@
  *   （命令と答えの形は、係のファイルの頭の説明）。焦点が移ったら preview（上下の矢印で動かしたときと、人が Tab やクリックで動かしたとき）、
  *   焦点が移ったときと、一覧が届いたときに、焦点の近くの声を nearby（係が、裏で試し聞きを用意する。前に送ったものと同じなら送らない）、
  *   スタイルか OS の声で Enter なら save、決めずに閉じたら close を送る。
+ *   save のあとは、係が、前に入れた声を消し、要るときだけエンジンを立ち上げ直す（#79）。画面はもう閉じているので、うまくいかなかったことだけを、
+ *   係の cleanup の答えで受けて、会話に 1 行で出す（cleanupNotices()）。
  *   save と close のあとは、係が done を返して自分で終わるのを待ってから、係を閉じる（シグナルで止めると、エンジンを残す片付けが行われない）
  * - 上下の矢印と Esc は ui.key で受け取り、焦点を自分で動かす（一覧がペインに入りきらないと、上下の矢印がスクロールになるため）。
  *   ui.key はターミナルだけで起きるので、ほかの画面（Desktop、VS Code）では、スタイルの一覧の行の一番上（検索欄の下）に「‹ Back」を出す
@@ -76,6 +78,7 @@ import {
   backOf,
   canCancelInstall,
   canStartInstall,
+  cleanupNotices,
   CHECK,
   HELPER_STOPPED_LINE,
   HINT_INDENT,
@@ -594,6 +597,9 @@ async function onAnswer($: EngineInterface, h: Helper, answer: Answer | null): P
     case 'install':
       await onInstallAnswer($, h, answer)
       return
+    case 'cleanup':
+      await appendNotices($, cleanupNotices(answer))
+      return
     case 'error':
       if (answer.request === 'save') await saveFailed($, h, answer)
       // 係が入れ始めなかった（入れている途中、一覧にない声など）。ライセンスの画面に戻り、1 行で知らせる
@@ -734,16 +740,25 @@ function stopSpinner(): void {
   spinner = null
 }
 
-/** 声を決めたことを会話に出す。読み上げをオンにしたときは、要約の指示も、次の返事のときに Claude が読む知らせとして渡す */
-async function announceSaved($: EngineInterface, answer: Extract<Answer, { type: 'save' }>): Promise<void> {
+/** 会話に、知らせを 1 行ずつ出す。足せなくても例外を投げない */
+async function appendNotices($: EngineInterface, texts: readonly string[]): Promise<void> {
   try {
     // 名前のない知らせは、ターミナルに描かれない（名前付きの行は、その 1 行目が薄い字で描かれる）
-    for (const text of savedNotices(answer)) {
+    for (const text of texts) {
       await $.session.append({ message: { type: 'system', name: 'voice-reply.saved', content: [{ type: 'text', text }] } })
     }
-    if (answer.prompt) await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: answer.prompt }] } })
   } catch {
     // 会話に足せなくても、声は書けている
+  }
+}
+
+/** 声を決めたことを会話に出す。読み上げをオンにしたときは、要約の指示も、次の返事のときに Claude が読む知らせとして渡す */
+async function announceSaved($: EngineInterface, answer: Extract<Answer, { type: 'save' }>): Promise<void> {
+  await appendNotices($, savedNotices(answer))
+  try {
+    if (answer.prompt) await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: answer.prompt }] } })
+  } catch {
+    // 指示を渡せなくても、次のセッションの始めに渡る
   }
 }
 

@@ -18,6 +18,8 @@
  *   声を選ぶ画面の係（voice-picker.js）  writeVoice()。別の名前に書いてから、rename で current-voice.json に置き換える（いつも上書きする）
  *   どちらが先でも、選んだ声が残る（画面が先なら worker のリンクは失敗し、worker が先なら画面が置き換える）。
  *   画面が 2 つ同時に書いたときは、あとに置き換えたほうが残る（どちらも書き終えたファイルなので、壊れない）
+ *   選んだ声がなくなったとき（voices/lost-voice.js。読み上げ、見張り役、画面の係）  writeVoiceIfSame()。書く直前に読み直し、なくなった声の
+ *                                       ままのときだけ、writeVoice() で初期の声に置き換える（その間に画面で選んだ声を、上書きしない）
  *
  * ファイルの名前は、0.9.0 までは voice.json だった。中身が「今選んでいる声」の記録なので、0.10.0 で current-voice.json に変えた。
  * 使っている人はいない前提で、古い名前のファイルは読まず、移さない（残っていても使わない）
@@ -26,6 +28,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const { getVoiceFile } = require('./paths');
 
 /** 文字列ならそのまま、そうでなければ null */
@@ -87,6 +90,16 @@ function writeVoice(dataDir, voice) {
 }
 
 /**
+ * 選んだ声が、まだ expected（前に readVoice() で読んだもの）のままなら、voice に置き換える。置き換えたら true、ほかの声に変わっていれば false
+ * （ほかの失敗は例外を投げる）。読み直してから置き換えるまでの、ごく短い間に選んだ声だけは、上書きすることがある
+ */
+function writeVoiceIfSame(dataDir, expected, voice) {
+  if (!isDeepStrictEqual(readVoice(dataDir), expected)) return false;
+  writeVoice(dataDir, voice);
+  return true;
+}
+
+/**
  * voice を一時ファイル（current-voice.json.（pid）.tmp）に書いてから、place(一時ファイル) で current-voice.json にする。
  * place の結果を返す。終わったら（失敗しても）一時ファイルを消す（rename したあとは、もうないので何もしない）
  */
@@ -116,4 +129,4 @@ function linkUnlessExists(temp, file) {
   }
 }
 
-module.exports = { readVoice, hasVoiceFile, writeVoiceIfAbsent, writeVoice };
+module.exports = { readVoice, hasVoiceFile, writeVoiceIfAbsent, writeVoice, writeVoiceIfSame };
