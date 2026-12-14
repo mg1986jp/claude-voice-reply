@@ -1,6 +1,6 @@
 /**
  * テストで fetch の行き先を差し替える道具（test/fixtures/route-fetch.js）のテスト: 表にある行き先に届けること、表にない行き先と
- * unreachableUrl() は、どこにもつながずに、本物の fetch と同じ形の、つながらない例外にすること
+ * unreachableUrl() は、どこにもつながずに、本物の fetch と同じ形の、つながらない例外にすること、差し替えた fetch を次のテストに残さないこと
  *   npm test
  *
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く）。
@@ -74,4 +74,16 @@ test('表にない origin と unreachableUrl() への要求は、どこにもつ
   assert.equal(connect.mock.callCount(), 0, 'どこにもつながない');
   assert.equal((await fetch(`${engine.url}/version`)).status, 200);
   assert.equal(connect.mock.callCount(), 1, '偽のエンジンにはつなぐ');
+});
+
+test('1 つのテストの中で unreachableUrl() を何回呼んでも、そのテストの間はつながらない例外にし、テストが終わると fetch は本物に戻る', async (t) => {
+  const realFetch = globalThis.fetch;
+  for (const times of [1, 2, 3]) {
+    const label = `${times} 回、呼ぶ`;
+    await t.test(label, async (child) => {
+      const urls = Array.from({ length: times }, () => unreachableUrl(child));
+      for (const url of urls) assert.equal((await refusalOf(fetch(url))).cause.message, `connect ECONNREFUSED ${new URL(url).host}`);
+    });
+    assert.equal(globalThis.fetch, realFetch, label);
+  }
 });
