@@ -54,6 +54,23 @@ test('forgetVoices() は、記録から、その UUID（小文字で渡す）の
   assert.deepEqual(fs.readdirSync(path.dirname(ctx.file)), ['installed.json'], '印も一時ファイルも残さない');
 });
 
+test('forgetVoices() は、外す声の指定が空のときと、記録が空のときは、記録を変えず、書きもしない', async (t) => {
+  // [説明, 記録にある声, 外す声]
+  const cases = [
+    ['指定が空', [A, B], []],
+    ['記録が空', [], [A.uuid]],
+    ['どちらも空', [], []],
+  ];
+  for (const [label, models, uuids] of cases) {
+    const ctx = setUp(t, recordOf(models));
+    const restore = h.hookFs('renameSync', { [ctx.file]: {} }, { argIndex: 1 });
+    t.after(restore);
+    await forgetVoices(ctx.dataDir, uuids);
+    restore();
+    assert.deepEqual([ctx.models(), restore.counts], [models, {}], label);
+  }
+});
+
 test('forgetVoices() は、外す声が記録になければ、書かない', async (t) => {
   const ctx = setUp(t, recordOf([A]));
   const restore = h.hookFs('renameSync', { [ctx.file]: {} }, { argIndex: 1 });
