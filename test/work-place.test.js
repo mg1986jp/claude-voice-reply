@@ -2,7 +2,7 @@
  * 触ったファイルから作業の場所を決める処理（scripts/lib/work-place.js）のテスト
  *   npm test
  *
- * workPlaces() のパスはすべて偽のもの（例の値）。.git があるか（exists）と本当のパス（realPath）も偽物を渡すので、
+ * workPlace() のパスはすべて偽のもの（例の値）。.git があるか（exists）と本当のパス（realPath）も偽物を渡すので、
  * Mac の形と Windows の形の両方を、どちらの OS でも確かめられる。シンボリックリンク（Mac のグーグルドライブのショートカットなど）は、
  * 本当のパスの表で、リンクを通ったパスを先のパスに置き換えてまねる。
  * realPath() と systemPlaceEnv() だけは、この PC の本物のパス（一時フォルダとホーム）を使う（ファイルは作らない）。
@@ -15,7 +15,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const h = require('./helpers');
-const { workPlaces, systemPlaceEnv, realPath, givenPath, namesBelow } = require('../scripts/lib/work-place');
+const { workPlace, systemPlaceEnv, realPath, givenPath, isInside } = require('../scripts/lib/work-place');
 const { readPlace } = require('../scripts/lib/place-reading');
 
 /** パスの扱いごとの、パスを比べる形（本物の .git の探し方と同じく、Windows は大文字と小文字を区別しない） */
@@ -36,49 +36,44 @@ const PLACE_PATH = new Map([
 /**
  * 偽の env。repos は git のリポジトリの一番上のフォルダ（その下に .git があることにする）。
  * realPath は、表にあるパスだけ置き換え、ほかはそのまま返す（短い名前を長い名前にそろえる、シンボリックリンクをたどる、などをまねる）。
- * home は OS が返すホーム（os.homedir() にあたる）で、本物の systemPlaceEnv() と同じく、本当のパスのホーム（env.home）、
- * OS が返すホームを場所を決めるパスの形にしたもの（env.homePlacePath）、本当のパスのホームを場所を決めるパスの形にしたもの
- * （env.realHomePlacePath）の 3 つにする
+ * home は OS が返すホーム（os.homedir() にあたる）で、本物の systemPlaceEnv() と同じく、env.home は本当のパスにする
  */
 function fakeEnv({ pathApi, home, repos = [], ignoredDirs = [], realPaths = {} }) {
   const key = COMPARE_KEY.get(pathApi);
   const gitEntries = new Set(repos.map((repo) => key(pathApi.join(repo, '.git'))));
   const fakeRealPath = (p) => h.lookup(realPaths, p, p);
-  const placePath = PLACE_PATH.get(pathApi)(fakeRealPath);
-  const realHome = fakeRealPath(home);
   return {
     pathApi,
-    home: realHome,
-    homePlacePath: placePath(home),
-    realHomePlacePath: placePath(realHome),
+    home: fakeRealPath(home),
     ignoredDirs,
     exists: (p) => gitEntries.has(key(p)),
     realPath: fakeRealPath,
-    placePath,
+    placePath: PLACE_PATH.get(pathApi)(fakeRealPath),
   };
 }
 
 const MAC_HOME = '/Users/taro';
 const WIN_HOME = 'C:\\Users\\taro';
-const repo = (dir) => ({ dir, inRepo: true });
-const folder = (dir) => ({ dir, inRepo: false });
+/** 読んだファイルと、直したファイル（workPlace() に渡す形） */
+const read = (file) => ({ file, edited: false });
+const edit = (file) => ({ file, edited: true });
 
-test('namesBelow は、中にあればそこから下の名前の並び、同じなら空の並び、中になければ null を返す', () => {
+test('isInside は、中にあるときと同じときに true、上や隣やほかのドライブでは false を返す', () => {
   // [説明, パスの扱い, 親, 子, 結果]
   const cases = [
-    ['Mac: 中にある', path.posix, '/Users/taro', '/Users/taro/a/b', ['a', 'b']],
-    ['Mac: 同じ', path.posix, '/Users/taro', '/Users/taro', []],
-    ['Mac: 親のほう', path.posix, '/Users/taro', '/Users', null],
-    ['Mac: 隣', path.posix, '/Users/taro', '/Users/hanako/a', null],
-    ['Mac: 「..」で始まる名前のフォルダは中にある', path.posix, '/Users/taro', '/Users/taro/..notes', ['..notes']],
-    ['Mac: 大文字と小文字を区別する', path.posix, '/Users/taro', '/users/taro/a', null],
-    ['Windows: 中にある', path.win32, 'C:\\Users\\taro', 'C:\\Users\\taro\\a\\b', ['a', 'b']],
-    ['Windows: 大文字と小文字を区別しない（名前は子の書き方のまま）', path.win32, 'C:\\Users\\taro', 'c:\\users\\TARO\\Docs', ['Docs']],
-    ['Windows: 親のほう', path.win32, 'C:\\Users\\taro', 'C:\\', null],
-    ['Windows: ほかのドライブ', path.win32, 'C:\\Users\\taro', 'D:\\data', null],
+    ['Mac: 中にある', path.posix, '/Users/taro', '/Users/taro/a/b', true],
+    ['Mac: 同じ', path.posix, '/Users/taro', '/Users/taro', true],
+    ['Mac: 1 つ上', path.posix, '/Users/taro', '/Users', false],
+    ['Mac: 隣', path.posix, '/Users/taro', '/Users/hanako/a', false],
+    ['Mac: 「..」で始まる名前のフォルダは中にある', path.posix, '/Users/taro', '/Users/taro/..notes', true],
+    ['Mac: 大文字と小文字を区別する', path.posix, '/Users/taro', '/users/taro/a', false],
+    ['Windows: 中にある', path.win32, 'C:\\Users\\taro', 'C:\\Users\\taro\\a\\b', true],
+    ['Windows: 大文字と小文字を区別しない', path.win32, 'C:\\Users\\taro', 'c:\\users\\TARO\\Docs', true],
+    ['Windows: 2 つ上', path.win32, 'C:\\Users\\taro', 'C:\\', false],
+    ['Windows: ほかのドライブ', path.win32, 'C:\\Users\\taro', 'D:\\data', false],
   ];
   for (const [label, api, parent, child, expected] of cases) {
-    assert.deepEqual(namesBelow(parent, child, api), expected, label);
+    assert.equal(isInside(parent, child, api), expected, label);
   }
 });
 
@@ -88,17 +83,17 @@ test('Mac の形: リポジトリの中のファイルはリポジトリの一�
     home: MAC_HOME,
     repos: ['/Users/taro/_projects/voice-reply', '/Users/taro/_projects/app', '/Users/taro/_projects/app/vendor/lib'],
   });
-  // [説明, 触ったファイル（触った順）, 場所]
+  // [説明, 触ったファイルの並び, 場所]
   const cases = [
-    ['リポジトリの一番上のファイル', ['/Users/taro/_projects/voice-reply/README.md'], [repo('/Users/taro/_projects/voice-reply')]],
-    ['リポジトリの深い所のファイルも、一番上が場所', ['/Users/taro/_projects/voice-reply/scripts/lib/a.js'], [repo('/Users/taro/_projects/voice-reply')]],
-    ['リポジトリの中のリポジトリ（サブモジュールなど）は、近いほうの一番上', ['/Users/taro/_projects/app/vendor/lib/src/x.js'], [repo('/Users/taro/_projects/app/vendor/lib')]],
-    ['リポジトリの外は、入っているフォルダ', ['/Users/taro/notes/2024/memo.md'], [folder('/Users/taro/notes/2024')]],
-    ['ホームの外も数える', ['/opt/tools/run.sh'], [folder('/opt/tools')]],
-    ['触っていない', [], []],
+    ['リポジトリの一番上のファイル', [read('/Users/taro/_projects/voice-reply/README.md')], '/Users/taro/_projects/voice-reply'],
+    ['リポジトリの深い所のファイルも、一番上が場所', [edit('/Users/taro/_projects/voice-reply/scripts/lib/a.js')], '/Users/taro/_projects/voice-reply'],
+    ['リポジトリの中のリポジトリ（サブモジュールなど）は、近いほうの一番上', [edit('/Users/taro/_projects/app/vendor/lib/src/x.js')], '/Users/taro/_projects/app/vendor/lib'],
+    ['リポジトリの外は、入っているフォルダ', [read('/Users/taro/notes/2024/memo.md')], '/Users/taro/notes/2024'],
+    ['ホームの外も数える', [edit('/opt/tools/run.sh')], '/opt/tools'],
+    ['触っていない', [], null],
   ];
   for (const [label, files, expected] of cases) {
-    assert.deepEqual(workPlaces(files, env), expected, label);
+    assert.equal(workPlace(files, env), expected, label);
   }
 });
 
@@ -119,55 +114,94 @@ test('Mac の形: 一時フォルダ、記憶を書く場所、ホームその�
     ['一番上', '/x.txt'],
   ];
   for (const [label, file] of cases) {
-    assert.deepEqual(workPlaces([file], env), [], label);
+    assert.equal(workPlace([edit(file)], env), null, label);
   }
-  // 数えないファイルが混ざっていても、ほかのファイルの場所は数える
-  assert.deepEqual(
-    workPlaces(['/private/tmp/a.txt', '/Users/taro/_projects/voice-reply/a.js', '/Users/taro/.zshrc'], env),
-    [repo('/Users/taro/_projects/voice-reply')],
-  );
 });
 
 test('リポジトリの一番上がホームそのもの（ホームが git のリポジトリ）なら数えない', () => {
   const env = fakeEnv({ pathApi: path.posix, home: MAC_HOME, repos: [MAC_HOME] });
-  assert.deepEqual(workPlaces(['/Users/taro/notes/memo.md'], env), []);
+  assert.equal(workPlace([edit('/Users/taro/notes/memo.md')], env), null);
 });
 
-test('いくつもあるときは触った順に並べ、同じ場所は 1 回にし、リポジトリの外どうしで中にあるものは上の方にまとめる', () => {
-  const env = fakeEnv({
+/** いくつもの場所から選ぶテストの env。voice-reply と ~/.claude と notes/repo が git のリポジトリ */
+const manyPlacesEnv = () =>
+  fakeEnv({
     pathApi: path.posix,
     home: MAC_HOME,
     repos: ['/Users/taro/_projects/voice-reply', '/Users/taro/.claude', '/Users/taro/notes/repo'],
+    ignoredDirs: ['/private/tmp', '/Users/taro/.claude/projects'],
   });
-  const vr = '/Users/taro/_projects/voice-reply';
-  // [説明, 触ったファイル（触った順）, 場所]
-  const cases = [
-    ['同じリポジトリは 1 回', [`${vr}/a.js`, `${vr}/b.js`], [repo(vr)]],
-    ['触った順（あとで同じ場所に戻っても、最初の位置のまま）', [`${vr}/a.js`, '/Users/taro/.claude/CLAUDE.md', `${vr}/b.js`], [repo(vr), repo('/Users/taro/.claude')]],
-    ['同じフォルダは 1 回', ['/Users/taro/notes/a.md', '/Users/taro/notes/b.md'], [folder('/Users/taro/notes')]],
-    ['上を先に触ったら、あとの中の場所はまとめる', ['/Users/taro/notes/a.md', '/Users/taro/notes/2024/b.md'], [folder('/Users/taro/notes')]],
-    [
-      '中を先に触ったら、上の場所に置き換え、置く位置は一番早く触った位置',
-      ['/Users/taro/notes/2024/a.md', `${vr}/a.js`, '/Users/taro/notes/2025/b.md', '/Users/taro/notes/c.md'],
-      [folder('/Users/taro/notes'), repo(vr)],
-    ],
-    [
-      'リポジトリの外の場所の中にあるリポジトリは、まとめない',
-      ['/Users/taro/notes/a.md', '/Users/taro/notes/repo/b.md'],
-      [folder('/Users/taro/notes'), repo('/Users/taro/notes/repo')],
-    ],
-    [
-      'リポジトリのあとに、その上のリポジトリの外のフォルダを触っても、リポジトリはまとめない',
-      ['/Users/taro/notes/repo/b.md', '/Users/taro/notes/a.md'],
-      [repo('/Users/taro/notes/repo'), folder('/Users/taro/notes')],
-    ],
-  ];
+const VOICE_REPLY = '/Users/taro/_projects/voice-reply';
+const CLAUDE = '/Users/taro/.claude';
+const NOTES = '/Users/taro/notes';
+
+/** 表の [説明, 触ったファイル（触った順）, 選ぶ場所] を、順に確かめる */
+function assertChosen(cases) {
   for (const [label, files, expected] of cases) {
-    assert.deepEqual(workPlaces(files, env), expected, label);
+    assert.equal(workPlace(files, manyPlacesEnv()), expected, label);
   }
+}
+
+test('直したファイルがいちばん多い場所を選び、直したファイルが 1 つもなければ、読んだファイルがいちばん多い場所を選ぶ', () => {
+  assertChosen([
+    ['直したファイルがいちばん多い場所', [edit(`${NOTES}/a.md`), edit(`${VOICE_REPLY}/a.js`), edit(`${VOICE_REPLY}/b.js`)], VOICE_REPLY],
+    ['1 つだけ直した場所は、たくさん読んだ場所より先', [read(`${VOICE_REPLY}/a.js`), read(`${VOICE_REPLY}/b.js`), read(`${VOICE_REPLY}/c.js`), edit(`${NOTES}/a.md`)], NOTES],
+    [
+      '直したファイルがあるときは、読んだだけのファイルは数えない',
+      [edit(`${NOTES}/a.md`), read(`${NOTES}/b.md`), read(`${NOTES}/c.md`), edit(`${VOICE_REPLY}/a.js`), edit(`${VOICE_REPLY}/b.js`)],
+      VOICE_REPLY,
+    ],
+    ['直したファイルがなければ、読んだファイルがいちばん多い場所', [read(`${NOTES}/a.md`), read(`${CLAUDE}/CLAUDE.md`), read(`${CLAUDE}/README.md`)], CLAUDE],
+  ]);
 });
 
-test('Windows の形: 大文字と小文字を区別せずに比べ、ほかのドライブも数え、ドライブの一番上とホームより上は数えない', () => {
+test('数が同じなら、先に触った場所を選ぶ（触った順には、読んだだけのときも入れる）', () => {
+  assertChosen([
+    ['直した数が同じ', [edit(`${NOTES}/a.md`), edit(`${VOICE_REPLY}/a.js`)], NOTES],
+    ['直した数が同じ（逆の順）', [edit(`${VOICE_REPLY}/a.js`), edit(`${NOTES}/a.md`)], VOICE_REPLY],
+    ['直したのはあとでも、先に読んでいた場所', [read(`${NOTES}/a.md`), edit(`${VOICE_REPLY}/a.js`), edit(`${NOTES}/a.md`)], NOTES],
+    ['読んだ数が同じ', [read(`${CLAUDE}/CLAUDE.md`), read(`${VOICE_REPLY}/a.js`), read(`${NOTES}/a.md`)], CLAUDE],
+  ]);
+});
+
+test('同じファイルは、何度触っても 1 つと数える', () => {
+  assertChosen([
+    ['何度も直した', [edit(`${NOTES}/a.md`), edit(`${NOTES}/a.md`), edit(`${NOTES}/a.md`), edit(`${VOICE_REPLY}/a.js`), edit(`${VOICE_REPLY}/b.js`)], VOICE_REPLY],
+    ['何度も読んだ', [read(`${NOTES}/a.md`), read(`${NOTES}/a.md`), read(`${NOTES}/a.md`), read(`${VOICE_REPLY}/a.js`), read(`${VOICE_REPLY}/b.js`)], VOICE_REPLY],
+  ]);
+});
+
+test('片方がもう片方の中にある場所も、別の場所として数える', () => {
+  assertChosen([
+    ['上のフォルダのファイルを先に読んでも、中のフォルダで直した分は、上の分にしない', [read(`${NOTES}/a.md`), edit(`${NOTES}/2024/b.md`)], `${NOTES}/2024`],
+    [
+      '中のフォルダで 1 つずつ直した分を、上の分に足さない',
+      [edit(`${NOTES}/2024/a.md`), edit(`${NOTES}/2025/b.md`), edit(`${NOTES}/c.md`), edit(`${VOICE_REPLY}/a.js`), edit(`${VOICE_REPLY}/b.js`)],
+      VOICE_REPLY,
+    ],
+    [
+      'フォルダの中にあるリポジトリも、別の場所',
+      [edit(`${NOTES}/a.md`), edit(`${NOTES}/repo/b.md`), edit(`${NOTES}/repo/c.md`)],
+      `${NOTES}/repo`,
+    ],
+  ]);
+});
+
+test('数えないファイルを除いてから、直したファイルがあるかを見る（数えないファイルだけを直した返事では、読んだファイルで選ぶ）', () => {
+  const readOnly = [read(`${NOTES}/a.md`), read(`${VOICE_REPLY}/a.js`), read(`${VOICE_REPLY}/b.js`)];
+  assertChosen([
+    ['一時フォルダのファイルだけを直した', [edit('/private/tmp/claude-501/x/a.js'), ...readOnly], VOICE_REPLY],
+    ['記憶を書く場所のファイルだけを直した', [edit('/Users/taro/.claude/projects/p/memory/m.md'), ...readOnly], VOICE_REPLY],
+    ['ホームの直下のファイルだけを直した', [edit('/Users/taro/.zshrc'), ...readOnly], VOICE_REPLY],
+    [
+      '数えないファイルをたくさん直しても、ほかの場所の数には入らない',
+      [edit('/private/tmp/a.js'), edit('/private/tmp/b.js'), edit('/private/tmp/c.js'), edit(`${NOTES}/a.md`)],
+      NOTES,
+    ],
+  ]);
+});
+
+test('Windows の形: 大文字と小文字を区別せずに比べ、ほかのドライブは一番上も数え、ホームそのものとそれより上は数えない', () => {
   const env = fakeEnv({
     pathApi: path.win32,
     home: WIN_HOME,
@@ -177,47 +211,48 @@ test('Windows の形: 大文字と小文字を区別せずに比べ、ほかの�
   // [説明, 触ったファイル（触った順）, 場所]
   const cases = [
     [
-      '書き方の違う同じリポジトリは 1 回（最初の書き方のまま）',
-      ['C:\\Users\\taro\\_projects\\voice-reply\\a.js', 'c:\\users\\taro\\_PROJECTS\\voice-reply\\b.js'],
-      [repo('C:\\Users\\taro\\_projects\\voice-reply')],
+      '大文字と小文字が違っても、同じリポジトリは 1 つの場所として数える（最初の書き方のまま）',
+      [edit('D:\\data\\x.txt'), edit('C:\\Users\\taro\\_projects\\voice-reply\\a.js'), edit('c:\\users\\taro\\_PROJECTS\\voice-reply\\b.js')],
+      'C:\\Users\\taro\\_projects\\voice-reply',
     ],
-    ['グーグルドライブのマイドライブ', ['G:\\マイドライブ\\020_家族共有\\メモ.md'], [folder('G:\\マイドライブ\\020_家族共有')]],
-    ['ほかのドライブ', ['D:\\data\\x.txt'], [folder('D:\\data')]],
-    ['ほかのドライブの一番上', ['G:\\desktop.ini'], [folder('G:\\')]],
-    ['一時フォルダ（大文字と小文字が違っても数えない）', ['c:\\users\\TARO\\appdata\\local\\temp\\claude\\x\\scratchpad\\a.js'], []],
-    ['記憶を書く場所', ['C:\\Users\\taro\\.claude\\projects\\p\\memory\\m.md'], []],
-    ['ホームの直下', ['C:\\Users\\taro\\.gitconfig'], []],
-    ['ホームより上', ['C:\\Users\\shared.txt'], []],
-    ['ホームのドライブの一番上', ['C:\\x.txt'], []],
+    ['グーグルドライブのマイドライブ', [edit('G:\\マイドライブ\\020_家族共有\\メモ.md')], 'G:\\マイドライブ\\020_家族共有'],
+    ['ほかのドライブ', [edit('D:\\data\\x.txt')], 'D:\\data'],
+    ['ほかのドライブの一番上', [edit('G:\\desktop.ini')], 'G:\\'],
+    ['一時フォルダ（大文字と小文字が違っても数えない）', [edit('c:\\users\\TARO\\appdata\\local\\temp\\claude\\x\\scratchpad\\a.js')], null],
+    ['記憶を書く場所', [edit('C:\\Users\\taro\\.claude\\projects\\p\\memory\\m.md')], null],
+    ['ホームの直下', [edit('C:\\Users\\taro\\.gitconfig')], null],
+    ['ホームより上', [edit('C:\\Users\\shared.txt')], null],
+    ['ホームのドライブの一番上', [edit('C:\\x.txt')], null],
   ];
   for (const [label, files, expected] of cases) {
-    assert.deepEqual(workPlaces(files, env), expected, label);
+    assert.equal(workPlace(files, env), expected, label);
   }
 });
 
-test('Windows の形: 数えないかどうかも、場所とリポジトリの探し方も、本当のパス（realPath の結果）で決める（短い名前の一時フォルダなど）', () => {
+test('Windows の形: 数えないかどうかも、場所とリポジトリの探し方も、本当のパス（realPath の結果）で決める（短い名前の一時フォルダやホームなど）', () => {
   const env = fakeEnv({
     pathApi: path.win32,
-    home: WIN_HOME,
+    home: 'C:\\Users\\TARO~1', // OS が短い名前で返すホーム
     repos: ['C:\\Users\\taro\\_projects\\voice-reply'],
     ignoredDirs: ['C:\\Users\\taro\\AppData\\Local\\Temp'],
     realPaths: {
+      'C:\\Users\\TARO~1': WIN_HOME,
       'C:\\Users\\TARO~1\\AppData\\Local\\Temp\\claude\\scratchpad\\a.js': 'C:\\Users\\taro\\AppData\\Local\\Temp\\claude\\scratchpad\\a.js',
+      'C:\\Users\\TARO~1\\.gitconfig': 'C:\\Users\\taro\\.gitconfig',
       'C:\\Users\\TARO~1\\_projects\\voice-reply\\b.js': 'C:\\Users\\taro\\_projects\\voice-reply\\b.js',
       'C:\\Users\\TARO~1\\notes\\c.md': 'C:\\Users\\taro\\notes\\c.md',
     },
   });
-  assert.deepEqual(
-    workPlaces(
-      [
-        'C:\\Users\\TARO~1\\AppData\\Local\\Temp\\claude\\scratchpad\\a.js',
-        'C:\\Users\\TARO~1\\_projects\\voice-reply\\b.js',
-        'C:\\Users\\TARO~1\\notes\\c.md',
-      ],
-      env,
-    ),
-    [repo('C:\\Users\\taro\\_projects\\voice-reply'), folder('C:\\Users\\taro\\notes')],
-  );
+  // [説明, 触ったファイル, 場所]
+  const cases = [
+    ['一時フォルダ', 'C:\\Users\\TARO~1\\AppData\\Local\\Temp\\claude\\scratchpad\\a.js', null],
+    ['ホームの直下', 'C:\\Users\\TARO~1\\.gitconfig', null],
+    ['リポジトリ', 'C:\\Users\\TARO~1\\_projects\\voice-reply\\b.js', 'C:\\Users\\taro\\_projects\\voice-reply'],
+    ['リポジトリの外のフォルダ', 'C:\\Users\\TARO~1\\notes\\c.md', 'C:\\Users\\taro\\notes'],
+  ];
+  for (const [label, file, expected] of cases) {
+    assert.equal(workPlace([edit(file)], env), expected, label);
+  }
 });
 
 test('Mac の形: 数えないかどうかとホームとは本当のパスで比べる（/tmp と /private/tmp、$TMPDIR の 2 つの形、ホームへのリンク）', () => {
@@ -244,7 +279,7 @@ test('Mac の形: 数えないかどうかとホームとは本当のパスで�
     ['場所の本当のパスがホームより上', '/Users/taro/up-link/d.txt'],
   ];
   for (const [label, file] of cases) {
-    assert.deepEqual(workPlaces([file], env), [], label);
+    assert.equal(workPlace([edit(file)], env), null, label);
   }
 });
 
@@ -256,51 +291,46 @@ test('Mac の形: グーグルドライブのショートカット（シンボ�
   const env = fakeEnv({
     pathApi: path.posix,
     home: MAC_HOME,
-    repos: [`${myDrive}/020_家族共有/写真/repo`],
+    repos: [`${myDrive}/020_家族共有/写真/app`],
     realPaths: {
       [`${myDrive}/020_家族共有/共有の資料/メモ.md`]: `${sharedTarget}/メモ.md`,
       [`${myDrive}/020_家族共有/共有の資料`]: sharedTarget,
       [`${myDrive}/020_家族共有/写真/メモ.md`]: `${myDrive}/010_個人管理/010_写真/メモ.md`,
       [`${myDrive}/020_家族共有/写真`]: `${myDrive}/010_個人管理/010_写真`,
-      [`${myDrive}/020_家族共有/写真/repo/a.md`]: `${myDrive}/010_個人管理/010_写真/repo/a.md`,
-      [`${myDrive}/020_家族共有/写真/repo`]: `${myDrive}/010_個人管理/010_写真/repo`,
+      [`${myDrive}/020_家族共有/写真/app/a.md`]: `${myDrive}/010_個人管理/010_写真/app/a.md`,
+      [`${myDrive}/020_家族共有/写真/app`]: `${myDrive}/010_個人管理/010_写真/app`,
     },
   });
   // [説明, 触ったファイル（触った順）, 場所, 読み方]
   const cases = [
     [
-      '共有されたフォルダへのショートカット（先の番号は読まない）',
-      [`${myDrive}/020_家族共有/共有の資料/メモ.md`],
-      [folder(`${myDrive}/020_家族共有/共有の資料`)],
-      ['グーグルドライブ、taro 1 2 3 4、家族共有、共有の資料'],
+      '共有されたフォルダへのショートカット（先の番号のフォルダへ移らない）',
+      [edit(`${myDrive}/020_家族共有/共有の資料/メモ.md`)],
+      `${myDrive}/020_家族共有/共有の資料`,
+      '共有の資料',
     ],
-    [
-      'マイドライブの別のフォルダへのショートカット',
-      [`${myDrive}/020_家族共有/写真/メモ.md`],
-      [folder(`${myDrive}/020_家族共有/写真`)],
-      ['グーグルドライブ、taro 1 2 3 4、家族共有、写真'],
-    ],
+    ['マイドライブの別のフォルダへのショートカット', [edit(`${myDrive}/020_家族共有/写真/メモ.md`)], `${myDrive}/020_家族共有/写真`, '写真'],
     [
       'ショートカットの先のリポジトリも、通った道から上へたどって探す',
-      [`${myDrive}/020_家族共有/写真/repo/a.md`],
-      [repo(`${myDrive}/020_家族共有/写真/repo`)],
-      ['グーグルドライブ、taro 1 2 3 4、家族共有、写真、repo'],
+      [edit(`${myDrive}/020_家族共有/写真/app/a.md`)],
+      `${myDrive}/020_家族共有/写真/app`,
+      'app',
     ],
     [
-      '同じフォルダを、ショートカットとふつうの道の両方で触ると、2 つの場所になる',
-      [`${myDrive}/020_家族共有/写真/メモ.md`, `${myDrive}/010_個人管理/010_写真/メモ.md`],
-      [folder(`${myDrive}/020_家族共有/写真`), folder(`${myDrive}/010_個人管理/010_写真`)],
-      ['グーグルドライブ、taro 1 2 3 4、家族共有、写真', 'グーグルドライブ、taro 1 2 3 4、個人管理、写真'],
+      '同じフォルダを、ショートカットとふつうの道の両方で触ると、別の場所として数える（どれも 1 つずつなので、先に触った場所）',
+      [edit('/Users/taro/notes/a.md'), edit(`${myDrive}/020_家族共有/写真/メモ.md`), edit(`${myDrive}/010_個人管理/010_写真/控え.md`)],
+      '/Users/taro/notes',
+      'notes',
     ],
   ];
-  for (const [label, files, expected, readings] of cases) {
-    const places = workPlaces(files, env);
-    assert.deepEqual(places, expected, label);
-    assert.deepEqual(places.map((p) => readPlace(p.dir, env)), readings, `${label}: 読み方`);
+  for (const [label, files, expected, reading] of cases) {
+    const dir = workPlace(files, env);
+    assert.equal(dir, expected, label);
+    assert.equal(readPlace(dir, env), reading, `${label}: 読み方`);
   }
 });
 
-test('Mac の形: NFC と NFD（濁点を分けた形）のどちらの形で渡しても、場所は NFC の形にそろえ、同じフォルダは 1 つにする', () => {
+test('Mac の形: NFC と NFD（濁点を分けた形）のどちらの形で渡しても、場所は NFC の形にそろえ、同じフォルダと同じファイルは 1 つと数える', () => {
   const myDrive = '/Users/taro/Library/CloudStorage/GoogleDrive-taro1234@gmail.com/マイドライブ';
   const sharedTarget = '/Users/taro/Library/CloudStorage/GoogleDrive-taro1234@gmail.com/.shortcut-targets-by-id/1AbCdEfGhIjK/共有の資料';
   const env = fakeEnv({
@@ -311,105 +341,46 @@ test('Mac の形: NFC と NFD（濁点を分けた形）のどちらの形で渡
       [`${myDrive}/020_家族共有/共有の資料/メモ.md`.normalize('NFD')]: `${sharedTarget}/メモ.md`.normalize('NFD'),
     },
   });
-  const nfc = `${myDrive}/020_家族共有/メモ.md`;
+  const shared = `${myDrive}/020_家族共有`;
+  const nfc = `${shared}/メモ.md`;
   // [説明, 触ったファイル（触った順）, 場所]
   const cases = [
-    ['NFC の形', [nfc], [folder(`${myDrive}/020_家族共有`)]],
-    ['NFD の形も、NFC の形にそろえる', [nfc.normalize('NFD')], [folder(`${myDrive}/020_家族共有`)]],
-    ['同じフォルダを NFC と NFD の両方の形で触っても、1 つの場所', [nfc, nfc.normalize('NFD')], [folder(`${myDrive}/020_家族共有`)]],
-    [
-      'NFD の形で渡したショートカットも、先へ移らず、NFC の形の通った道',
-      [`${myDrive}/020_家族共有/共有の資料/メモ.md`.normalize('NFD')],
-      [folder(`${myDrive}/020_家族共有/共有の資料`)],
-    ],
+    ['NFC の形', [edit(nfc)], shared],
+    ['NFD の形も、NFC の形にそろえる', [edit(nfc.normalize('NFD'))], shared],
+    ['同じフォルダを NFC と NFD の両方の形で触っても、1 つの場所', [edit('/Users/taro/notes/a.md'), edit(nfc), edit(`${shared}/控え.md`.normalize('NFD'))], shared],
+    ['同じファイルを NFC と NFD の両方の形で触っても、1 つのファイル', [edit('/Users/taro/notes/a.md'), edit(nfc), edit(nfc.normalize('NFD'))], '/Users/taro/notes'],
+    ['NFD の形で渡したショートカットも、先へ移らず、NFC の形の通った道', [edit(`${shared}/共有の資料/メモ.md`.normalize('NFD'))], `${shared}/共有の資料`],
   ];
   for (const [label, files, expected] of cases) {
-    assert.deepEqual(workPlaces(files, env), expected, label);
+    assert.equal(workPlace(files, env), expected, label);
   }
 });
 
-/** 触ったファイルから場所を決め、その読み方を並べる（workPlaces() と readPlace() を続けて使う） */
-const readPlaces = (files, env) => workPlaces(files, env).map((p) => readPlace(p.dir, env));
-
-test('Mac の形: ホームがほかの場所へのリンクの PC でも、ホームの下とグーグルドライブを、ホームのあとから読む', () => {
-  const myDrive = '/Users/taro/Library/CloudStorage/GoogleDrive-taro1234@gmail.com/マイドライブ';
-  const env = fakeEnv({
+test('Mac の形: ホームがほかの場所へのリンクの PC や、ホームの名前が NFD の PC でも、ホームの直下は数えず、その下のファイルは渡した形の道（NFC）を場所にする', () => {
+  // /Users/taro は /Volumes/Data/taro へのリンク
+  const linked = fakeEnv({
     pathApi: path.posix,
     home: MAC_HOME,
-    repos: ['/Users/taro/_projects/voice-reply'],
-    // /Users/taro は /Volumes/Data/taro へのリンク
-    realPaths: {
-      '/Users/taro': '/Volumes/Data/taro',
-      '/Users/taro/_projects/voice-reply': '/Volumes/Data/taro/_projects/voice-reply',
-      [`${myDrive}/020_家族共有`]: '/Volumes/Data/taro/Library/CloudStorage/GoogleDrive-taro1234@gmail.com/マイドライブ/020_家族共有',
-    },
+    realPaths: { '/Users/taro': '/Volumes/Data/taro', '/Users/taro/notes': '/Volumes/Data/taro/notes' },
   });
-  assert.equal(env.home, '/Volumes/Data/taro', '数えない場所とホームそのものを外すときのホームは、本当のパス');
-  assert.equal(env.homePlacePath, MAC_HOME, '読み方用のホームは、場所と同じ形');
-  // [説明, 触ったファイル（触った順）, 読み方]
-  const cases = [
-    ['ホームの下のリポジトリ', ['/Users/taro/_projects/voice-reply/README.md'], ['projects、voice reply']],
-    ['グーグルドライブ', [`${myDrive}/020_家族共有/メモ.md`], ['グーグルドライブ、taro 1 2 3 4、家族共有']],
-    ['ホームの直下（本当のパスでホームそのものと比べて、数えない）', ['/Users/taro/.zshrc'], []],
-    ['リンク先の形で渡したファイル（本当のパスのホームの下としても読む）', ['/Volumes/Data/taro/notes/a.md'], ['notes']],
-    [
-      'リンク先の形で渡したグーグルドライブのファイル',
-      ['/Volumes/Data/taro/Library/CloudStorage/GoogleDrive-taro1234@gmail.com/マイドライブ/020_家族共有/メモ.md'],
-      ['グーグルドライブ、taro 1 2 3 4、家族共有'],
-    ],
-    ['リンク先の形で渡したホームの直下（数えない）', ['/Volumes/Data/taro/.zshrc'], []],
-  ];
-  for (const [label, files, expected] of cases) {
-    assert.deepEqual(readPlaces(files, env), expected, label);
-  }
-});
-
-test('Mac の形: ホームの名前が NFD の PC でも、NFC と NFD のどちらの形で渡したファイルも、ホームのあとから読む', () => {
   // OS が返すホームも、ディスクの上の名前も NFD
-  const nfdHome = '/Users/じろう'.normalize('NFD');
-  const nfcHome = nfdHome.normalize('NFC');
-  const myDrive = `${nfcHome}/Library/CloudStorage/GoogleDrive-taro1234@gmail.com/マイドライブ`;
-  const env = fakeEnv({ pathApi: path.posix, home: nfdHome, realPaths: { [nfcHome]: nfdHome } });
-  assert.equal(env.home, nfdHome, '数えない場所とホームそのものを外すときのホームは、本当のパス（NFD のまま）');
-  assert.equal(env.homePlacePath, nfcHome, '読み方用のホームは、場所と同じく NFC');
-  // [説明, 触ったファイル（触った順）, 読み方]
+  const nfcHome = '/Users/じろう';
+  const nfdHome = nfcHome.normalize('NFD');
+  const decomposed = fakeEnv({ pathApi: path.posix, home: nfdHome, realPaths: { [nfcHome]: nfdHome } });
+  // [説明, env, 触ったファイル, 場所]
   const cases = [
-    ['NFC の形で渡したファイル', [`${nfcHome}/notes/a.md`], ['notes']],
-    ['NFD の形で渡したファイル', [`${nfcHome}/notes/a.md`.normalize('NFD')], ['notes']],
-    ['グーグルドライブ（NFD の形で渡した）', [`${myDrive}/020_家族共有/メモ.md`.normalize('NFD')], ['グーグルドライブ、taro 1 2 3 4、家族共有']],
-    ['ホームの直下（本当のパスでホームそのものと比べて、数えない）', [`${nfcHome}/.zshrc`], []],
+    ['リンク: ホームの下', linked, '/Users/taro/notes/a.md', '/Users/taro/notes'],
+    ['リンク: ホームの直下', linked, '/Users/taro/.zshrc', null],
+    ['リンク: リンク先の形で渡した、ホームの下', linked, '/Volumes/Data/taro/notes/a.md', '/Volumes/Data/taro/notes'],
+    ['リンク: リンク先の形で渡した、ホームの直下', linked, '/Volumes/Data/taro/.zshrc', null],
+    ['NFD: NFC の形で渡した、ホームの下', decomposed, `${nfcHome}/notes/a.md`, `${nfcHome}/notes`],
+    ['NFD: NFD の形で渡した、ホームの下', decomposed, `${nfdHome}/notes/a.md`, `${nfcHome}/notes`],
+    ['NFD: NFC の形で渡した、ホームの直下', decomposed, `${nfcHome}/.zshrc`, null],
+    ['NFD: NFD の形で渡した、ホームの直下', decomposed, `${nfdHome}/.zshrc`, null],
   ];
-  for (const [label, files, expected] of cases) {
-    assert.deepEqual(readPlaces(files, env), expected, label);
+  for (const [label, env, file, expected] of cases) {
+    assert.equal(workPlace([edit(file)], env), expected, label);
   }
-});
-
-test('Mac の形: ホームが NFD の名前のフォルダへのリンクの PC でも、リンク先の形で渡したファイルを、ホームのあとから読む', () => {
-  // /Users/taro は /Volumes/Data/じろう へのリンクで、リンク先のフォルダの名前は、ディスクの上では NFD
-  const nfdTarget = '/Volumes/Data/じろう'.normalize('NFD');
-  const nfcTarget = nfdTarget.normalize('NFC');
-  const env = fakeEnv({ pathApi: path.posix, home: MAC_HOME, realPaths: { [MAC_HOME]: nfdTarget } });
-  assert.equal(env.home, nfdTarget, '数えない場所とホームそのものを外すときのホームは、本当のパス（NFD のまま）');
-  assert.equal(env.realHomePlacePath, nfcTarget, '本当のパスのホームも、読み方では場所と同じく NFC');
-  // [説明, 触ったファイル（触った順）, 読み方]
-  const cases = [
-    ['NFC の形で渡したリンク先のファイル', [`${nfcTarget}/notes/a.md`], ['notes']],
-    ['NFD の形で渡したリンク先のファイル', [`${nfdTarget}/notes/a.md`], ['notes']],
-  ];
-  for (const [label, files, expected] of cases) {
-    assert.deepEqual(readPlaces(files, env), expected, label);
-  }
-});
-
-test('Windows の形: ホームが短い名前で返る PC でも、読み方用のホームは本当のパスにそろえ、ホームのあとから読む', () => {
-  const env = fakeEnv({
-    pathApi: path.win32,
-    home: 'C:\\Users\\TARO~1',
-    realPaths: { 'C:\\Users\\TARO~1': WIN_HOME, 'C:\\Users\\TARO~1\\notes\\a.md': 'C:\\Users\\taro\\notes\\a.md' },
-  });
-  assert.equal(env.home, WIN_HOME, '数えない場所とホームそのものを外すときのホームは、本当のパス');
-  assert.equal(env.homePlacePath, WIN_HOME, '読み方用のホームも、Windows は本当のパス');
-  assert.deepEqual(readPlaces(['C:\\Users\\TARO~1\\notes\\a.md'], env), ['notes']);
 });
 
 test('givenPath は、渡されたパスを絶対パスにして（「.」と「..」と終わりの区切りをまとめる）、NFC にそろえる', () => {
@@ -466,12 +437,6 @@ test('systemPlaceEnv は、一時フォルダと記憶を書く場所（Mac な�
     assert.equal(placeEnv.exists, fs.existsSync, `${label}: .git は本物の fs で探す`);
     assert.equal(placeEnv.realPath, realPath, label);
     assert.equal(placeEnv.placePath, SYSTEM_PLACE_PATH.get(path), `${label}: 場所を決めるパスも、OS を偽っても変わらない`);
-    assert.equal(placeEnv.homePlacePath, SYSTEM_PLACE_PATH.get(path)(os.homedir()), `${label}: 読み方用のホームは、ホームを場所を決めるパスにしたもの`);
-    assert.equal(
-      placeEnv.realHomePlacePath,
-      SYSTEM_PLACE_PATH.get(path)(realPath(os.homedir())),
-      `${label}: 読み方用のもう 1 つのホームは、本当のパスのホームを場所を決めるパスにしたもの`,
-    );
   }
   // 初期値は、このプロセスの環境変数と OS
   assert.equal(systemPlaceEnv().home, realPath(os.homedir()));
@@ -481,10 +446,10 @@ test('この PC の本物の env では、一時フォルダのファイルは�
   const tempFile = path.join(h.makeWorkDir(t), 'a.txt');
   fs.writeFileSync(tempFile, '');
   const repoRoot = path.join(__dirname, '..');
-  assert.deepEqual(workPlaces([tempFile], systemPlaceEnv()), [], '一時フォルダ');
-  assert.deepEqual(
-    workPlaces([path.join(repoRoot, 'README.md')], systemPlaceEnv()),
-    [repo(SYSTEM_PLACE_PATH.get(path)(repoRoot))],
+  assert.equal(workPlace([edit(tempFile)], systemPlaceEnv()), null, '一時フォルダ');
+  assert.equal(
+    workPlace([edit(path.join(repoRoot, 'README.md'))], systemPlaceEnv()),
+    SYSTEM_PLACE_PATH.get(path)(repoRoot),
     'このリポジトリ（場所は、場所を決めるパスの形）',
   );
 });
