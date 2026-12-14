@@ -19,7 +19,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const h = require('./helpers');
-const { startFakeEngine, closedUrl, fail, hold } = require('./fixtures/fake-engine');
+const { startFakeEngine, fail, hold } = require('./fixtures/fake-engine');
+const { unreachableUrl } = require('./fixtures/route-fetch');
 
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 Object.defineProperty(process, 'platform', { ...realPlatform, value: 'darwin' });
@@ -166,7 +167,7 @@ test('選んだスタイル（選んでいなければ初期の声）がエン�
 });
 
 test('1 文目の音声を作るまでにエンジンが失敗したら FAILED_BEFORE_START（何も鳴らさず、WAV も残さない）', async (t) => {
-  const unreachable = await closedUrl();
+  const unreachable = unreachableUrl(t);
   // [説明, エンジンの声の一覧, エンジンの応え方, ほかの環境変数]
   const cases = [
     ['声が 1 つも入っていない', [], {}, {}],
@@ -695,7 +696,7 @@ test('VOICEVOX の 1 秒に読む文字数も、表の測った点と VOICE_REPL
 });
 
 test('isAvailable() は、エンジンの /version が 2xx で応えたときだけ true', async (t) => {
-  const unreachable = await closedUrl();
+  const unreachable = unreachableUrl(t);
   // [説明, エンジンの応え方, URL を差し替えるか, 結果]
   const cases = [
     ['応える', {}, {}, true],
@@ -720,7 +721,7 @@ test('preload() は、エンジンが応答しないとき、失敗したとき�
   const failing = await startFakeEngine(t, { plan: { '/initialize_speaker': { 1: fail(500) } } });
   // [説明, エンジンの URL]
   const cases = [
-    ['応答しない', await closedUrl()],
+    ['応答しない', unreachableUrl(t)],
     ['失敗した', failing.url],
   ];
   for (const [label, url] of cases) assert.equal(await aivisspeech.create({ [urlEnv('aivisspeech')]: url }).preload(), false, label);
@@ -781,7 +782,7 @@ test('listSpeakers() は、エンジンの /speakers を speakerList() の形で
   assert.deepEqual(env.engine.requests.map(({ path: target }) => target), ['/speakers']);
   const failing = await setup(t, { plan: { '/speakers': { other: fail(500) } } });
   assert.equal(await failing.voice.listSpeakers(), null, '失敗した');
-  const closed = engineVoice.create(findEngine('aivisspeech'), { [urlEnv('aivisspeech')]: await closedUrl() });
+  const closed = engineVoice.create(findEngine('aivisspeech'), { [urlEnv('aivisspeech')]: unreachableUrl(t) });
   assert.equal(await closed.listSpeakers(), null, '応答しない');
 });
 
@@ -1035,7 +1036,7 @@ test('isLoaded() は、使うスタイルの声のモデルを、エンジンが
   const failing = await setupPreview(t, { plan: { '/is_initialized_speaker': { 1: fail(500) } } });
   assert.equal(await failing.make().isLoaded(), null, '失敗した');
   assert.equal(await env.make({ styleId: 1 }).isLoaded(), null, 'スタイルがない');
-  const closed = engineVoice.createWithStyle(findEngine('aivisspeech'), { [urlEnv('aivisspeech')]: await closedUrl() }, 888753760);
+  const closed = engineVoice.createWithStyle(findEngine('aivisspeech'), { [urlEnv('aivisspeech')]: unreachableUrl(t) }, 888753760);
   assert.equal(await closed.isLoaded(), null, '応答しない');
 });
 

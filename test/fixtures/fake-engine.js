@@ -33,7 +33,7 @@
  *   GET  /user_dict    ユーザー辞書（userDict。初期値は {}）
  *   POST /aivm_models/install  multipart の file を受け取り（received に入れ）、installs の話者を一覧に足して、204
  *
- *   closedUrl(enginePorts)  何も待ち受けていない URL（エンジンが動いていないとき。エンジンの表のポートは使わない）
+ * エンジンが動いていないことにする URL（どこにもつながずに、つながらない例外にする）は、route-fetch.js の unreachableUrl() で作る。
  *
  * 待ち受けるポートは OS に選ばせるが、エンジンの表のポートを引いたら、閉じて選び直す（engine-ports.js の listenOutsideEnginePorts()。
  * わけは、engine-ports.js の頭に書いた）
@@ -41,7 +41,6 @@
 'use strict';
 
 const http = require('node:http');
-const { once } = require('node:events');
 const { lookup, olderVersion } = require('../helpers');
 const { ENGINES } = require('../../scripts/engines/catalog');
 const { ENGINE_PORTS, listenOutsideEnginePorts } = require('./engine-ports');
@@ -162,13 +161,4 @@ async function startFakeEngine(
   return engine;
 }
 
-/** 何も待ち受けていない URL（表の外の空いているポートを取って、すぐに閉じる）。enginePorts は startFakeEngine() と同じ */
-async function closedUrl(enginePorts = ENGINE_PORTS) {
-  const server = http.createServer();
-  const port = await listenOutsideEnginePorts(server, enginePorts);
-  server.close();
-  await once(server, 'close');
-  return `http://127.0.0.1:${port}`;
-}
-
-module.exports = { startFakeEngine, closedUrl, fail, json, hold, cut, DEFAULT_SPEAKERS, AIVISSPEECH_UUID };
+module.exports = { startFakeEngine, fail, json, hold, cut, DEFAULT_SPEAKERS, AIVISSPEECH_UUID };

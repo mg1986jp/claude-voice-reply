@@ -12,7 +12,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { ENGINES } = require('../scripts/engines/catalog');
-const { startFakeEngine, closedUrl } = require('./fixtures/fake-engine');
+const { startFakeEngine } = require('./fixtures/fake-engine');
 const { ENGINE_PORTS, firstPickIsEnginePort, noPickIsEnginePort } = require('./fixtures/engine-ports');
 
 /** URL のポート（数） */
@@ -22,7 +22,6 @@ test('偽のエンジンが待ち受けないポート（ENGINE_PORTS）は、�
   assert.deepEqual([...ENGINE_PORTS], ENGINES.map((engine) => engine.port));
   const engine = await startFakeEngine(t);
   assert.equal(ENGINE_PORTS.has(portOf(engine.url)), false, engine.url);
-  assert.equal(ENGINE_PORTS.has(portOf(await closedUrl())), false, 'closedUrl');
 });
 
 test('偽のエンジンは、OS が選んだポートが表のポートなら、閉じて選び直し、選び直したポートで応える', async (t) => {
@@ -43,13 +42,4 @@ test('偽のエンジンは、OS が選んだポートが表の外なら、選�
   const enginePorts = noPickIsEnginePort();
   const engine = await startFakeEngine(t, { enginePorts });
   assert.deepEqual(enginePorts.seen, [portOf(engine.url)]);
-});
-
-test('closedUrl も、表のポートを引いたら選び直し、表の外の、何も待ち受けていない URL を返す', async () => {
-  const enginePorts = firstPickIsEnginePort();
-  const url = await closedUrl(enginePorts);
-  assert.ok(enginePorts.seen.length >= 2, `選び直した（聞いたポート：${enginePorts.seen}）`);
-  assert.equal(url, `http://127.0.0.1:${enginePorts.seen.at(-1)}`);
-  assert.equal(ENGINE_PORTS.has(portOf(url)), false, url);
-  await assert.rejects(fetch(`${url}/version`), (error) => error.cause.code === 'ECONNREFUSED');
 });

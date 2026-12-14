@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
 const { startFakeAivisHub, fail, trickle } = require('./fixtures/fake-aivishub');
-const { closedUrl } = require('./fixtures/fake-engine');
+const { unreachableUrl } = require('./fixtures/route-fetch');
 const { isPlayableSample, SampleAudio } = require('../scripts/hub/sample-audio');
 
 /** 1 つの音声の大きさの上限（sample-audio.js の MAX_BYTES） */
@@ -73,7 +73,7 @@ test('SampleAudio: 落とせない（2xx でない、つながらない）、空
     ['空', `${hub.url}/samples/empty.wav`, false],
     ['20 MiB を超える', `${hub.url}/samples/big.wav`, false],
     ['ちょうど 20 MiB', `${hub.url}/samples/max.wav`, true],
-    ['つながらない', `${await closedUrl()}/samples/a.wav`, false],
+    ['つながらない', `${unreachableUrl(t)}/samples/a.wav`, false],
   ];
   for (const [label, url, keeps] of cases) {
     const file = await audio.file(url);

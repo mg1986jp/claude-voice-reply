@@ -5,7 +5,7 @@
  *
  * 本物の AivisHub にも、本物のエンジンにもつながない。fetch の行き先を差し替え（test/fixtures/route-fetch.js）、AivisHub への要求は
  * 偽の AivisHub（test/fixtures/fake-aivishub.js）に、エンジンへの要求は偽のエンジン（test/fixtures/fake-engine.js）に届ける。
- * 待ち時間の上限は、t.mock.timers と、AbortSignal.timeout の差し替えで進める。
+ * 待ち時間の上限は、t.mock.timers と、AbortSignal.timeout の差し替えで進める。/speakers を問い合わせる間隔は、待たずに飛ばす（skipWaits()）。
  *
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く）。
  */
@@ -17,7 +17,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
 const aivishub = require('./fixtures/fake-aivishub');
-const { startFakeEngine, closedUrl, ...fakeEngine } = require('./fixtures/fake-engine');
+const { startFakeEngine, ...fakeEngine } = require('./fixtures/fake-engine');
 const { routedFetch } = require('./fixtures/route-fetch');
 const { findEngine } = require('../scripts/engines/catalog');
 const { InstallStep, InstallFailure, installHubModel, partialFileOf } = require('../scripts/hub/installer');
@@ -64,7 +64,7 @@ async function setUp(t, { details = DETAILS, hubPlan = {}, enginePlan = {}, inst
   });
   const engine = await startFakeEngine(t, { installs, plan: enginePlan });
   const routes = { [HUB_API]: hub.url, [aivishub.DOWNLOAD_ORIGIN]: hub.url, [ENGINE_ORIGIN]: engine.url };
-  t.mock.method(globalThis, 'fetch', routedFetch(routes, await closedUrl(), REAL_FETCH));
+  t.mock.method(globalThis, 'fetch', routedFetch(routes, REAL_FETCH));
   t.mock.method(fs, 'statfsSync', () => ({ bavail: freeBytes, bsize: 1 }));
   const recordFile = path.join(dataDir, 'hub', 'installed.json');
   const ctx = { dataDir, hub, engine, routes, progress: [], partial: partialFileOf(dataDir, UUID), lockFile: `${recordFile}.lock` };
@@ -76,24 +76,29 @@ async function setUp(t, { details = DETAILS, hubPlan = {}, enginePlan = {}, inst
   return ctx;
 }
 
-/** condition() が true になるまで、setImmediate で待つ（t.mock.timers で setTimeout を止めているとき用） */
-async function waitWithMockedTimers(condition, label) {
-  for (let i = 0; i < 100000 && !condition(); i += 1) await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(condition(), `timed out: ${label}`);
-}
-
-/** 止めた時計（t.mock.timers）を少しずつ進めながら、running（h.track() したもの）が終わるまで待つ */
-async function finishWithMockedTimers(t, running) {
-  for (let i = 0; i < 100000 && !running.settled; i += 1) {
-    t.mock.timers.tick(10);
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  return running.promise;
+/**
+ * delayMs の待ち（setTimeout）だけを、待たずにすぐ終わらせ、そのぶん時刻（Date.now()）を進める。ほかの待ちと時刻は、本物のまま。
+ * 偽のサーバーとの本物の通信の間は、時刻を速く進めないので、通信が遅れても、答えを待つ上限や締め切りが先に過ぎない。
+ * 返すもの: count()  待たずに終わらせた回数
+ */
+function skipWaits(t, delayMs) {
+  const realSetTimeout = globalThis.setTimeout;
+  const realNow = Date.now;
+  let skipped = 0;
+  const skip = (callback) =>
+    realSetTimeout(() => {
+      skipped += 1;
+      callback();
+    }, 0);
+  t.mock.method(Date, 'now', () => realNow() + skipped * delayMs);
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => h.lookup({ [delayMs]: skip }, ms, realSetTimeout)(callback, ms, ...args));
+  return { count: () => skipped };
 }
 
 /**
- * 時刻（Date）だけを速く進めながら、running（h.track() したもの）が終わるまで待つ。同じ相手に続けて何度もつなぐテストで使う
- * （setTimeout も止めると、Node.js の止めた時計が、fetch の中のタイマーを片付けるときに例外を投げることがあるため）。
+ * 時刻（Date）だけを速く進めながら、running（h.track() したもの）が終わるまで待つ。印を待つ上限（Date で数える）を過ぎさせるテストと、
+ * 同じ相手に続けて何度もつなぐテストで使う。setTimeout は止めない。止めて速く進めると、偽のサーバーとの本物の通信が少し遅れただけで、
+ * 答えを待つ上限（setTimeout で数える）が先に過ぎるため。Node.js の止めた時計が、fetch の中のタイマーを片付けるときに例外を投げることもある。
  * Date を止めている間は、ctx.run() をそのまま待たずに、これで待つ（時刻が進まないと、印を待つ上限が来ず、終わらないことがあるため）
  */
 async function finishWithFastDate(t, running) {
@@ -295,7 +300,7 @@ test('installHubModel: 声の情報を取るときに、つながらない、15 
   for (const [label, answer] of cases) {
     const slow = await setUp(t, { hubPlan: { [DETAILS_PATH]: answer } });
     const running = h.track(slow.run());
-    await waitWithMockedTimers(() => slow.hubRequests().length === 1, `${label}: 問い合わせる`);
+    await h.waitWithMockedTimers(() => slow.hubRequests().length === 1, `${label}: 問い合わせる`);
     t.mock.timers.tick(15 * 1000 - 1);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(running.settled, false, `${label}: 15 秒までは待つ`);
@@ -355,7 +360,7 @@ test('installHubModel: DL の途中で 60 秒のあいだ何も届かなけれ�
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const ctx = await setUp(t, { hubPlan: { [FILE_PATH]: aivishub.hold } });
   const running = ctx.run();
-  await waitWithMockedTimers(() => ctx.hubRequests().length === 3, 'DL し始める');
+  await h.waitWithMockedTimers(() => ctx.hubRequests().length === 3, 'DL し始める');
   t.mock.timers.tick(60 * 1000);
   assert.deepEqual(await running, failed('downloadTimeout', 'no data for 60s. Check your network and try again.'));
   assert.deepEqual(ctx.hubFiles(), []);
@@ -510,14 +515,14 @@ test('installHubModel: 古い Node.js（fs.openAsBlob がない）でも、読�
 });
 
 test('installHubModel: /speakers に話者が全員出るまで、1 秒おきに問い合わせる（取れない、答えの形が違うときも続ける）。30 秒たっても出なければ notListed で、記録は書いたまま', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const waits = skipWaits(t, 1000);
   const answers = { 1: fakeEngine.fail(500), 2: fakeEngine.json(200, { speakers: [] }), 3: fakeEngine.json(200, [null, ENGINE_SPEAKERS[0]]), 4: fakeEngine.cut };
   const late = await setUp(t, { enginePlan: { '/speakers': answers } });
-  assert.equal((await finishWithMockedTimers(t, h.track(late.run()))).outcome, 'done');
-  assert.equal(late.engine.count('/speakers'), 5, '4 回は、出ていないか、取れなかった');
+  assert.equal((await late.run()).outcome, 'done');
+  assert.deepEqual([late.engine.count('/speakers'), waits.count()], [5, 4], '4 回は、出ていないか、取れなかったので、そのたびに 1 秒待つ');
 
   const never = await setUp(t, { installs: [ENGINE_SPEAKERS[0]] });
-  assert.deepEqual(await finishWithMockedTimers(t, h.track(never.run())), failed('notListed', 'not in the voice list after 30s. Restart the engine and reopen.'), '2 人目の話者が出ない');
+  assert.deepEqual(await never.run(), failed('notListed', 'not in the voice list after 30s. Restart the engine and reopen.'), '2 人目の話者が出ない');
   assert.deepEqual([never.record().length, never.hubFiles()], [1, ['installed.json']], 'エンジンは 2xx を返したので、記録は残す');
 });
 
@@ -575,7 +580,7 @@ test('入れた記録: ほかのプロセスが印（installed.json.lock）を�
 });
 
 test('入れた記録: 印を 3 秒待っても取れなければ、書かずに理由を recordError に添える（入れ終えたときも、答えが途中で切れたときも）。持ち主のいない印は回収して書く', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const recordError = 'another process is still writing it';
   // [説明, エンジンの install の応え, 結果]
   const cases = [
@@ -585,7 +590,7 @@ test('入れた記録: 印を 3 秒待っても取れなければ、書かずに
   for (const [label, answers, outcome] of cases) {
     const ctx = await setUp(t, { enginePlan: { [INSTALL_PATH]: answers } });
     holdRecordLock(ctx);
-    const result = await finishWithMockedTimers(t, h.track(ctx.run()));
+    const result = await finishWithFastDate(t, h.track(ctx.run()));
     assert.deepEqual([result.outcome, result.recordError], [outcome, recordError], label);
     assert.deepEqual([ctx.record(), ctx.hubFiles()], [null, ['installed.json.lock']], `${label}: ほかのプロセスの印は消さない`);
   }
@@ -598,7 +603,7 @@ test('入れた記録: 印を 3 秒待っても取れなければ、書かずに
     throw h.fsError('ESRCH');
   };
   t.mock.method(process, 'kill', (pid, signal) => h.lookup({ [process.ppid]: gone }, pid, () => realKill(pid, signal))());
-  const result = await finishWithMockedTimers(t, h.track(abandoned.run()));
+  const result = await finishWithFastDate(t, h.track(abandoned.run()));
   assert.deepEqual([result.outcome, result.recordError, abandoned.record().length], ['done', null, 1]);
 });
 

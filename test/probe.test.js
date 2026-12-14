@@ -9,7 +9,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PortState, engineUrl, probeEngine } = require('../scripts/engines/probe');
-const { startFakeEngine, closedUrl, hold, AIVISSPEECH_UUID } = require('./fixtures/fake-engine');
+const { startFakeEngine, hold, AIVISSPEECH_UUID } = require('./fixtures/fake-engine');
+const { unreachableUrl } = require('./fixtures/route-fetch');
 
 /** url で待ち受けている、uuid のエンジン（表のエンジンのうち、probeEngine が使う値だけ） */
 const engineAt = (url, uuid = AIVISSPEECH_UUID) => ({ port: Number(new URL(url).port), uuid });
@@ -42,7 +43,7 @@ test('probeEngine は、2xx でない、JSON でない、null のときも OTHER
 });
 
 test('probeEngine は、つながらないとき、時間内に応答がないときは NONE を返す', async (t) => {
-  assert.equal(await probeEngine(engineAt(await closedUrl())), PortState.NONE, 'つながらない');
+  assert.equal(await probeEngine(engineAt(unreachableUrl(t))), PortState.NONE, 'つながらない');
   const engine = await startFakeEngine(t, { plan: { '/engine_manifest': { other: hold } } });
   assert.equal(await probeEngine(engineAt(engine.url), 100), PortState.NONE, '応答がない');
 });

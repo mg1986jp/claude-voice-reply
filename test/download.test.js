@@ -17,7 +17,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
 const { startFakeAivisHub, fail, redirect, hold, cut, stall } = require('./fixtures/fake-aivishub');
-const { closedUrl } = require('./fixtures/fake-engine');
 const { routedFetch } = require('./fixtures/route-fetch');
 const { STALL_TIMEOUT_MS, DownloadErrorKind, DownloadError, downloadFile, retryAfterSeconds } = require('../scripts/lib/download');
 
@@ -37,7 +36,7 @@ const sha256 = (content) => crypto.createHash('sha256').update(content).digest('
  */
 async function setUp(t, { plan = {}, files = { '/file.bin': CONTENT } } = {}) {
   const hub = await startFakeAivisHub(t, { samples: files, plan });
-  t.mock.method(globalThis, 'fetch', routedFetch({ [ORIGIN]: hub.url }, await closedUrl(), REAL_FETCH));
+  t.mock.method(globalThis, 'fetch', routedFetch({ [ORIGIN]: hub.url }, REAL_FETCH));
   const file = path.join(h.makeWorkDir(t), 'downloaded.bin');
   const handle = await fs.promises.open(file, 'w');
   t.after(() => handle.close());
@@ -51,12 +50,6 @@ async function setUp(t, { plan = {}, files = { '/file.bin': CONTENT } } = {}) {
     return { ...error };
   };
   return ctx;
-}
-
-/** condition() が true になるまで、setImmediate で待つ（t.mock.timers で setTimeout を止めているとき用） */
-async function waitWithMockedTimers(condition, label) {
-  for (let i = 0; i < 100000 && !condition(); i += 1) await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(condition(), `timed out: ${label}`);
 }
 
 test('downloadFile: 落としたものを全部書き、sha256 を返す。届いたバイト数を onBytes に知らせる（渡さなくてもよい）。一度に書けなくても、残りを続けて書く', async (t) => {
@@ -208,10 +201,10 @@ test('downloadFile: 60 秒のあいだ何も届かなければ stalled。答え�
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(running.settled, false, `${label}: ${step}`);
     };
-    await waitWithMockedTimers(() => ctx.requests().length === 1, `${label}: 問い合わせる`);
+    await h.waitWithMockedTimers(() => ctx.requests().length === 1, `${label}: 問い合わせる`);
     await almost('答えを 60 秒までは待つ');
     open();
-    await waitWithMockedTimers(() => received === bytes && ctx.requests().length === requests, `${label}: 届く`);
+    await h.waitWithMockedTimers(() => received === bytes && ctx.requests().length === requests, `${label}: 届く`);
     await almost('届いてから、また 60 秒までは待つ');
     t.mock.timers.tick(1);
     assert.deepEqual(await running.promise, { kind: 'stalled' }, label);
@@ -220,7 +213,7 @@ test('downloadFile: 60 秒のあいだ何も届かなければ stalled。答え�
 
 test('downloadFile: つながらない、途中で切れたときは network の失敗で、わけ（reason）を添える', async (t) => {
   const refused = await setUp(t);
-  t.mock.method(globalThis, 'fetch', routedFetch({}, await closedUrl(), REAL_FETCH));
+  t.mock.method(globalThis, 'fetch', routedFetch({}));
   const { kind, reason } = await refused.failure();
   assert.equal(kind, 'network');
   assert.match(reason, /ECONNREFUSED/);

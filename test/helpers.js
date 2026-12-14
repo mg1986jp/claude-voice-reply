@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { performance } = require('node:perf_hooks');
 const { setTimeout: sleep } = require('node:timers/promises');
 
 // fs の関数を差し替えている間も、テストの道具は本物を使う（差し替えた中から呼ぶと、自分を呼び続けたり、わざと起こした失敗に巻き込まれたりするため）
@@ -186,6 +187,17 @@ async function waitFor(condition, timeoutMs, label) {
   assert.ok(condition(), `timed out: ${label}`);
 }
 
+/**
+ * condition() が true になるまで、setImmediate で待つ（t.mock.timers で setTimeout を止めているとき用。本物の入出力は進む）。
+ * 待つ上限（10 秒）は、回数ではなく本物の時間（止めた時計に左右されない performance.now()）で数える。回数で数えると、偽のサーバーへの
+ * 要求が遅れたときに、届く前に数え終わるため（issue #89）
+ */
+async function waitWithMockedTimers(condition, label) {
+  const end = performance.now() + 10 * 1000;
+  while (!condition() && performance.now() < end) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(condition(), `timed out: ${label}`);
+}
+
 /** promise がまだ終わっていないかを調べられるようにする */
 function track(promise) {
   const tracked = { settled: false, value: undefined };
@@ -199,6 +211,6 @@ function track(promise) {
 
 module.exports = {
   makeWorkDir, lockDir, stateFile, latestFile, touchedFile, placeFile, readState, writeState, writeRawState, plantLock, plantEmptyLock, lockIdentity,
-  waitFor, track, hookFs, throws, passThrough, fsError, lookup, sleep, envWithoutVoiceReply, clearVoiceReplyEnv, prepareState, olderVersion,
-  newerVersion, unparsableVersion,
+  waitFor, waitWithMockedTimers, track, hookFs, throws, passThrough, fsError, lookup, sleep, envWithoutVoiceReply, clearVoiceReplyEnv,
+  prepareState, olderVersion, newerVersion, unparsableVersion,
 };

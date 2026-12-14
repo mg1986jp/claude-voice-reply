@@ -7,7 +7,7 @@
  *   totalMemory            os.totalmem()（バイト）
  *   freeBytes              fs.statfsSync() で分かるディスクの空き（バイト）。null なら statfsSync() が失敗する（古い Node のとき）
  *   tarStatus, tarVersion  tar --version（child_process.spawnSync()）の終了コードと出力
- *   routes, blockedUrl     fetch の行き先（route-fetch.js）。表にない行き先には、つながらない（本物の GitHub やエンジンにはつながない）
+ *   routes                 fetch の行き先の表（route-fetch.js）。表にない行き先には、つながらない（本物の GitHub やエンジンにはつながない）
  *   spawnLog               child_process.spawn() に渡されたもの（command、args、options）を、1 行 1 つの JSON で書き足すファイル
  *   spawnEvent             spawn() で作った子プロセスが出すイベント（'spawn' か 'error'）
  *
@@ -53,4 +53,4 @@ childProcess.spawn = (command, args, options) => {
   return child;
 };
 
-globalThis.fetch = routedFetch(config.routes, config.blockedUrl);
+globalThis.fetch = routedFetch(config.routes);

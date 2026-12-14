@@ -4,7 +4,7 @@
  *   npm test
  *
  * 偽の PC（test/fixtures/fake-setup.js）の上で動かし、fetch の行き先の表は空にする（https://github.com への要求は、
- * 何も待ち受けていないポートに届いて失敗する）。本物の GitHub にはつながず、何も落とさない。
+ * どこにもつながずに、つながらない例外になる）。本物の GitHub にはつながず、何も落とさない。
  * 落として入れるところまでの流れは、installer.test.js で確かめる。
  */
 'use strict';
@@ -15,7 +15,6 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
-const { closedUrl } = require('./fixtures/fake-engine');
 const { ENGINES } = require('../scripts/engines/catalog');
 const { enginePaths, readState } = require('../scripts/engines/engine-files');
 
@@ -29,7 +28,7 @@ const OLD = h.olderVersion(AIVISSPEECH.version);
 const [MAC_X64_FILE] = AIVISSPEECH.assets['darwin-x64'].files;
 
 /** 偽の PC（Intel の Mac）。fetch の行き先の表は空 */
-const pcConfig = async (workDir) => ({
+const pcConfig = (workDir) => ({
   platform: 'darwin',
   arch: 'x64',
   release: 25,
@@ -38,7 +37,6 @@ const pcConfig = async (workDir) => ({
   tarStatus: 0,
   tarVersion: '',
   routes: {},
-  blockedUrl: await closedUrl(),
   spawnLog: path.join(workDir, 'spawn.log'),
   spawnEvent: 'spawn',
 });
@@ -47,7 +45,7 @@ const pcConfig = async (workDir) => ({
 async function runWorker(t, dataDir, engineName = 'aivisspeech', { args = [], pc = {} } = {}) {
   const workDir = h.makeWorkDir(t);
   const result = spawnSync(process.execPath, ['--require', FAKE_SETUP, WORKER, engineName, ...args], {
-    env: { ...h.envWithoutVoiceReply(), CLAUDE_PLUGIN_DATA: dataDir, FAKE_SETUP: JSON.stringify({ ...(await pcConfig(workDir)), ...pc }) },
+    env: { ...h.envWithoutVoiceReply(), CLAUDE_PLUGIN_DATA: dataDir, FAKE_SETUP: JSON.stringify({ ...pcConfig(workDir), ...pc }) },
     encoding: 'utf8',
   });
   assert.equal(result.status, 0, result.stderr);

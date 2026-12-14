@@ -3,7 +3,7 @@
  *   npm test
  *
  * DEFAULT_VOICE_ENGINE（AivisSpeech Engine）は、テストの中で動く偽物（test/fixtures/fake-engine.js）にし、
- * VOICE_REPLY_AIVIS_URL でそこにつなぐ（動いていないときは、何も待ち受けていない URL）。本物のエンジンには問い合わせない。
+ * VOICE_REPLY_AIVIS_URL でそこにつなぐ（動いていないときは、つながらないことにする URL。route-fetch.js の unreachableUrl()）。本物のエンジンには問い合わせない。
  */
 'use strict';
 
@@ -12,7 +12,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
-const { startFakeEngine, closedUrl, fail, DEFAULT_SPEAKERS } = require('./fixtures/fake-engine');
+const { startFakeEngine, fail, DEFAULT_SPEAKERS } = require('./fixtures/fake-engine');
+const { unreachableUrl } = require('./fixtures/route-fetch');
 const { findEngine } = require('../scripts/engines/catalog');
 const { enginePaths, readState } = require('../scripts/engines/engine-files');
 const { chooseInitialVoice, recordInitialVoice } = require('../scripts/engines/initial-voice');
@@ -70,7 +71,7 @@ const AIVIS_STATES = {
     const engine = await startFakeEngine(t, { plan: { '/version': { other: fail(500) } } });
     return { env: { VOICE_REPLY_AIVIS_URL: engine.url }, probes: () => engine.count('/version') };
   },
-  down: async () => ({ env: { VOICE_REPLY_AIVIS_URL: await closedUrl() }, probes: () => 0 }),
+  down: async (t) => ({ env: { VOICE_REPLY_AIVIS_URL: unreachableUrl(t) }, probes: () => 0 }),
 };
 
 test('AivisSpeech Engine 以外を入れたとき、current-voice.json がなければ、AivisSpeech Engine が応答していれば書かず、応答しなければ初期の声を書く', async (t) => {

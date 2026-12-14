@@ -30,7 +30,7 @@ const { once } = require('node:events');
 const { performance } = require('node:perf_hooks');
 const h = require('./helpers');
 const fake = require('./fixtures/fake-spawn').install();
-const { startFakeEngine, closedUrl } = require('./fixtures/fake-engine');
+const { startFakeEngine } = require('./fixtures/fake-engine');
 const github = require('./fixtures/fake-github');
 const { routedFetch } = require('./fixtures/route-fetch');
 const { makeDataDir } = require('./fixtures/keeper-env');
@@ -144,7 +144,7 @@ async function setUp(t, { base = AIVISSPEECH, old = OLD, freeBytes = 500e9, spea
   ctx.github = await github.startFakeGitHub(t, { files: { [releasePath(engine)]: ARCHIVE }, plan: ctx.plan });
   ctx.routes[GITHUB_URL] = ctx.github.url;
   ctx.server = await startFakeEngine(t, { version: engine.version, uuid: engine.uuid, ...h.lookup({ true: {} }, String(speakers === undefined), { speakers }) });
-  t.mock.method(globalThis, 'fetch', routedFetch(ctx.routes, await closedUrl(), REAL_FETCH));
+  t.mock.method(globalThis, 'fetch', routedFetch(ctx.routes, REAL_FETCH));
   t.mock.method(os, 'release', () => '30.0.0');
   t.mock.method(fs, 'statfsSync', () => ({ bavail: freeBytes, bsize: 1 }));
   t.mock.method(childProcess, 'spawnSync', () => ({ status: 0, stdout: TAR_VERSION }));

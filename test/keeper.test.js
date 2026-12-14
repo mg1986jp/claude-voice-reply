@@ -7,7 +7,7 @@
  * 本物のエンジンは起動しない。
  * - エンジンは、child_process.spawn を偽物（test/fixtures/fake-spawn.js）にして、起動したことにする。起動したら、エンジンのポートへの要求を
  *   偽のエンジン（test/fixtures/fake-engine.js）に届け（test/fixtures/route-fetch.js）、止めたら届かなくする。表にない行き先への要求は、
- *   何も待ち受けていないポートに送る
+ *   どこにもつながずに、つながらない例外にする
  * - Mac の ps（child_process.spawnSync）は差し替える。取り残されたエンジンのプロセスは、process.kill を差し替えて決める
  * - 時間（5 秒ごとの確かめ、止めるまでの時間、作業中の知らせの上限、起動を待つ上限）は、t.mock.timers で進める
  * - 見張り役の OS は、テストを流している OS（Mac はソケット、Windows は名前付きパイプ）。Mac だけの動き（残ったソケットのファイルを消す、
@@ -28,7 +28,7 @@ const { EventEmitter, once } = require('node:events');
 const { performance } = require('node:perf_hooks');
 const h = require('./helpers');
 const fake = require('./fixtures/fake-spawn').install();
-const { startFakeEngine, closedUrl } = require('./fixtures/fake-engine');
+const { startFakeEngine } = require('./fixtures/fake-engine');
 const { routedFetch } = require('./fixtures/route-fetch');
 const { makeDataDir, installEngine, startFakeKeeper } = require('./fixtures/keeper-env');
 const { ENGINES } = require('../scripts/engines/catalog');
@@ -132,7 +132,7 @@ async function setUp(t, { engine = VOICEVOX, platform = PLATFORM, env = {}, serv
   ctx.up = () => {
     ctx.routes[`http://127.0.0.1:${engine.port}`] = ctx.server.url;
   };
-  t.mock.method(globalThis, 'fetch', routedFetch(ctx.routes, await closedUrl(), REAL_FETCH));
+  t.mock.method(globalThis, 'fetch', routedFetch(ctx.routes, REAL_FETCH));
   ctx.ps = t.mock.method(childProcess, 'spawnSync', (_command, args) => h.lookup(ctx.psResults, Number(args.at(-1)), { status: 1, stdout: '' }));
   fake.spawned.length = 0;
   fake.onSpawn = (child) => {
@@ -576,6 +576,18 @@ test('シグナル（SIGTERM、SIGHUP、SIGINT）を受けたら、エンジン�
     assert.equal(ctx.record().endReason, `見張り役が ${name} を受けた`, name);
     assert.equal(process.listenerCount(name), before, `${name}: 受け取りを外す`);
   }
+});
+
+test('エンジンを止めている途中に、もう一度シグナルを受けても、止め直さない。記録の理由は、最初に受けたシグナルのまま', async (t) => {
+  const ctx = await setUp(t, { child: ignoreTerm });
+  ctx.start('S1');
+  await untilReady(ctx);
+  ctx.signal('SIGHUP');
+  ctx.signal('SIGTERM');
+  assert.deepEqual(ctx.child().kills, ['SIGTERM'], 'エンジンを止めるのは 1 回だけ');
+  ctx.child().finish(null, 'SIGTERM');
+  await ctx.running.promise;
+  assert.equal(ctx.record().endReason, '見張り役が SIGHUP を受けた');
 });
 
 test('abort() は、エンジンを起動していれば、終わるのを待たずにすぐ止める（起動する前は何もしない）', async (t) => {

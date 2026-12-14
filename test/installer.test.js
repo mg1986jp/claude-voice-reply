@@ -5,7 +5,7 @@
  * 本物の GitHub やエンジンにはつながない。
  * - fetch の行き先を差し替え（test/fixtures/route-fetch.js）、https://github.com への要求は偽の GitHub（test/fixtures/fake-github.js）に、
  *   エンジンのポートへの要求は、エンジンを起動したことにしてから偽のエンジン（test/fixtures/fake-engine.js）に届ける。
- *   表にない行き先への要求は、何も待ち受けていないポートに送る（つながらずに失敗する）
+ *   表にない行き先への要求は、どこにもつながずに、つながらない例外にする
  * - tar とエンジンは、child_process.spawn を偽物（test/fixtures/fake-spawn.js）にして、起動したことにする
  * - 待ち時間の上限（何も届かない、展開が終わらない、エンジンが応答しない・止まらない）は、t.mock.timers で進める
  */
@@ -18,7 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
 const fake = require('./fixtures/fake-spawn').install();
-const { startFakeEngine, closedUrl, fail, AIVISSPEECH_UUID, DEFAULT_SPEAKERS } = require('./fixtures/fake-engine');
+const { startFakeEngine, fail, AIVISSPEECH_UUID, DEFAULT_SPEAKERS } = require('./fixtures/fake-engine');
 const github = require('./fixtures/fake-github');
 const { routedFetch } = require('./fixtures/route-fetch');
 const { ENGINES, GITHUB_URL } = require('../scripts/engines/catalog');
@@ -106,7 +106,7 @@ async function setUp(t, { platform = 'darwin', parts = PARTS, engine: change = (
   ctx.running = await runningServers[String(running === null)]();
   const startRunning = { true: () => {}, false: () => (ctx.routes[ENGINE_ORIGIN] = ctx.running.url) };
   startRunning[String(running === null)]();
-  t.mock.method(globalThis, 'fetch', routedFetch(ctx.routes, await closedUrl(), REAL_FETCH));
+  t.mock.method(globalThis, 'fetch', routedFetch(ctx.routes, REAL_FETCH));
   const behaviors = { tar: extract(ctx.archives), 'tar.exe': extract(ctx.archives), run: launch(ctx, ctx.server), 'run.exe': launch(ctx, ctx.server), ...spawns };
   fake.spawned.length = 0;
   fake.onSpawn = (child) => h.lookup(behaviors, path.basename(child.command), unexpected)(child);
@@ -144,12 +144,6 @@ const leftovers = (ctx) => fs.readdirSync(ctx.paths.base).sort();
 const MAC_OWN_LOG = '~/Library/Application Support/AivisSpeech-Engine/Logs/AivisSpeech-Engine.log';
 /** 起動に失敗したときに、Mac で確かめるログ（engine.log と、AivisSpeech Engine が自分で書くログ） */
 const logsToCheck = (ctx) => `エンジンのログ（${ctx.paths.log} と、エンジンが自分で書く ${MAC_OWN_LOG}）`;
-
-/** タイマーを偽物にしている間に、condition() が true になるまで待つ（setImmediate で、本物の入出力を進める） */
-async function waitWithMockedTimers(condition, label) {
-  for (let i = 0; i < 100000 && !condition(); i += 1) await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(condition(), `timed out: ${label}`);
-}
 
 test('formatGb は、10 の 9 乗バイトを 1 GB として、10 GB より小さいときは小数 2 桁まで、それより大きいときは整数で書く', () => {
   // [バイト, 文字]
@@ -401,7 +395,7 @@ test('install は、起動したエンジンが 10 分たっても応答しな�
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const ctx = await setUp(t, { spawns: { run: () => {} } });
   const running = h.track(ctx.run());
-  await waitWithMockedTimers(() => ctx.engineChild() !== undefined, 'エンジンを起動する');
+  await h.waitWithMockedTimers(() => ctx.engineChild() !== undefined, 'エンジンを起動する');
   /** 1 秒ずつ、seconds 秒まで進める（入れる処理が終われば、そこでやめる） */
   const tick = async (seconds) => {
     for (let i = 0; i < seconds && !running.settled; i += 1) {
@@ -433,7 +427,7 @@ test('install は、止めたエンジンが 15 秒のうちに終わらなけ�
   const ctx = await setUp(t);
   fake.onSpawn = (child) => h.lookup({ tar: extract(ctx.archives), run: stubborn(ctx) }, path.basename(child.command), unexpected)(child);
   const running = h.track(ctx.run());
-  await waitWithMockedTimers(() => fake.spawned.some((child) => child.kills.length === 1), 'SIGTERM を送る');
+  await h.waitWithMockedTimers(() => fake.spawned.some((child) => child.kills.length === 1), 'SIGTERM を送る');
   t.mock.timers.tick(14999);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(ctx.engineChild().kills, ['SIGTERM'], '15 秒までは待つ');
@@ -564,7 +558,7 @@ test('install は、落とす途中で 60 秒のあいだ何も届かなけれ�
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const ctx = await setUp(t, { plan: { [releasePath(AIVISSPEECH, PARTS[0][0])]: github.hold } });
   const running = h.track(ctx.run());
-  await waitWithMockedTimers(() => ctx.github.requests.length === 1, '落とし始める');
+  await h.waitWithMockedTimers(() => ctx.github.requests.length === 1, '落とし始める');
   t.mock.timers.tick(59999);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(running.settled, false, '60 秒までは待つ');
@@ -602,7 +596,7 @@ test('install は、展開が 30 分たっても終わらなければ tar を止
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const ctx = await setUp(t, { spawns: { tar: () => {} } });
   const running = h.track(ctx.run());
-  await waitWithMockedTimers(() => fake.spawned.length === 1, 'tar を起動する');
+  await h.waitWithMockedTimers(() => fake.spawned.length === 1, 'tar を起動する');
   t.mock.timers.tick(30 * 60 * 1000);
   await running.promise;
   assert.equal(readState(ctx.paths).error, '配布物を展開できなかった（30 分たっても終わらなかった）。');
