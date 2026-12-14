@@ -14,12 +14,16 @@ const path = require('node:path');
 const { SpeechQueue } = require('../scripts/lib/speech-queue');
 const h = require('./helpers');
 
-/** 同期の待ち（Atomics.wait）を、待たずに記録するだけにする。返り値の並びに、待つように頼まれた時間（ミリ秒）が順に入る */
-function recordWaits(t) {
+/**
+ * 同期の待ち（Atomics.wait）を、待たずに記録するだけにする。返り値の並びに、待つように頼まれた時間（ミリ秒）が順に入る。
+ * during は「待つ時間 → その間に起こすこと」の表（ほかのプロセスが登録した、など）。
+ */
+function recordWaits(t, during = {}) {
   const waits = [];
   t.mock.method(Atomics, 'wait', (view, index, value, ms) => {
     assert.equal(view[index], value, '本物の Atomics.wait は、値が違うと待たずに戻る');
     waits.push(ms);
+    h.lookup(during, ms, () => {})();
   });
   return waits;
 }
@@ -114,42 +118,124 @@ test('登録のファイルの置き換えに失敗するたびに、決めた�
   }
 });
 
+test('登録のファイルを置き直すのを待つ間に、同じタブの新しい要求が登録されたら、上書きせずに、読まずに終わる', async (t) => {
+  // reads と renames は、登録のファイルの読み取りと置き換えの、何回目を失敗させるか
+  const cases = [
+    { label: '前の要求の登録がある', existing: ['old-request'], reads: {}, renames: { 1: h.throws('EPERM') }, newerAt: 10, waits: [0, 10] },
+    { label: '登録のファイルがまだない', existing: [], reads: {}, renames: { 1: h.throws('EPERM') }, newerAt: 10, waits: [0, 10] },
+    {
+      label: '1 回目の前は読めず、初めて読めたあとで登録された',
+      existing: ['old-request'],
+      reads: { 1: h.throws('EBUSY') },
+      renames: { 1: h.throws('EPERM'), 2: h.throws('EPERM') },
+      newerAt: 20,
+      waits: [0, 10, 20],
+    },
+  ];
+  for (const { label, existing, reads, renames, newerAt, waits: expectedWaits } of cases) {
+    await t.test(label, async (t) => {
+      const workDir = h.makeWorkDir(t);
+      const latest = h.latestFile(workDir, 'tab-A');
+      existing.forEach((requestId) => fs.writeFileSync(latest, requestId));
+      const waits = recordWaits(t, { [newerAt]: () => fs.writeFileSync(latest, 'newer-request') });
+      t.after(h.hookFs('readFileSync', { [latest]: reads }));
+      const restoreRename = h.hookFs('renameSync', { [latest]: renames }, { argIndex: 1 });
+      t.after(restoreRename);
+
+      assert.equal(await new SpeechQueue('tab-A', workDir).acquire(), false, '読まずに終わる');
+      assert.equal(fs.readFileSync(latest, 'utf8'), 'newer-request', '新しい要求の登録が残る');
+      assert.deepEqual(waits, expectedWaits, '気づいたら、それ以上は待たない');
+      assert.equal(restoreRename.counts[latest], Object.keys(renames).length, '気づいたあとは置き直さない');
+      assert.deepEqual(latestTemps(workDir), [], '書きかけが残らない');
+      assert.equal(fs.existsSync(h.lockDir(workDir)), false, 'ロックを取らない');
+    });
+  }
+});
+
+test('登録のファイルを置き直すのを待つ間に、新しい要求が登録されなければ、置き直して、同じタブの最新の要求になる', async (t) => {
+  // reads は、登録のファイルの読み取りの、何回目を失敗させるか。置き換えは、どれも 1 回目だけ失敗させる
+  const cases = [
+    { label: 'だれも登録しない', during: () => ({}), reads: {}, waits: [0, 10] },
+    { label: '登録のファイルが消える（古いものの片付け）', during: (latest) => ({ 10: () => fs.rmSync(latest) }), reads: {}, waits: [0, 10] },
+    { label: '1 回目の前は読めず、次に読める', during: () => ({}), reads: { 1: h.throws('EBUSY') }, waits: [0, 10] },
+    {
+      label: '1 回目の前も次も読めず、その次に読める（読めない回は置き直さない）',
+      during: () => ({}),
+      reads: { 1: h.throws('EBUSY'), 2: h.throws('EBUSY') },
+      waits: [0, 10, 20],
+    },
+  ];
+  for (const { label, during, reads, waits: expectedWaits } of cases) {
+    await t.test(label, async (t) => {
+      const workDir = h.makeWorkDir(t);
+      const latest = h.latestFile(workDir, 'tab-A');
+      fs.writeFileSync(latest, 'old-request');
+      const waits = recordWaits(t, during(latest));
+      t.after(h.hookFs('readFileSync', { [latest]: reads }));
+      const restoreRename = h.hookFs('renameSync', { [latest]: { 1: h.throws('EPERM') } }, { argIndex: 1 });
+      t.after(restoreRename);
+
+      const queue = new SpeechQueue('tab-A', workDir);
+      assert.equal(await queue.acquire(), true);
+      const state = h.readState(workDir);
+      assert.equal(state.session, 'tab-A');
+      assert.equal(fs.readFileSync(latest, 'utf8'), state.requestId, 'タブの最新の要求として登録されている');
+      assert.deepEqual(waits, expectedWaits);
+      assert.equal(restoreRename.counts[latest], 2, '1 回失敗して、2 回目で置き換えた');
+      assert.deepEqual(latestTemps(workDir), [], '書きかけが残らない');
+      queue.release();
+    });
+  }
+});
+
 test('登録のファイルを最後まで置き換えられなかったら、別のタブの要求として順番を待ち、前の読み上げが終わってから取る', async (t) => {
-  const workDir = h.makeWorkDir(t);
-  const latest = h.latestFile(workDir, 'tab-A');
-  const reader = new SpeechQueue('tab-A', workDir);
-  assert.equal(await reader.acquire(), true);
-  const readerRequest = h.readState(workDir).requestId;
-  const waits = recordWaits(t);
-  const restoreRename = h.hookFs('renameSync', { [latest]: { other: h.throws('EPERM') } }, { argIndex: 1 });
-  t.after(restoreRename);
-  // 待っている側がロックを調べた回数を数える（数えるだけで、いつも本物を呼ぶ）
-  const restoreStat = h.hookFs('statSync', { [h.lockDir(workDir)]: {} });
-  t.after(restoreStat);
+  // reads と renames は、新しい要求が登録する間の、登録のファイルの読み取りと置き換えの失敗
+  const cases = [
+    { label: '置き換えが、いつも失敗する', reads: {}, renames: { other: h.throws('EPERM') }, tries: 6 },
+    { label: '1 回目の置き換えが失敗し、そのあとも登録のファイルを読めない', reads: { other: h.throws('EBUSY') }, renames: { 1: h.throws('EPERM') }, tries: 1 },
+  ];
+  for (const { label, reads, renames, tries } of cases) {
+    await t.test(label, async (t) => {
+      const workDir = h.makeWorkDir(t);
+      const latest = h.latestFile(workDir, 'tab-A');
+      const reader = new SpeechQueue('tab-A', workDir);
+      assert.equal(await reader.acquire(), true);
+      const readerRequest = h.readState(workDir).requestId;
+      const waits = recordWaits(t);
+      const restoreRename = h.hookFs('renameSync', { [latest]: renames }, { argIndex: 1 });
+      t.after(restoreRename);
+      const restoreRead = h.hookFs('readFileSync', { [latest]: reads });
+      t.after(restoreRead);
+      // 待っている側がロックを調べた回数を数える（数えるだけで、いつも本物を呼ぶ）
+      const restoreStat = h.hookFs('statSync', { [h.lockDir(workDir)]: {} });
+      t.after(restoreStat);
 
-  const newerQueue = new SpeechQueue('tab-A', workDir);
-  const newer = h.track(newerQueue.acquire());
-  // アサーションが失敗しても、見張りを止め、待っている取得を回収してから終わる（作業フォルダを消す前に）
-  try {
-    reader.startWatching(() => assert.fail('登録できなかった要求では、前の読み上げは止まらない'));
-    assert.deepEqual(waits, [0, 10, 20, 40, 80, 150]);
-    assert.equal(restoreRename.counts[latest], 6, '6 回であきらめる');
-    assert.deepEqual(latestTemps(workDir), [], '書きかけを残さない');
-    await h.waitFor(() => h.lookup(restoreStat.counts, h.lockDir(workDir), 0) >= 3, 2000, '待っている側がロックを 3 回調べる');
-    assert.equal(newer.settled, false, '前の読み上げが終わるまで待つ');
+      const newerQueue = new SpeechQueue('tab-A', workDir);
+      const newer = h.track(newerQueue.acquire());
+      restoreRead(); // 登録は acquire() が戻る前に終わっている。前の読み上げの見張りは、本物を読む
+      // アサーションが失敗しても、見張りを止め、待っている取得を回収してから終わる（作業フォルダを消す前に）
+      try {
+        reader.startWatching(() => assert.fail('登録できなかった要求では、前の読み上げは止まらない'));
+        assert.deepEqual(waits, [0, 10, 20, 40, 80, 150]);
+        assert.equal(restoreRename.counts[latest], tries, '置き換えようとした回数');
+        assert.deepEqual(latestTemps(workDir), [], '書きかけを残さない');
+        await h.waitFor(() => h.lookup(restoreStat.counts, h.lockDir(workDir), 0) >= 3, 2000, '待っている側がロックを 3 回調べる');
+        assert.equal(newer.settled, false, '前の読み上げが終わるまで待つ');
 
-    reader.release();
-    assert.equal(await newer.promise, true, '読まずに終わらない');
-    const state = h.readState(workDir);
-    assert.equal(state.session, state.requestId, 'どのタブとも違うセッションとして取る');
-    assert.equal(fs.readFileSync(latest, 'utf8'), readerRequest, 'タブの最新の要求は、前の読み上げのまま');
-  } finally {
-    reader.release();
-    try {
-      await newer.promise;
-    } finally {
-      newerQueue.release();
-    }
+        reader.release();
+        assert.equal(await newer.promise, true, '読まずに終わらない');
+        const state = h.readState(workDir);
+        assert.equal(state.session, state.requestId, 'どのタブとも違うセッションとして取る');
+        assert.equal(fs.readFileSync(latest, 'utf8'), readerRequest, 'タブの最新の要求は、前の読み上げのまま');
+      } finally {
+        reader.release();
+        try {
+          await newer.promise;
+        } finally {
+          newerQueue.release();
+        }
+      }
+    });
   }
 });
 
