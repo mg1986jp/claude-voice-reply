@@ -33,8 +33,11 @@ const list = (overrides = {}) => ({
   engines: [aivis(), voicevox()],
   os: { state: 'ready', voices: [KYOKO, OTOYA] },
   hub: null,
+  lostVoice: null,
   ...overrides,
 });
+/** 選んでいた声がなくなったことの 1 行（係の scripts/voices/lost-voice.js が作る） */
+const LOST_LINE = 'Voice: 花 (ノーマル) was removed - switched to まお (ノーマル). Pick another.';
 
 /** 選んでいる声: まお／あまあま、Kyoko */
 const MAO_AMAAMA = { engine: 'aivisspeech', speakerUuid: 'u-mao', styleId: 12, speakerName: 'まお', styleName: 'あまあま' };
@@ -382,13 +385,21 @@ test('paneLayout と viewRows: キャラクターの一覧は名前の検索欄�
   assert.equal(L.paneLayout({ ...INITIAL, phase: 'saving' }, value, true).footer, 'Saving…');
 });
 
-test('paneLayout: 一覧の上の知らせ（読み込み中、係のエラー、オフ、絞り込んで何もない）', () => {
+test('paneLayout: 一覧の上の知らせ（読み込み中、係のエラー、選んでいた声がなくなった、オフ、絞り込んで何もない）', () => {
   // [説明, 状態, 一覧, 知らせ]
   const cases = [
     ['一覧がまだない', INITIAL, null, ['Loading…']],
     ['一覧がまだなく、係のエラーがある', { ...INITIAL, line: 'Voice list: x' }, null, ['Voice list: x']],
     ['オフ', INITIAL, list({ enabled: false }), ['Speech: off (turns on when you pick a voice)']],
     ['係のエラーとオフ', { ...INITIAL, line: 'Voice: y' }, list({ enabled: false }), ['Voice: y', 'Speech: off (turns on when you pick a voice)']],
+    ['選んでいた声がなくなった', INITIAL, list({ lostVoice: LOST_LINE }), [LOST_LINE]],
+    ['選んでいた声がなくなった（スタイルの一覧でも）', { ...INITIAL, view: stylesView() }, list({ lostVoice: LOST_LINE }), [LOST_LINE]],
+    [
+      '係のエラー、選んでいた声がなくなった、オフ',
+      { ...INITIAL, line: 'Voice: y' },
+      list({ enabled: false, lostVoice: LOST_LINE }),
+      ['Voice: y', LOST_LINE, 'Speech: off (turns on when you pick a voice)'],
+    ],
     ['絞り込んで何もない', { ...INITIAL, query: 'ない名前' }, list(), ['No matches']],
     ['空白だけの検索', { ...INITIAL, query: '  ' }, list({ engines: [], os: { state: 'ready', voices: [] } }), []],
     ['スタイルの一覧が空（スタイルの検索欄は空）', { ...INITIAL, query: 'ない名前', view: stylesView() }, list({ engines: [] }), []],
@@ -463,6 +474,7 @@ test('contentColumns: 一番広い行の桁数。一覧がなければキーの�
   const current = list({ current: { ...MAO_AMAAMA, styleId: 13 }, engines: [aivis({ speakers: [{ ...MAO, styles: [{ id: 13, name: 'え'.repeat(20) }] }] })] });
   assert.equal(L.contentColumns(INITIAL, current), 1 + 2 + (4 + 2 + 40 + 1) + 2 + 1, '選んでいる声のキャラクター（名前 (スタイル)）');
   assert.equal(L.contentColumns({ ...INITIAL, line: L.helperFailedLine('spawn node ENOENT') }, list()), 55, '上の知らせ');
+  assert.equal(L.contentColumns(INITIAL, list({ lostVoice: LOST_LINE })), 77, '選んでいた声がなくなった知らせ');
   assert.equal(L.contentColumns(INITIAL, list({ engines: [aivis({ engine: 'aivisspeech-nightly', state: 'not-installed', speakers: [] })] })), 3 + 50, 'エンジンの案内（字下げ 3 + 文）');
 });
 
@@ -485,14 +497,16 @@ test('parseAnswer と toList: 知っている答えだけを読み、読めな�
     { type: 'list', ...list() },
     { type: 'preview', voice: { engine: 'os', osVoice: 'Kyoko' }, result: 'finished' },
     { type: 'save', voice: KYOKO_CURRENT, notice: null, prompt: null },
+    { type: 'cleanup', kept: { names: ['花'], reason: 'reading', detail: null }, restartFailed: null },
     { type: 'done' },
     { type: 'error', request: null, message: 'x' },
   ];
   for (const answer of answers) assert.deepEqual(L.parseAnswer(JSON.stringify(answer)), answer, answer.type);
   for (const line of ['{', '5', 'null', '"text"', '{}', '[]', '{"type":"restart"}']) assert.equal(L.parseAnswer(line), null, line);
   assert.deepEqual(L.toList({ type: 'list', ...list(), extra: 1 }), list());
-  const { hub, ...older } = list();
-  assert.deepEqual(L.toList({ type: 'list', ...older }), { ...older, hub }, 'hub のない答え（前の版の係）は、hub を null にする');
+  assert.equal(L.toList({ type: 'list', ...list({ lostVoice: LOST_LINE }) }).lostVoice, LOST_LINE);
+  const { hub, lostVoice, ...older } = list();
+  assert.deepEqual(L.toList({ type: 'list', ...older }), { ...older, hub, lostVoice }, 'hub と lostVoice のない答え（前の版の係）は、どちらも null にする');
 });
 
 test('savedNotices: 決めた声を会話に出す行（「Voice: 名前」）と、読み上げをオンにしたときの知らせ', () => {
@@ -504,6 +518,36 @@ test('savedNotices: 決めた声を会話に出す行（「Voice: 名前」）�
     ['名前のない OS の声', { voice: { engine: 'os', osVoice: null }, notice: null }, ['Voice: ']],
   ];
   for (const [label, answer, lines] of cases) assert.deepEqual(L.savedNotices({ type: 'save', ...answer }), lines, label);
+});
+
+test('cleanupNotices: 前の声を消せなかったことと、エンジンを立ち上げ直せなかったことを会話に出す行。残した声の名前と、次にすることを書く', () => {
+  const kept = (reason, names, detail = null) => ({ kept: { names, reason, detail }, restartFailed: null });
+  const RESTART_LINE =
+    'Engine: could not restart AivisSpeech Engine - it did not come back up. It starts again on your next message; if not, run /voice-reply:setup status.';
+  const RETRY = 'Will retry next time you pick a voice.';
+  // [説明, cleanup の答え, 行]
+  const cases = [
+    [
+      'エンジンに聞けなかった',
+      kept('unchecked', [], 'AivisSpeech Engine is not ready on this PC'),
+      [`Old voices: could not check - AivisSpeech Engine is not ready on this PC. ${RETRY}`],
+    ],
+    ['決めた声で読めない', kept('unconfirmed', ['花', '空']), [`Old voices: kept 花, 空 - could not confirm that the new voice works. ${RETRY}`]],
+    ['読み上げが終わらない', kept('reading', ['花']), [`Old voices: kept 花 - another reply is still being read. ${RETRY}`]],
+    [
+      'エンジンが消さなかった（わけの終わりの句点は外す）',
+      kept('failed', ['花'], 'engine returned HTTP 400: デフォルトモデルはアンインストールできません。'),
+      [`Old voices: could not remove 花 - engine returned HTTP 400: デフォルトモデルはアンインストールできません. ${RETRY}`],
+    ],
+    ['英語のわけの終わりのピリオドも外す', kept('failed', ['花'], 'Not allowed.'), [`Old voices: could not remove 花 - Not allowed. ${RETRY}`]],
+    ['立ち上げ直せなかった', { kept: null, restartFailed: 'AivisSpeech Engine' }, [RESTART_LINE]],
+    [
+      'どちらも（1 行ずつ別の知らせにする）',
+      { ...kept('reading', ['花']), restartFailed: 'AivisSpeech Engine' },
+      [`Old voices: kept 花 - another reply is still being read. ${RETRY}`, RESTART_LINE],
+    ],
+  ];
+  for (const [label, answer, lines] of cases) assert.deepEqual(L.cleanupNotices({ type: 'cleanup', ...answer }), lines, label);
 });
 
 test('errorLine、notPlacedLine、helperFailedLine、HELPER_STOPPED_LINE: 画面に出す 1 行', () => {
