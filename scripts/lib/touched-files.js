@@ -2,7 +2,7 @@
  * 返事で触ったファイルの書き留めと、その返事の作業の場所
  *
  * PostToolUse フック（record-touched-file.js）が、Claude が読んだり直したりしたファイルのパスを、タブ（セッション）ごとの
- * touched-<タブ> に1行ずつ書き足す。Stop フック（speak.js）が replyPlace() で取り出して、その返事の作業の場所を決める。
+ * touched-<タブ> に、直したか読んだかを付けて1行ずつ書き足す。Stop フック（speak.js）が replyPlace() で取り出して、その返事の作業の場所を決める。
  *   取り出すときは、名前を変えてから読んで消す。名前を変えたあとに書き足された分は新しい touched-<タブ> に入り、次の返事の分になる
  *   場所が分かった返事では、その読み方を place-<タブ> に書いておき、場所が分からない返事（ファイルを触らない返事など）で使う。
  *   使ったときも、place-<タブ> の時刻を新しくする（片付けまでの時間を「最後に使ってから」数え、ファイルを触らずに話すだけのタブでも、
@@ -15,8 +15,8 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { workPlaces, systemPlaceEnv } = require('./work-place');
-const { readPlace, joinPlaces } = require('./place-reading');
+const { workPlace, systemPlaceEnv } = require('./work-place');
+const { readPlace } = require('./place-reading');
 
 /**
  * これより長く更新されていない書き留めと「最後に分かった場所」は片付ける（lib/speech-queue.js のタブごとの一時ファイルと同じ）。
@@ -39,13 +39,34 @@ function placePath(workDir, sessionId) {
   return path.join(workDir, `place-${sessionHash(sessionId)}`);
 }
 
-/** 触ったファイルのパスを書き足す。1行に1つ、JSON の文字列で書く（パスの中の改行で行が割れないため） */
-function recordTouchedFile(workDir, sessionId, file) {
+/**
+ * 触ったファイルを書き足す。1行に1つ、JSON で書く（パスの中の改行で行が割れないため）
+ * @param {boolean} edited 直したか（false なら、読んだだけ）
+ */
+function recordTouchedFile(workDir, sessionId, file, edited) {
   fs.mkdirSync(workDir, { recursive: true });
-  fs.appendFileSync(touchedPath(workDir, sessionId), `${JSON.stringify(file)}\n`);
+  fs.appendFileSync(touchedPath(workDir, sessionId), `${JSON.stringify({ file, edited })}\n`);
 }
 
-/** 書き留めたパスを、書いた順に取り出す（取り出した分は消す）。書き留めがなければ空の並び。読めない形の行は飛ばす */
+/**
+ * 書き留めの1行を { file, edited } にする。読めない形の行は null。
+ * 0.12.1 までは、パスだけを JSON の文字列で書いていた。直したか読んだかは分からないので、読んだものとして扱う
+ */
+function parseTouchedLine(line) {
+  let entry;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (typeof entry === 'string') return { file: entry, edited: false };
+  return typeof entry?.file === 'string' ? { file: entry.file, edited: entry.edited === true } : null;
+}
+
+/**
+ * 書き留めたファイルを、書いた順に取り出す（取り出した分は消す）。書き留めがなければ空の並び。読めない形の行は飛ばす
+ * @returns {{ file: string, edited: boolean }[]}
+ */
 function takeTouchedFiles(workDir, sessionId) {
   const taking = `${touchedPath(workDir, sessionId)}.${process.pid}`;
   try {
@@ -56,14 +77,7 @@ function takeTouchedFiles(workDir, sessionId) {
   }
   const text = fs.readFileSync(taking, 'utf8');
   fs.rmSync(taking, { force: true });
-  return text.split('\n').flatMap((line) => {
-    try {
-      const file = JSON.parse(line);
-      return typeof file === 'string' ? [file] : [];
-    } catch {
-      return [];
-    }
-  });
+  return text.split('\n').map(parseTouchedLine).filter((entry) => entry !== null);
 }
 
 /** 場所の読み方を書いておく。一時ファイルに書いてから置き換えるので、途中の状態は読まれない */
@@ -93,16 +107,17 @@ function useLastPlace(workDir, sessionId) {
 }
 
 /**
- * その返事の作業の場所の読み方（触った順に「と」でつないだもの）。
+ * その返事の作業の場所の読み方（1つだけ選んだ場所の、最後のフォルダの名前）。
  * その返事で場所が分からないときは、そのタブで最後に分かった場所（使ったら、その時刻を新しくする）。
  * それもないときや、途中で失敗したときは空文字（場所を読まない）
- * @param {() => object} makeEnv lib/work-place.js の workPlaces() に渡す env を作る。テストで差し替える
+ * @param {() => object} makeEnv lib/work-place.js の workPlace() に渡す env を作る。テストで差し替える
  */
 function replyPlace(workDir, sessionId, makeEnv = systemPlaceEnv) {
   try {
     const files = takeTouchedFiles(workDir, sessionId);
     const env = makeEnv();
-    const place = joinPlaces(workPlaces(files, env).map((p) => readPlace(p.dir, env)));
+    const dir = workPlace(files, env);
+    const place = dir === null ? '' : readPlace(dir, env);
     if (place === '') return useLastPlace(workDir, sessionId);
     saveLastPlace(workDir, sessionId, place);
     return place;

@@ -41,7 +41,7 @@ function parseAiName(value) {
  *   場所だけ          「（場所）の作業です。」
  *   どちらもない      空文字（何も付けない）
  * @param {unknown} aiName AI_NAME の値
- * @param {string} place   場所の読み方（lib/place-reading.js の joinPlaces() の結果）。分からないときは空文字
+ * @param {string} place   場所の読み方（lib/touched-files.js の replyPlace() の結果）。分からないときは空文字
  */
 function buildGreeting(aiName, place = '') {
   const name = parseAiName(aiName);
