@@ -15,7 +15,6 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { performance } = require('node:perf_hooks');
 const h = require('./helpers');
 const aivishub = require('./fixtures/fake-aivishub');
 const { startFakeEngine, ...fakeEngine } = require('./fixtures/fake-engine');
@@ -75,16 +74,6 @@ async function setUp(t, { details = DETAILS, hubPlan = {}, enginePlan = {}, inst
   ctx.run = (options = {}) =>
     installHubModel({ uuid: UUID, styleIndex: 0, engine: ENGINE, env: {}, dataDir, onProgress: (step) => ctx.progress.push(step), ...options });
   return ctx;
-}
-
-/**
- * condition() が true になるまで、setImmediate で待つ（t.mock.timers で setTimeout を止めているとき用）。
- * 待つ上限は、回数ではなく本物の時間で数える（偽のサーバーへの要求が遅れても、届くまで待つため）
- */
-async function waitWithMockedTimers(condition, label) {
-  const end = performance.now() + 10 * 1000;
-  while (!condition() && performance.now() < end) await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(condition(), `timed out: ${label}`);
 }
 
 /**
@@ -311,7 +300,7 @@ test('installHubModel: 声の情報を取るときに、つながらない、15 
   for (const [label, answer] of cases) {
     const slow = await setUp(t, { hubPlan: { [DETAILS_PATH]: answer } });
     const running = h.track(slow.run());
-    await waitWithMockedTimers(() => slow.hubRequests().length === 1, `${label}: 問い合わせる`);
+    await h.waitWithMockedTimers(() => slow.hubRequests().length === 1, `${label}: 問い合わせる`);
     t.mock.timers.tick(15 * 1000 - 1);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(running.settled, false, `${label}: 15 秒までは待つ`);
@@ -371,7 +360,7 @@ test('installHubModel: DL の途中で 60 秒のあいだ何も届かなけれ�
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const ctx = await setUp(t, { hubPlan: { [FILE_PATH]: aivishub.hold } });
   const running = ctx.run();
-  await waitWithMockedTimers(() => ctx.hubRequests().length === 3, 'DL し始める');
+  await h.waitWithMockedTimers(() => ctx.hubRequests().length === 3, 'DL し始める');
   t.mock.timers.tick(60 * 1000);
   assert.deepEqual(await running, failed('downloadTimeout', 'no data for 60s. Check your network and try again.'));
   assert.deepEqual(ctx.hubFiles(), []);

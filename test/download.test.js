@@ -52,12 +52,6 @@ async function setUp(t, { plan = {}, files = { '/file.bin': CONTENT } } = {}) {
   return ctx;
 }
 
-/** condition() が true になるまで、setImmediate で待つ（t.mock.timers で setTimeout を止めているとき用） */
-async function waitWithMockedTimers(condition, label) {
-  for (let i = 0; i < 100000 && !condition(); i += 1) await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(condition(), `timed out: ${label}`);
-}
-
 test('downloadFile: 落としたものを全部書き、sha256 を返す。届いたバイト数を onBytes に知らせる（渡さなくてもよい）。一度に書けなくても、残りを続けて書く', async (t) => {
   const ctx = await setUp(t);
   const received = [];
@@ -207,10 +201,10 @@ test('downloadFile: 60 秒のあいだ何も届かなければ stalled。答え�
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(running.settled, false, `${label}: ${step}`);
     };
-    await waitWithMockedTimers(() => ctx.requests().length === 1, `${label}: 問い合わせる`);
+    await h.waitWithMockedTimers(() => ctx.requests().length === 1, `${label}: 問い合わせる`);
     await almost('答えを 60 秒までは待つ');
     open();
-    await waitWithMockedTimers(() => received === bytes && ctx.requests().length === requests, `${label}: 届く`);
+    await h.waitWithMockedTimers(() => received === bytes && ctx.requests().length === requests, `${label}: 届く`);
     await almost('届いてから、また 60 秒までは待つ');
     t.mock.timers.tick(1);
     assert.deepEqual(await running.promise, { kind: 'stalled' }, label);
