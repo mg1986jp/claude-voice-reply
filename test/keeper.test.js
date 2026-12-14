@@ -37,6 +37,8 @@ const { logsToCheck } = require('../scripts/engines/installer');
 const { readRecord, writeRecord } = require('../scripts/engines/keeper-record');
 const { EngineKeeper, KeeperState, keeperMinutes } = require('../scripts/engines/keeper');
 const client = require('../scripts/engines/keeper-client');
+const { readVoice, writeVoice } = require('../scripts/lib/voice-settings');
+const { LostVoicePlace, takeLostVoiceLine } = require('../scripts/voices/lost-voice');
 
 const [AIVISSPEECH, VOICEVOX] = ENGINES;
 const ORIGIN = `http://127.0.0.1:${VOICEVOX.port}`;
@@ -300,6 +302,27 @@ test('入っているエンジンを、ポートが空いていれば起動し�
     readyAt: ctx.record().readyAt,
   });
   assert.equal(ctx.running.settled, false, '動いている間は、run() は終わらない');
+});
+
+test('起動したエンジンに、選んだ声も同じ話者もなければ、選んだ声を初期の声に戻して知らせを書き、初期の声を前もって読み込んで ready になる', async (t) => {
+  const speakers = [{ name: 'まお', speaker_uuid: 'fake-mao', styles: [{ name: 'ノーマル', id: AIVISSPEECH.voice.defaultStyleId, type: 'talk' }] }];
+  const ctx = await setUp(t, { engine: AIVISSPEECH, server: { speakers } });
+  writeVoice(ctx.dataDir, { engine: 'aivisspeech', speakerUuid: 'fake-hana', styleId: 31, speakerName: '花', styleName: 'ノーマル', osVoice: null });
+  ctx.start('S1');
+  await untilReady(ctx);
+  assert.deepEqual(readVoice(ctx.dataDir), {
+    engine: 'aivisspeech',
+    speakerUuid: 'fake-mao',
+    styleId: AIVISSPEECH.voice.defaultStyleId,
+    speakerName: 'まお',
+    styleName: 'ノーマル',
+    osVoice: null,
+  });
+  assert.equal(
+    takeLostVoiceLine(ctx.dataDir, LostVoicePlace.PICKER),
+    'Voice: 花 (ノーマル) was removed - switched to まお (ノーマル). Pick another.',
+  );
+  assert.deepEqual([...ctx.server.loaded], [String(AIVISSPEECH.voice.defaultStyleId)]);
 });
 
 test('stop を受けたら、エンジンを止めて待ち受けを閉じ、記録に止めた理由を書いて、run() を終える', async (t) => {

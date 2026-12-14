@@ -1,6 +1,6 @@
 /**
  * 選んだ声（scripts/lib/voice-settings.js）のテスト: current-voice.json の読み方と、setup の worker の書き方（上書きしない）と、
- * 声を選ぶ画面の書き方（置き換える）
+ * 声を選ぶ画面の書き方（置き換える）と、なくなった声を初期の声に戻すときの書き方（変わっていなければ置き換える）
  *   npm test
  *
  * worker と画面が同時に書くときは、画面の書き方（writeVoice()。別の名前に書いてから rename で置き換える。lib/voice-settings.js の
@@ -14,7 +14,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const h = require('./helpers');
-const { readVoice, hasVoiceFile, writeVoiceIfAbsent, writeVoice } = require('../scripts/lib/voice-settings');
+const { readVoice, hasVoiceFile, writeVoiceIfAbsent, writeVoice, writeVoiceIfSame } = require('../scripts/lib/voice-settings');
 
 const voiceFile = (dataDir) => path.join(dataDir, 'current-voice.json');
 /** writeVoiceIfAbsent() と writeVoice() が使う一時ファイル */
@@ -164,6 +164,29 @@ test('writeVoice() は、置き換えられないときは例外を投げ、curr
   restore();
   assert.deepEqual(readVoice(dataDir), asRead(ZUNDAMON), '前の声のまま');
   assert.deepEqual(fs.readdirSync(dataDir), ['current-voice.json'], '一時ファイルを残さない');
+});
+
+test('writeVoiceIfSame() は、選んだ声が、前に読んだもののままなら置き換えて true、ほかの声に変わっていたら、書かずに false を返す。置き換えられないときは例外を投げる', (t) => {
+  const restored = { ...CHOSEN, styleId: 888753760, styleName: 'ノーマル' };
+  // [説明, 今の current-voice.json, 前に読んだ声, 返す値, 書いたあとの選んだ声]
+  const cases = [
+    ['同じ声', CHOSEN, CHOSEN, true, restored],
+    ['ほかの声に変わった', ZUNDAMON, CHOSEN, false, asRead(ZUNDAMON)],
+    ['スタイルだけが変わった', { ...CHOSEN, styleId: 888753762 }, CHOSEN, false, { ...CHOSEN, styleId: 888753762 }],
+  ];
+  for (const [label, current, expected, result, after] of cases) {
+    const dataDir = h.makeWorkDir(t);
+    fs.writeFileSync(voiceFile(dataDir), JSON.stringify(current));
+    assert.equal(writeVoiceIfSame(dataDir, expected, restored), result, label);
+    assert.deepEqual(readVoice(dataDir), after, label);
+  }
+  const dataDir = h.makeWorkDir(t);
+  fs.writeFileSync(voiceFile(dataDir), JSON.stringify(CHOSEN));
+  const restore = h.hookFs('renameSync', { [voiceFile(dataDir)]: { other: h.throws('EPERM') } }, { argIndex: 1 });
+  t.after(restore);
+  assert.throws(() => writeVoiceIfSame(dataDir, CHOSEN, restored), { code: 'EPERM' });
+  restore();
+  assert.deepEqual(readVoice(dataDir), CHOSEN);
 });
 
 test('setup の worker と声を選ぶ画面が同時に書いても、どちらの順でも、画面で選んだ声が残る', (t) => {
