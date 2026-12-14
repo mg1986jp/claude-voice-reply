@@ -61,7 +61,7 @@ async function setUp(t, { installed = ALL, recorded = [OLD, UNUSED, NEW], loaded
   const steps = [];
   const engine = await startFakeEngine(t, { speakers, models: installed, plan });
   for (const { styleId } of loaded) engine.loaded.add(String(styleId));
-  const nameOfPath = { '/aivm_models': '一覧', ...Object.fromEntries(ALL.map(({ uuid, name }) => [uninstallPath(uuid), `消す ${name}`])) };
+  const nameOfPath = { '/aivm_models': '一覧', ...Object.fromEntries(installed.map(({ uuid, name }) => [uninstallPath(uuid), `消す ${name}`])) };
   // 要求が届いたときに、順に書き留める（届いた要求は、どれも名前が付いているはず）
   const push = engine.requests.push.bind(engine.requests);
   engine.requests.push = (request) => {
@@ -142,6 +142,26 @@ test('記録にあっても消さない声: 消す直前の current-voice.json �
   assert.deepEqual(await ctx.run({ waitForTurn }), { kept: null, otherLoaded: false });
   assert.deepEqual(remaining(ctx), ['前の声', '決めなかった声', '決めた声']);
   assert.deepEqual(ctx.recorded(), ['前の声', '決めなかった声', '決めた声'], '消していないので、記録に残す');
+});
+
+test('前の声を消している間に、ほかのタブの画面で次に消す声に決めたら、その声は飛ばして、残りの声を消す。飛ばした声は記録に残し、消せなかった声には数えない', async (t) => {
+  const last = voice('7', '最後に消す声');
+  // [説明, 前の声を消す要求への応え（HTTP の番号）, kept, 記録に残る声]
+  const cases = [
+    ['前の声は消せた', 204, null, ['決めなかった声', '決めた声']],
+    ['前の声は消せなかった', 500, kept([OLD], KeptReason.FAILED, 'engine returned HTTP 500'), ['前の声', '決めなかった声', '決めた声']],
+  ];
+  for (const [label, status, expected, left] of cases) {
+    const pickUnused = ({ res }) => {
+      ctx.current(chosenAs(UNUSED));
+      res.writeHead(status).end();
+    };
+    const ctx = await setUp(t, { installed: [...ALL, last], recorded: [OLD, UNUSED, last, NEW], plan: { [uninstallPath(OLD.uuid)]: { 1: pickUnused } } });
+    ctx.current(chosenAs(NEW));
+    assert.deepEqual(await ctx.run(), { kept: expected, otherLoaded: false }, label);
+    assert.deepEqual(ctx.steps, ['一覧', '確かめ', '順番を待つ', '消す 前の声', '消す 最後に消す声', '順番を返す'], label);
+    assert.deepEqual(ctx.recorded(), left, label);
+  }
 });
 
 test('記録にあってエンジンにない声は、消す声がなくても、記録から外す。記録とエンジンの UUID の、大文字と小文字の違いは区別しない', async (t) => {

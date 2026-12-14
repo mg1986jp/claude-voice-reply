@@ -18,7 +18,7 @@
  * 消すのは、入れた記録（hub/installed.json。hub/install-record.js）にある声のうち、次のどれでもないものだけ（入れたが決めなかった声も、ここで消える）。
  * まおとコハク、アプリで自分で入れた声は、記録にないので消さない。
  *   - 決めた声のモデル
- *   - 消す直前の current-voice.json の声のモデル（ほかのタブの画面で、そのあとに選んだ声を消さないため）
+ *   - 消す直前の current-voice.json の声のモデル（ほかのタブの画面で、そのあとに選んだ声を消さないため。1 つ消すたびに見直す）
  *   - エンジンの初期のモデル（is_default_model。エンジンが消させない）
  *
  * 流れ:
@@ -128,12 +128,14 @@ function keptVoices(voices, reason, detail = null) {
   return { names: voices.map((voice) => voice.name), reason, detail };
 }
 
-/** 流れの 6。消せなかった声があれば kept の形、なければ null */
-async function uninstallAll(engineUrl, dataDir, voices) {
+/** 流れの 6。oldVoices() は、今消してよい声を返す関数。消せなかった声があれば kept の形、なければ null */
+async function uninstallAll(engineUrl, dataDir, oldVoices) {
   const removed = [];
   const failed = [];
   let detail = null;
-  for (const voice of voices) {
+  for (const voice of oldVoices()) {
+    // 前の声を消している間に、ほかのタブの画面でこの声に決めていたら、消さない（使う声なので、消せなかった声にも数えない）
+    if (!oldVoices().includes(voice)) continue;
     try {
       await uninstall(engineUrl, voice.uuid);
       removed.push(voice.uuid);
@@ -166,7 +168,7 @@ async function removeOldVoices({ engine, env, dataDir, chosen, running, checkLoa
 
   const chosenModel = modelOf(models, engine, chosen);
   const otherLoaded = chosenModel !== undefined && models.some((model) => model.isLoaded && model !== chosenModel);
-  // 消す声。消す直前にも決め直すので、そのときの current-voice.json の声も除く
+  // 消す声。1 つ消す直前ごとに決め直すので、そのときの current-voice.json の声も除く
   const oldVoices = () => {
     const keep = [chosenModel, modelOf(models, engine, readVoice(dataDir))];
     const removable = new Set(models.filter((model) => !model.isDefault && !keep.includes(model)).map((model) => model.uuid));
@@ -180,7 +182,7 @@ async function removeOldVoices({ engine, env, dataDir, chosen, running, checkLoa
   const giveBackTurn = await waitForTurn();
   if (giveBackTurn === null) return { kept: keptVoices(targets, KeptReason.READING), otherLoaded };
   try {
-    return { kept: await uninstallAll(engineUrl, dataDir, oldVoices()), otherLoaded };
+    return { kept: await uninstallAll(engineUrl, dataDir, oldVoices), otherLoaded };
   } finally {
     giveBackTurn();
   }
