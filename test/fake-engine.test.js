@@ -1,6 +1,7 @@
 /**
  * テストの偽のエンジン（test/fixtures/fake-engine.js）のテスト: OS が選んだポートが、エンジンの表のポートなら選び直し、表の外なら
- * そのまま使うこと（表のポートで待ち受けると、test/fixtures/no-real-engine.js が、偽のエンジンへのつなぎまで止めるため）
+ * そのまま使うこと（表のポートで待ち受けると、test/fixtures/no-real-engine.js が、偽のエンジンへのつなぎまで止めるため）と、
+ * 声のモデルの一覧と、消す要求の応え（本物の AivisSpeech Engine 1.3.1 と同じ形。scripts/hub/old-voices.js の頭の説明）
  *   npm test
  *
  * OS が表のポートを選ぶのは、まれにしか起きないので、enginePorts を差し替えて、表のポートを引いた場合を起こす（engine-ports.js の
@@ -12,7 +13,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { ENGINES } = require('../scripts/engines/catalog');
-const { startFakeEngine } = require('./fixtures/fake-engine');
+const { startFakeEngine, uninstallPath } = require('./fixtures/fake-engine');
 const { ENGINE_PORTS, firstPickIsEnginePort, noPickIsEnginePort } = require('./fixtures/engine-ports');
 
 /** URL のポート（数） */
@@ -42,4 +43,24 @@ test('偽のエンジンは、OS が選んだポートが表の外なら、選�
   const enginePorts = noPickIsEnginePort();
   const engine = await startFakeEngine(t, { enginePorts });
   assert.deepEqual(enginePorts.seen, [portOf(engine.url)]);
+});
+
+test('偽のエンジンは、入っているモデルと、読み込んであるかを返し、消す要求で、そのモデルと話者を消す（入っていなければ 404）', async (t) => {
+  const speakers = [
+    { name: 'まお', speaker_uuid: 'sp-mao', styles: [{ name: 'ノーマル', id: 1 }] },
+    { name: '花', speaker_uuid: 'sp-hana', styles: [{ name: 'ノーマル', id: 2 }, { name: 'ささやき', id: 3 }] },
+  ];
+  const models = [{ uuid: 'm-mao', speakerUuid: 'sp-mao', isDefault: true }, { uuid: 'm-hana', speakerUuid: 'sp-hana' }];
+  const engine = await startFakeEngine(t, { speakers, models });
+  const list = async () => (await fetch(`${engine.url}/aivm_models`)).json();
+  const infoOf = (speakerUuid, isLoaded, isDefault) => ({ is_loaded: isLoaded, is_default_model: isDefault, speakers: [{ speaker: { speaker_uuid: speakerUuid } }] });
+  await fetch(`${engine.url}/initialize_speaker?speaker=3`, { method: 'POST' });
+  assert.deepEqual(await list(), { 'm-mao': infoOf('sp-mao', false, true), 'm-hana': infoOf('sp-hana', true, false) });
+
+  const uninstall = async () => (await fetch(`${engine.url}${uninstallPath('m-hana')}`, { method: 'DELETE' })).status;
+  assert.deepEqual([await uninstall(), await uninstall()], [204, 404], '2 回目は、もう入っていない');
+  assert.deepEqual(await list(), { 'm-mao': infoOf('sp-mao', false, true) });
+  assert.deepEqual(await (await fetch(`${engine.url}/speakers`)).json(), [speakers[0]]);
+  assert.deepEqual(engine.models, [models[0]]);
+  assert.deepEqual(engine.requests.at(1), { method: 'GET', path: '/aivm_models', n: 1, speaker: null, text: null, query: null });
 });
