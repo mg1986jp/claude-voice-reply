@@ -1,5 +1,5 @@
 /**
- * PostToolUse フック（scripts/record-touched-file.js）を実際に起動するテスト: 読んだり直したりしたファイルのパスだけを書き留める
+ * PostToolUse フック（scripts/record-touched-file.js）を実際に起動するテスト: 読んだり直したりしたファイルのパスと、直したか読んだかだけを書き留める
  *   npm test
  *
  * OS は test/fixtures/platform.js で決める（どの OS でも、Mac・Windows・それ以外のふるまいを確かめるため）。
@@ -31,20 +31,20 @@ function runRecord(dataDir, input, { platform = 'darwin', extraEnv = {} } = {}) 
 const hookInput = (toolName, toolInput, extra = {}) =>
   JSON.stringify({ session_id: 'tab-A', hook_event_name: 'PostToolUse', tool_name: toolName, tool_input: toolInput, ...extra });
 
-test('読み上げが動く OS（Mac・Windows）では、Read・Edit・Write は file_path を、NotebookEdit は notebook_path を書き留める', (t) => {
-  // [説明, OS, フックの入力, 書き留めたパス]
+test('読み上げが動く OS（Mac・Windows）では、Read・Edit・Write は file_path を、NotebookEdit は notebook_path を書き留める。Edit・Write・NotebookEdit は「直した」、Read は「読んだ」とする', (t) => {
+  // [説明, OS, フックの入力, 書き留めたもの]
   const cases = [
-    ['Edit（Mac の形のパス）', 'darwin', hookInput('Edit', { file_path: '/Users/taro/_projects/app/a.js', old_string: 'a', new_string: 'b' }), ['/Users/taro/_projects/app/a.js']],
-    ['Read（Windows の形のパス）', 'win32', hookInput('Read', { file_path: 'C:\\Users\\taro\\notes\\a.md' }), ['C:\\Users\\taro\\notes\\a.md']],
-    ['Write', 'win32', hookInput('Write', { file_path: 'G:\\マイドライブ\\メモ.md', content: '中身は書き留めない' }), ['G:\\マイドライブ\\メモ.md']],
-    ['NotebookEdit は notebook_path', 'darwin', hookInput('NotebookEdit', { notebook_path: '/Users/taro/nb/a.ipynb', new_source: 'x' }), ['/Users/taro/nb/a.ipynb']],
+    ['Edit は直した（Mac の形のパス）', 'darwin', hookInput('Edit', { file_path: '/Users/taro/_projects/app/a.js', old_string: 'a', new_string: 'b' }), { file: '/Users/taro/_projects/app/a.js', edited: true }],
+    ['Read は読んだ（Windows の形のパス）', 'win32', hookInput('Read', { file_path: 'C:\\Users\\taro\\notes\\a.md' }), { file: 'C:\\Users\\taro\\notes\\a.md', edited: false }],
+    ['Write は直した', 'win32', hookInput('Write', { file_path: 'G:\\マイドライブ\\メモ.md', content: '中身は書き留めない' }), { file: 'G:\\マイドライブ\\メモ.md', edited: true }],
+    ['NotebookEdit は直した（notebook_path）', 'darwin', hookInput('NotebookEdit', { notebook_path: '/Users/taro/nb/a.ipynb', new_source: 'x' }), { file: '/Users/taro/nb/a.ipynb', edited: true }],
   ];
   for (const [label, platform, input, expected] of cases) {
     const dataDir = h.makeWorkDir(t);
     const result = runRecord(dataDir, input, { platform });
     assert.equal(result.status, 0, label);
     assert.equal(result.stderr, '', label);
-    assert.deepEqual(takeTouchedFiles(path.join(dataDir, 'tmp'), 'tab-A'), expected, label);
+    assert.deepEqual(takeTouchedFiles(path.join(dataDir, 'tmp'), 'tab-A'), [expected], label);
   }
 });
 
@@ -52,7 +52,10 @@ test('続けて書き留めると、書いた順に並ぶ', (t) => {
   const dataDir = h.makeWorkDir(t);
   runRecord(dataDir, hookInput('Read', { file_path: '/Users/taro/a.md' }));
   runRecord(dataDir, hookInput('Edit', { file_path: '/Users/taro/b.md' }));
-  assert.deepEqual(takeTouchedFiles(path.join(dataDir, 'tmp'), 'tab-A'), ['/Users/taro/a.md', '/Users/taro/b.md']);
+  assert.deepEqual(takeTouchedFiles(path.join(dataDir, 'tmp'), 'tab-A'), [
+    { file: '/Users/taro/a.md', edited: false },
+    { file: '/Users/taro/b.md', edited: true },
+  ]);
 });
 
 test('オフのとき、読み上げが動かない OS、データフォルダがないとき、入力にタブやパスがないときは、何も書き留めない', (t) => {

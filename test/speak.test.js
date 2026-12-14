@@ -341,7 +341,7 @@ test('AI_NAME に名前があれば、声に渡す文章の頭で「はい、（
  * ホームが git のリポジトリだと、場所がホームになって数えないため、作業の場所のテストは落ちる
  */
 const PLACE_FILE = path.join(os.homedir(), 'voice-reply-test-place', 'notes', 'a.md');
-const PLACE_READING = 'voice reply test place、notes';
+const PLACE_READING = 'notes';
 
 test('その返事で触ったファイルから作業の場所を決め、名乗りに続けて「（場所）の作業です。」と読む。書き留めは取り出して消し、場所は覚えておく', async (t) => {
   // [説明, 環境変数, 声に渡る文章]
@@ -351,7 +351,7 @@ test('その返事で触ったファイルから作業の場所を決め、名�
   ];
   for (const [label, nameEnv, expected] of cases) {
     const env = setup(t);
-    recordTouchedFile(env.workDir, 'tab-A', PLACE_FILE);
+    recordTouchedFile(env.workDir, 'tab-A', PLACE_FILE, true);
     const reading = runSpeak(env, 'tab-A', '要約です。', 0, nameEnv);
     assert.equal(await reading.exited, 0, label);
     assert.equal(content(env.voiceDir, reading.pid, 'started'), expected, label);
@@ -362,7 +362,7 @@ test('その返事で触ったファイルから作業の場所を決め、名�
 
 test('ファイルを触らない返事では、そのタブで最後に分かった場所を読み、ほかのタブの場所は使わない', async (t) => {
   const env = setup(t);
-  recordTouchedFile(env.workDir, 'tab-A', PLACE_FILE);
+  recordTouchedFile(env.workDir, 'tab-A', PLACE_FILE, true);
   // [説明, タブ, 声に渡る文章]。順に読ませる
   const cases = [
     ['ファイルを触った返事', 'tab-A', `はい、テストです。${PLACE_READING}の作業です。\n\n要約です。`],
@@ -391,7 +391,7 @@ test('ファイルを触らずに話すだけのタブでは、最後に分か�
 
 test('読む文章がない返事でも、書き留めは取り出して場所を覚え、次の返事で使う（次の返事の書き留めに混ざらない）', async (t) => {
   const env = setup(t);
-  recordTouchedFile(env.workDir, 'tab-A', PLACE_FILE);
+  recordTouchedFile(env.workDir, 'tab-A', PLACE_FILE, true);
   const silent = startSpeak(env, JSON.stringify({ session_id: 'tab-A', last_assistant_message: '<speak></speak>' }));
   assert.equal(await silent.exited, 0);
   assert.equal(has(env.voiceDir, silent.pid, 'started'), false, '読まない');

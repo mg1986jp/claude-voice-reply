@@ -8,7 +8,8 @@
  * </speak> の後ろの文章は読まない。タグがなければ、全文からタグの文字と Markdown を除去して読む（lib/text.js を参照）。
  * 環境変数 AI_NAME に名前があれば、頭で「はい、（名前）です。」と名乗る（どの PC の Claude の返事かを聞き分けるため。lib/ai-name.js を参照）。
  * 作業の場所が分かれば、続けて「（場所）の作業です。」と読む（どの作業の返事かを聞き分けるため）。場所は、その返事で Claude が
- * 読んだり直したりしたファイル（PostToolUse フックの record-touched-file.js が書き留めたもの）から決める（lib/touched-files.js を参照）。
+ * 読んだり直したりしたファイル（PostToolUse フックの record-touched-file.js が書き留めたもの）から 1 つだけ選び、最後のフォルダの名前だけを
+ * 読む（lib/touched-files.js を参照）。
  * 場所を決められないときや失敗したときは、場所を読まずに、そのまま読み上げる。
  *
  * 排他制御:
@@ -42,8 +43,8 @@
  *   lib/text.js          読む文章を作る（OS 非依存）
  *   lib/ai-name.js       頭で名乗る文（AI_NAME の名前と、作業の場所）を組み立てる（OS 非依存）
  *   lib/touched-files.js 触ったファイルの書き留めを取り出し、その返事の作業の場所を決める（OS 非依存）
- *   lib/work-place.js    触ったファイルから作業の場所を決める（OS 非依存）
- *   lib/place-reading.js 作業の場所を読む文字に直す（OS 非依存）
+ *   lib/work-place.js    触ったファイルから作業の場所を 1 つ決める（OS 非依存）
+ *   lib/place-reading.js 作業の場所を読む文字（最後のフォルダの名前）に直す（OS 非依存）
  *   lib/speech-queue.js  mkdir ベースの排他制御（OS 非依存）
  *   lib/speech-limit.js  読み上げの時間の上限と、そのタイマー、止めるときの時間の決まり（OS 非依存）
  *   lib/sentences.js     読む文章を文に分ける（OS 非依存。エンジンの声が使う）

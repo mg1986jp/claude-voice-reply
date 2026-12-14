@@ -3,7 +3,8 @@
  * PostToolUse フック: Claude が読んだり直したりしたファイルを書き留める（読み上げの頭で、作業の場所を名乗るため）
  *
  * hooks/hooks.json で PostToolUse に async: true で登録し、matcher で Read・Edit・Write・NotebookEdit だけに絞る。
- * 書き留めるのはファイルのパスだけ（Read・Edit・Write は file_path、NotebookEdit は notebook_path）。中身は書き留めない。
+ * 書き留めるのは、ファイルのパス（Read・Edit・Write は file_path、NotebookEdit は notebook_path）と、直したか読んだかだけ。中身は書き留めない。
+ * 直したファイルがいちばん多い場所を、作業の場所に選ぶため（lib/work-place.js を参照）。
  * 探しただけ（Glob・Grep）や、移動しただけ（Bash の cd）は数えない。
  * 場所を決めるのは、返事が終わったときの Stop フック（speak.js。lib/touched-files.js を参照）。
  *
@@ -18,6 +19,9 @@ const { isEnabled } = require('./lib/state');
 const { recordTouchedFile } = require('./lib/touched-files');
 const { getOsVoice } = require('./voices');
 
+/** ファイルの中身を書き換えるツール（Write は、新しく作るときも）。これで扱ったファイルを「直した」、ほか（Read）を「読んだ」とする */
+const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
+
 function main() {
   const dataDir = getDataDir();
   if (!dataDir || !isEnabled(dataDir) || !getOsVoice()) return;
@@ -25,7 +29,7 @@ function main() {
   const sessionId = input?.session_id;
   const file = input?.tool_input?.file_path ?? input?.tool_input?.notebook_path;
   if (typeof sessionId !== 'string' || typeof file !== 'string' || file === '') return;
-  recordTouchedFile(getWorkDir(dataDir), sessionId, file);
+  recordTouchedFile(getWorkDir(dataDir), sessionId, file, EDIT_TOOLS.includes(input.tool_name));
 }
 
 try {
