@@ -287,6 +287,26 @@ test('inFlight(key) は、その声の段を進めている途中なら、その
   assert.equal(ctx.prefetcher.inFlight('voicevox:2'), null, '用意できなかったときも、終わったら null');
 });
 
+test('settled() は、進めている途中の段が、どのエンジンのものも終わったら resolve する（失敗しても reject しない）。途中の段がなければ、すぐに resolve する', async (t) => {
+  const ctx = setUp(t);
+  await ctx.prefetcher.settled();
+  ctx.prefetcher.setNearby([ctx.item('voicevox', 1), ctx.item('aivisspeech', 1)]);
+  await ctx.tick(PREFETCH_DELAY_MS);
+  ctx.prefetcher.close();
+  let done = false;
+  ctx.prefetcher.settled().then(() => {
+    done = true;
+  });
+  await ctx.fail('voicevox:1', 'canPlayAtOnce');
+  assert.equal(done, false, 'もう 1 つのエンジンの段が終わっていない');
+  await ctx.answer('aivisspeech:1', 'canPlayAtOnce', false);
+  assert.equal(done, false);
+  await ctx.answer('aivisspeech:1', 'isLoaded', false);
+  await ctx.answer('aivisspeech:1', 'preload', true);
+  assert.equal(done, true);
+  assert.deepEqual(ctx.pending(), [], '閉じたので、次の段は始めない');
+});
+
 test('EngineActivity: begin() の数だけ end() されたら空き（idle）になり、空いたときに、登録したものを呼ぶ。end() を多く呼んでも、数は 0 より減らない', () => {
   const activity = new EngineActivity();
   const idled = [];

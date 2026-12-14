@@ -4,7 +4,7 @@
  *
  * 係は、画面と同じく、子プロセスとして起動し、標準入力に 1 行の JSON で命令を書き、標準出力の答えを読む。
  * 本物の見張り役、エンジン、OS の声、音は使わない（test/fixtures/picker-env.js）。
- * - 見張り役を起動する startEngines() と、エンジンを止める keepOnly() は、偽物にして、渡されたものを記録に書く
+ * - 見張り役を起動する startEngines()、エンジンを止める keepOnly()、立ち上げ直す restartEngine() は、偽物にして、渡されたものを記録に書く
  * - エンジンの声は、このテストの中で動く偽のエンジン（test/fixtures/fake-engine.js）が答える（エンジンの初期の URL への要求を、偽のエンジンに向ける）
  * - OS の声は偽の say、音は偽の osascript（どの OS でも、Mac として動かす）。m4a を鳴らせるかを聞くテストだけ、再生のプロセスを Windows の鳴らし方にする
  *
@@ -20,7 +20,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { performance } = require('node:perf_hooks');
 const h = require('./helpers');
-const { startFakeEngine, fail, json, hold } = require('./fixtures/fake-engine');
+const { startFakeEngine, uninstallPath, fail, json, hold } = require('./fixtures/fake-engine');
 const aivishub = require('./fixtures/fake-aivishub');
 const { findEngine } = require('../scripts/engines/catalog');
 const { SpeechQueue } = require('../scripts/lib/speech-queue');
@@ -83,9 +83,9 @@ async function until(condition, label, timeoutMs = 10 * 1000) {
  *   current(voice)  選んだ声（current-voice.json）を置く
  *   disable()       読み上げをオフにする
  */
-async function setUp(t, { aivisPlan = {}, voicevoxPlan = {}, aivisSpeakers = AIVIS_SPEAKERS, aivisInstalls = [] } = {}) {
+async function setUp(t, { aivisPlan = {}, voicevoxPlan = {}, aivisSpeakers = AIVIS_SPEAKERS, aivisInstalls = [], aivisModels = [] } = {}) {
   const dataDir = h.makeWorkDir(t);
-  const aivis = await startFakeEngine(t, { speakers: aivisSpeakers, plan: aivisPlan, installs: aivisInstalls });
+  const aivis = await startFakeEngine(t, { speakers: aivisSpeakers, plan: aivisPlan, installs: aivisInstalls, models: aivisModels });
   const voicevox = await startFakeEngine(t, { speakers: VOICEVOX_SPEAKERS, plan: voicevoxPlan });
   const ctx = {
     dataDir,
@@ -241,6 +241,7 @@ test('list は、声の一覧を返す。1 回目に表のエンジンを表の�
     ],
     os: { state: 'loading', voices: [] },
     hub: null,
+    lostVoice: null,
   }, '1 回目は、すぐに答える（起動している途中、一覧を取っている途中）。voice の形では、AivisHub の声は null');
   assert.deepEqual(list, {
     type: 'list',
@@ -252,6 +253,7 @@ test('list は、声の一覧を返す。1 回目に表のエンジンを表の�
     ],
     os: { state: 'ready', voices: OS_LISTED },
     hub: null,
+    lostVoice: null,
   });
   assert.equal(picker.ofType('list').length, 4, '1 回目と、2 つのエンジンと、OS の声の一覧が取れたとき');
   // OS の声の試し聞きを、先に WAV に書いておく
@@ -642,6 +644,299 @@ test('save で書けないときは、error で答えて、画面を開いたま
   assert.equal(await closePicker(picker), 0);
   assert.deepEqual(picker.ofType('save'), []);
   assert.deepEqual(ctx.events('keepOnly').map(({ reason }) => reason), [CLOSE_REASON], '閉じたときに 1 回だけ止める');
+});
+
+// ---- 声を決めたあとの片付け（前に入れた AivisHub の声を消す、エンジンを立ち上げ直す） ----
+
+/** このプラグインで入れた AivisHub の声（花は前に選んでいた声、空は入れたが選ばなかった声、海はこれから決める声） */
+const hubVoice = (digit, name, styleId) => ({ uuid: `${digit.repeat(8)}-0000-4000-8000-000000000000`, speakerUuid: `fake-${digit}`, name, styleId });
+const HANA = hubVoice('1', '花', 101);
+const SORA = hubVoice('2', '空', 201);
+const UMI = hubVoice('3', '海', 301);
+const pick = ({ styleId }) => ({ engine: 'aivisspeech', styleId });
+const chosenAs = ({ speakerUuid, styleId, name }) => ({ engine: 'aivisspeech', speakerUuid, styleId, speakerName: name, styleName: 'ノーマル', osVoice: null });
+
+/** 片付けで起きたことの名前（test/fixtures/picker-env.js の出来事から） */
+const STEP_OF_PATH = {
+  '/initialize_speaker': '前もって読み込ませる',
+  '/aivm_models': 'モデルの一覧',
+  '/synthesis': '短い文を作る',
+  ...Object.fromEntries([HANA, SORA, UMI].map(({ uuid, name }) => [uninstallPath(uuid), `${name}を消す`])),
+};
+const STEP_OF_EVENT = {
+  request: (entry) => h.lookup(STEP_OF_PATH, entry.path, null),
+  keepOnly: () => 'ほかのエンジンを止める',
+  restartEngine: () => '立ち上げ直す',
+};
+/** 片付けで起きたことを、起きた順に */
+const cleanupSteps = (ctx) => ctx.log().map((entry) => h.lookup(STEP_OF_EVENT, entry.event, () => null)(entry)).filter((step) => step !== null);
+
+/**
+ * 前に AivisHub の声（花、空、海）を入れて、花を選んで読み上げたあとの用意をする（エンジンは、まおと花のモデルを読み込んである）。
+ * options は setUp() に渡す。返すものに足すもの:
+ *   recorded()   入れた記録（hub/installed.json）に残っている声の名前
+ *   installed()  エンジンに残っている、記録にあった声の名前
+ */
+async function setUpInstalled(t, options = {}) {
+  const voices = [HANA, SORA, UMI];
+  const ctx = await setUp(t, {
+    aivisSpeakers: [...AIVIS_SPEAKERS, ...voices.map(({ speakerUuid, name, styleId }) => ({ name, speaker_uuid: speakerUuid, styles: [{ name: 'ノーマル', id: styleId }] }))],
+    aivisModels: [{ uuid: 'fake-mao-model', speakerUuid: 'fake-mao', isDefault: true }, ...voices],
+    ...options,
+  });
+  for (const styleId of [MAO.styleId, HANA.styleId]) ctx.aivis.loaded.add(String(styleId));
+  const recordFile = path.join(ctx.dataDir, 'hub', 'installed.json');
+  fs.mkdirSync(path.dirname(recordFile));
+  fs.writeFileSync(recordFile, JSON.stringify({ format: 1, models: voices.map(({ uuid, name }) => ({ uuid, name, version: '1.0.0', installedAt: '2026-12-14T00:00:00.000Z' })) }));
+  ctx.current(chosenAs(HANA));
+  ctx.recorded = () => JSON.parse(fs.readFileSync(recordFile, 'utf8')).models.map(({ name }) => name);
+  ctx.installed = () => voices.filter(({ uuid }) => ctx.aivis.models.some((model) => model.uuid === uuid)).map(({ name }) => name);
+  return ctx;
+}
+
+/** 係を起動して声を決め、終わるまで待つ。一覧のあとに届いた答えを返す */
+async function saveAndFinish(t, ctx, voice, env = {}) {
+  const picker = startPicker(t, ctx, { env });
+  await listSettled(picker);
+  const lists = picker.answers.length;
+  picker.send({ type: 'save', voice });
+  await picker.answer((answer) => answer.type === 'done', 'done');
+  assert.equal(await picker.exited, 0);
+  return picker.answers.slice(lists);
+}
+
+test('声を決めたあとの片付け: 決めた声を前もって読み込ませ、読めると確かめてから、前に入れた声を消し、ほかのエンジンを止め、最後にエンジンを立ち上げ直す。うまくいったら cleanup は書かない', async (t) => {
+  const ctx = await setUpInstalled(t);
+  const answers = await saveAndFinish(t, ctx, pick(UMI));
+  assert.deepEqual(answers.map(({ type }) => type), ['save', 'done']);
+  assert.deepEqual(cleanupSteps(ctx), [
+    '前もって読み込ませる',
+    'モデルの一覧',
+    '短い文を作る',
+    '花を消す',
+    '空を消す',
+    'ほかのエンジンを止める',
+    '立ち上げ直す',
+  ]);
+  assert.deepEqual([ctx.installed(), ctx.recorded()], [['海'], ['海']]);
+  const [made] = ctx.aivis.requests.filter((request) => request.path === '/synthesis');
+  assert.equal(made.speaker, '301', '決めた声で確かめる');
+  assert.deepEqual(ctx.events('play'), [], '鳴らさない');
+  assert.deepEqual(ctx.events('restartEngine'), [
+    { event: 'restartEngine', engine: 'aivisspeech', reason: '声を選ぶ画面で声を決めたので、使わない声のモデルの分のメモリを空けるために立ち上げ直す' },
+  ]);
+  assert.equal(readVoice(ctx.dataDir).speakerName, '海');
+});
+
+test('片付けで、どの声に決めても、前に入れた声のうち決めた声でないものを消す。立ち上げ直すのは、このプラグインが起動したエンジンの声に決めて、ほかのモデルを読み込んであるときだけ', async (t) => {
+  // [説明, 決める声, startEngines() の結果, ほかのモデルを読み込んであるか, エンジンに残る声, 立ち上げ直す数]
+  const cases = [
+    ['AivisHub の声', pick(UMI), {}, true, ['海'], 1],
+    ['初めから入っている声', MAO, {}, true, [], 1],
+    ['決めた声のほかを読み込んでいない', pick(UMI), {}, false, ['海'], 0],
+    ['利用者が起動したエンジン', pick(UMI), { aivisspeech: 'running' }, true, ['海'], 0],
+    ['OS の声', KYOKO, {}, true, [], 0],
+    ['VOICEVOX ENGINE の声', ZUNDA, {}, true, [], 0],
+  ];
+  for (const [label, voice, starts, hasOthers, installed, restarts] of cases) {
+    const ctx = await setUpInstalled(t);
+    h.lookup({ false: () => ctx.aivis.loaded.clear() }, String(hasOthers), () => {})();
+    const answers = await saveAndFinish(t, ctx, voice, { FAKE_STARTS: JSON.stringify(starts) });
+    assert.deepEqual(answers.map(({ type }) => type), ['save', 'done'], label);
+    assert.deepEqual([ctx.installed(), ctx.recorded()], [installed, installed], label);
+    assert.equal(ctx.events('restartEngine').length, restarts, label);
+  }
+});
+
+test('前に入れた声がなくても、ほかのモデルを読み込んであれば、決めたあとに立ち上げ直す。立ち上げ直さない声に決めたときは、モデルの一覧も取らない', async (t) => {
+  // [説明, 決める声, 起きたこと]
+  const cases = [
+    ['AivisHub の声', pick(UMI), ['前もって読み込ませる', 'モデルの一覧', 'ほかのエンジンを止める', '立ち上げ直す']],
+    ['VOICEVOX ENGINE の声', ZUNDA, ['前もって読み込ませる', 'ほかのエンジンを止める']],
+    ['OS の声', KYOKO, ['ほかのエンジンを止める']],
+  ];
+  for (const [label, voice, steps] of cases) {
+    const ctx = await setUpInstalled(t);
+    fs.rmSync(path.join(ctx.dataDir, 'hub'), { recursive: true });
+    const answers = await saveAndFinish(t, ctx, voice);
+    assert.deepEqual(answers.map(({ type }) => type), ['save', 'done'], label);
+    assert.deepEqual(cleanupSteps(ctx), steps, label);
+    assert.deepEqual(ctx.installed(), ['花', '空', '海'], `${label}: 記録にない声は消さない`);
+  }
+});
+
+test('前の声を消せなかったときと、エンジンを立ち上げ直せなかったときは、save と done の間に cleanup を書く', async (t) => {
+  const refused = { aivisPlan: { [uninstallPath(HANA.uuid)]: { other: json(403, { detail: '無効化されています' }) } } };
+  const cannotSpeak = { aivisPlan: { '/synthesis': { other: fail(500) } } };
+  const FAILED = { names: ['花'], reason: 'failed', detail: 'engine returned HTTP 403: 無効化されています' };
+  const unconfirmed = (names) => ({ names, reason: 'unconfirmed', detail: null });
+  const notReady = { names: [], reason: 'unchecked', detail: 'AivisSpeech Engine is not ready on this PC' };
+  const ENGINE = 'AivisSpeech Engine';
+  // [説明, 用意（setUp() の options）, 決める声, 環境変数, cleanup の kept, cleanup の restartFailed, エンジンに残る声]
+  const cases = [
+    ['消せない', refused, pick(UMI), {}, FAILED, null, ['花', '海']],
+    ['立ち上げ直せない', {}, pick(UMI), { FAKE_RESTART: 'fail' }, null, ENGINE, ['海']],
+    ['どちらも', refused, pick(UMI), { FAKE_RESTART: 'fail' }, FAILED, ENGINE, ['花', '海']],
+    ['決めた声で読めない', cannotSpeak, pick(UMI), {}, unconfirmed(['花', '空']), null, ['花', '空', '海']],
+    ['決めた OS の声で読めない', {}, KYOKO, { FAKE_OS_RENDER: 'fail' }, unconfirmed(['花', '空', '海']), null, ['花', '空', '海']],
+    ['エンジンが動いていない', {}, KYOKO, { FAKE_STARTS: JSON.stringify({ aivisspeech: 'failed' }) }, notReady, null, ['花', '空', '海']],
+  ];
+  for (const [label, options, voice, env, kept, restartFailed, installed] of cases) {
+    const ctx = await setUpInstalled(t, options);
+    const answers = await saveAndFinish(t, ctx, voice, env);
+    assert.deepEqual(answers.map(({ type }) => type), ['save', 'cleanup', 'done'], label);
+    assert.deepEqual(answers[1], { type: 'cleanup', kept, restartFailed }, label);
+    assert.deepEqual([ctx.installed(), ctx.recorded()], [installed, installed], label);
+  }
+});
+
+test('声を決めずに閉じたとき（close、標準入力が閉じた）は、モデルの一覧を取らず、声を消さず、エンジンを立ち上げ直さない', async (t) => {
+  for (const finish of [(picker) => picker.send({ type: 'close' }), (picker) => picker.end()]) {
+    const ctx = await setUpInstalled(t);
+    const picker = startPicker(t, ctx);
+    await listSettled(picker);
+    finish(picker);
+    await picker.answer((answer) => answer.type === 'done', 'done');
+    assert.equal(await picker.exited, 0);
+    assert.deepEqual(cleanupSteps(ctx), ['ほかのエンジンを止める']);
+    assert.deepEqual([ctx.installed(), ctx.recorded(), picker.ofType('cleanup')], [['花', '空', '海'], ['花', '空', '海'], []]);
+  }
+});
+
+/** 同じタブ（S1）が読み上げている途中にする。返すもの: stops（止めるよう言われたわけ）、release()（読み終わる） */
+async function startReading(t, ctx) {
+  const reading = new SpeechQueue('S1', path.join(ctx.dataDir, 'tmp'));
+  assert.equal(await reading.acquire(), true);
+  const stops = [];
+  reading.startWatching((reason) => stops.push(reason));
+  t.after(() => reading.release());
+  return { stops, release: () => reading.release() };
+}
+
+test('前の声を消すのは、読み上げ（同じタブのものも）が終わってから。止めずに待ち、消している間は、ほかの読み上げを始めさせない。消し終えたら順番を返す', async (t) => {
+  const gate = gateWith(({ res }) => res.writeHead(204).end());
+  const ctx = await setUpInstalled(t, { aivisPlan: { [uninstallPath(HANA.uuid)]: { other: gate.answer } } });
+  const reading = await startReading(t, ctx);
+  // 待つ上限（60 秒）の 5 秒前まで時計を進めても、まだ待つ
+  const picker = startPicker(t, ctx, { env: { FAKE_CLOCK_AHEAD_MS: '55000' } });
+  await listSettled(picker);
+  picker.send({ type: 'save', voice: pick(UMI) });
+  await until(() => cleanupSteps(ctx).includes('短い文を作る'), '読めるかを確かめる');
+  await h.sleep(800);
+  assert.deepEqual([gate.received, reading.stops], [false, []], '読み終わるまで消さず、読み上げを止めない');
+  reading.release();
+  await until(() => gate.received, '消し始める');
+  const stateFile = path.join(ctx.dataDir, 'tmp', 'state');
+  const owner = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const { beatAt } = owner();
+  assert.equal(owner().session, `voice-picker-cleanup-${picker.child.pid}`);
+  await until(() => owner().beatAt > beatAt, '消している間、順番を持っていることを書き続ける');
+  gate.open();
+  await picker.answer((answer) => answer.type === 'done', 'done');
+  assert.equal(await picker.exited, 0);
+  assert.deepEqual(fs.readdirSync(path.join(ctx.dataDir, 'tmp')).filter((name) => ['lock', 'state'].includes(name)), [], '順番を返す');
+  assert.deepEqual(picker.ofType('cleanup'), []);
+});
+
+test('前の声を消している間に順番を失っても（生存の合図が途切れて、ほかのタブが取った）、消し終える。ほかのタブの順番は返さない', async (t) => {
+  const gate = gateWith(({ res }) => res.writeHead(204).end());
+  const ctx = await setUpInstalled(t, { aivisPlan: { [uninstallPath(HANA.uuid)]: { other: gate.answer } } });
+  const picker = startPicker(t, ctx);
+  await listSettled(picker);
+  picker.send({ type: 'save', voice: pick(UMI) });
+  await until(() => gate.received, '消し始める');
+  // ほかのタブが取った（持ち主の state を、ほかのタブのものに置き換える）。係が合図を書き直すのと重なって、戻されるか、置き換えられない
+  // （Windows）ことがあるので、係が気づくまで（合図を書き直す間隔は 500 ミリ秒）置き換え続ける
+  const stateFile = path.join(ctx.dataDir, 'tmp', 'state');
+  const other = { requestId: 'other', session: 'S2', beatAt: Date.now() };
+  const takeOver = () => {
+    try {
+      fs.writeFileSync(`${stateFile}.other`, JSON.stringify(other));
+      fs.renameSync(`${stateFile}.other`, stateFile);
+    } catch {
+      // 係が読んでいる途中。次に置き換える
+    }
+  };
+  const owner = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  for (const wait of Array(70).fill(10)) {
+    takeOver();
+    await h.sleep(wait);
+  }
+  await h.sleep(700);
+  assert.deepEqual(owner(), other, '取られたことに気づいたら、合図を書かない');
+  gate.open();
+  await picker.answer((answer) => answer.type === 'done', 'done');
+  assert.equal(await picker.exited, 0);
+  assert.deepEqual([ctx.recorded(), picker.ofType('cleanup'), owner()], [['海'], [], other]);
+});
+
+test('読み上げが 60 秒たっても終わらないとき、順番待ちのファイルを書けないときは、前の声を消さずに cleanup で知らせる（読み上げは止めない）', async (t) => {
+  const kept = { names: ['花', '空'], reason: 'reading', detail: null };
+  const ctx = await setUpInstalled(t);
+  const reading = await startReading(t, ctx);
+  const [, cleanup] = await saveAndFinish(t, ctx, pick(UMI), { FAKE_CLOCK_AHEAD_MS: '60000' });
+  assert.deepEqual(cleanup, { type: 'cleanup', kept, restartFailed: null });
+  assert.deepEqual([ctx.installed(), reading.stops], [['花', '空', '海'], []]);
+
+  const unwritable = await setUpInstalled(t);
+  fs.writeFileSync(path.join(unwritable.dataDir, 'tmp'), '');
+  const answers = await saveAndFinish(t, unwritable, pick(UMI));
+  assert.deepEqual(answers[1], { type: 'cleanup', kept, restartFailed: null });
+  assert.deepEqual(unwritable.installed(), ['花', '空', '海']);
+});
+
+test('裏で試し聞きを用意している途中に決めたら、その用意が終わってから片付ける', async (t) => {
+  const gate = synthesisGate();
+  const ctx = await setUpInstalled(t, { aivisPlan: { '/synthesis': { 1: gate.answer } } });
+  const picker = startPicker(t, ctx);
+  await listSettled(picker);
+  picker.send({ type: 'nearby', voices: [pick(HANA)] });
+  await until(() => gate.received, '裏で花の試し聞きを作り始める');
+  picker.send({ type: 'save', voice: pick(UMI) });
+  await until(() => initialized(ctx.aivis).includes('301'), '決めた声を前もって読み込ませる');
+  await h.sleep(300);
+  assert.equal(ctx.aivis.count('/aivm_models'), 0, '用意が終わるまで、片付けない');
+  gate.open();
+  await picker.answer((answer) => answer.type === 'done', 'done');
+  assert.equal(await picker.exited, 0);
+  assert.deepEqual([ctx.installed(), picker.ofType('cleanup')], [['海'], []]);
+});
+
+// ---- 選んでいた声がなくなったとき ----
+
+const LOST_LINE = 'Voice: 花 (ノーマル) was removed - switched to まお (ノーマル). Pick another.';
+const lostVoiceFile = (ctx) => path.join(ctx.dataDir, 'lost-voice.json');
+
+test('選んでいた声がエンジンになければ、初期の声に戻して、一覧に 1 行（lostVoice）を添える。画面を開いている間は添え続け、開き直したら添えない', async (t) => {
+  const ctx = await setUp(t);
+  ctx.current(chosenAs(HANA));
+  const picker = startPicker(t, ctx);
+  const list = await listSettled(picker);
+  assert.equal(picker.answers[0].lostVoice, null, 'エンジンの声の一覧を取るまでは、分からない');
+  assert.deepEqual([list.lostVoice, list.current.speakerName], [LOST_LINE, 'まお']);
+  const lists = picker.ofType('list').length;
+  picker.send({ type: 'list' });
+  await until(() => picker.ofType('list').length === lists + 1, '2 回目の list');
+  assert.equal(picker.answers.at(-1).lostVoice, LOST_LINE);
+  assert.equal(await closePicker(picker), 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(lostVoiceFile(ctx), 'utf8')).places, ['session'], 'セッションの始めには、まだ出していない');
+
+  const reopened = startPicker(t, ctx);
+  assert.equal((await listSettled(reopened)).lostVoice, null);
+  assert.equal(await closePicker(reopened), 0);
+});
+
+test('読み上げのときに書いた知らせは、1 回目の一覧から添える。声を決めたら、まだ出していない知らせも消す', async (t) => {
+  const ctx = await setUp(t);
+  const notice = { lost: { speakerName: '花', styleName: 'ノーマル' }, restored: { speakerName: 'まお', styleName: 'ノーマル' }, places: ['session', 'picker'] };
+  fs.writeFileSync(lostVoiceFile(ctx), JSON.stringify(notice));
+  const picker = startPicker(t, ctx);
+  await listSettled(picker);
+  assert.equal(picker.answers[0].lostVoice, LOST_LINE);
+  picker.send({ type: 'save', voice: MAO_AMAAMA });
+  await picker.answer((answer) => answer.type === 'done', 'done');
+  assert.equal(await picker.exited, 0);
+  assert.equal(fs.existsSync(lostVoiceFile(ctx)), false, 'セッションの始めにも、もう出さない');
 });
 
 test('close と、標準入力が閉じたときは、選んである声で読み上げに使うエンジンだけを残して、done を書いて終わる（オン・オフは変えない）', async (t) => {
