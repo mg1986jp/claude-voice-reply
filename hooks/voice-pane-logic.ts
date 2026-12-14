@@ -8,7 +8,8 @@
  *   動いている Claude Code で画面を開けるか（isPaneSupported()）、/voice-reply:voice と /voice-reply:fullvoice のどちらの形か（paneMode()）、
  *   検索欄（searchOf()、withSearch()。キャラクターの一覧の一番上と、スタイルの一覧の見出しの下に、同じ欄を描く）、絞り込むときの比べ方
  *   （normalize()。全角と半角、大文字と小文字、ひらがなとカタカナをそろえる）、行に焦点があるときに打った文字を
- *   検索欄に入れるか（searchEdit()、stateAfterEdit()）、一覧を切り替えたあとの状態（enterView()）
+ *   検索欄に入れるか（searchEdit()、stateAfterEdit()）、一覧を切り替えたあとの状態（enterView()）、
+ *   /voice-reply:toggle の結果の読み方と 1 行（parseToggleResult()、toggleLine()、toggleFailedLine()。画面は開かない。#102）
  * /voice-reply:fullvoice の形では、係が一覧に AivisHub の声（hub）を足す。ここは、hub があれば行を足すだけで、コマンドの名前では分けない（#68）。
  * AivisHub の声は、声の一覧 → スタイルの一覧（hubViewRows()）→ ライセンスの画面（hubLicenseRows()）の順に、同じ窓の中身を切り替える。
  * Esc で 1 つ前に戻る（backOf()）。ライセンスの画面の全文は、Markdown の記号を読める形に直し（licenseLines()）、ターミナルでは、句読点が
@@ -50,7 +51,8 @@ export const FULLVOICE_COMMAND = 'voice-reply:fullvoice'
  * 声を選ぶ画面に要る Claude Code の版。v2.1.333 から ui.key を知り、このファイルを読み込むが、係を起動する $.process.open は v2.1.336 から、
  * 一覧をスクロールさせる Box の overflowY="scroll" は v2.1.337 から（Claude Code の変更履歴）。ライセンスの画面で一番下まで読んだかを知る
  * ui.scroll は、v2.1.339 が書いた型の定義で確かめた（変更履歴には書かれておらず、v2.1.337 と v2.1.338 は確かめられていない）。
- * それより古い版では、開く前に TOO_OLD_LINE を返す
+ * それより古い版では、開く前に TOO_OLD_LINE を返す。
+ * /voice-reply:toggle も、この版から Claude を通さずに答える（それより古い版は、スキルとフックに任せる。#102）
  */
 export const PANE_MIN_VERSION = '2.1.339'
 /** 画面に要る版より古いときの 1 行。mod を読み込まない版で代わりのフック（scripts/voice-fallback.js）が返す 1 行と同じ文にする */
@@ -171,6 +173,15 @@ export type Answer =
   | { type: 'cleanup'; kept: PickerKept | null; restartFailed: string | null }
   | { type: 'done' }
   | { type: 'error'; request: string | null; message: string }
+
+/**
+ * /voice-reply:toggle の結果（scripts/toggle.js を mod の形で起動したときの答え。outcome の意味は、そのファイルの Outcome）。
+ * enabled は終わったあとの状態、detail は変えなかったわけ、prompt は次の返事のときに Claude に渡す指示
+ */
+export type ToggleResult =
+  | { outcome: 'switched' | 'noVoice'; enabled: boolean; detail: null; prompt: string | null }
+  | { outcome: 'badArgument' | 'failed'; enabled: boolean; detail: string; prompt: null }
+  | { outcome: 'noDataDir'; enabled: null; detail: null; prompt: null }
 
 /** 係の install の答えの、state ごとの中身（scripts/voice-picker.js の頭の説明） */
 export type InstallAnswer =
@@ -1603,6 +1614,42 @@ export function parseAnswer(line: string): Answer | null {
   } catch {
     return null
   }
+}
+
+/** /voice-reply:toggle の結果（1 行の JSON）を読む。読めないときと、知らない結果は null */
+export function parseToggleResult(text: string): ToggleResult | null {
+  try {
+    const result: unknown = JSON.parse(text)
+    if (result === null || typeof result !== 'object' || !('outcome' in result)) return null
+    return ['switched', 'noVoice', 'badArgument', 'failed', 'noDataDir'].includes(String(result.outcome)) ? (result as ToggleResult) : null
+  } catch {
+    return null
+  }
+}
+
+/** /voice-reply:toggle の結果の 1 行。切り替えたときは「Voice: on」か「Voice: off」だけにする */
+export function toggleLine(result: ToggleResult): string {
+  const state = result.enabled ? 'on' : 'off'
+  switch (result.outcome) {
+    case 'switched':
+      return `Voice: ${state}`
+    case 'noVoice':
+      return 'Voice: on - but replies are not read, as this OS has no supported voice.'
+    case 'badArgument':
+      return `Voice: still ${state} - unknown option "${result.detail}". Use on, off, or no option.`
+    case 'failed':
+      return `Voice: still ${state} - could not switch: ${result.detail}. Try again.`
+    case 'noDataDir':
+      return 'Voice: could not switch - no plugin data folder. Restart Claude Code and try again.'
+  }
+}
+
+/**
+ * /voice-reply:toggle の処理を起動できなかった、終わるのを待ちきれなかった、答えを読めなかったときの 1 行。切り替わったあとのこともあるので、
+ * 今と逆にする引数なしではなく、on か off を付けて打ち直してもらう
+ */
+export function toggleFailedLine(message: string): string {
+  return `Voice: could not confirm the switch - ${message.replace(/[。.]$/, '')}. Run /voice-reply:toggle on or /voice-reply:toggle off.`
 }
 
 /** list の答えから、画面が持つ一覧（type を除く）。hub と lostVoice のない答え（前の版の係）は、null にする */
