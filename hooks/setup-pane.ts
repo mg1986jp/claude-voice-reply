@@ -43,6 +43,7 @@ import {
   addWatches,
   advanceWatches,
   badArgsLine,
+  baselineFailedLine,
   baselineOf,
   endLine,
   enterAction,
@@ -351,12 +352,16 @@ async function press($: EngineInterface, name: string): Promise<void> {
 
 /**
  * name のエンジンを入れ始める（setup.js の install）。頼む前に進み具合を読み、名前と版と、前の回の state.json の startedAt を覚える
- * （前の回の結果を、今の結果にしないため。baselineOf()）。答えを待つ間も、プロンプトの下に「Preparing」の 1 行を出す。始めたら見張り、
- * 何も始めなかったら、その 1 行を出す
+ * （前の回の結果を、今の結果にしないため。baselineOf()）。読めなければ、頼まずに、そのわけの 1 行を出して終わる（baselineFailedLine()）。
+ * 答えを待つ間も、プロンプトの下に「Preparing」の 1 行を出す。始めたら見張り、何も始めなかったら、その 1 行を出す
  */
 async function startInstall($: EngineInterface, name: string): Promise<void> {
   const progress = await runSetup($, ['progress'], PROGRESS_TIMEOUT_MS)
-  const { label, before } = baselineOf(name, progress.answer?.type === 'progress' ? progress.answer.engines : null)
+  if (progress.answer?.type !== 'progress') {
+    showResults($, [baselineFailedLine(name, progress.answer, progress.failure)])
+    return
+  }
+  const { label, before } = baselineOf(name, progress.answer.engines)
   // もう見張っているエンジン（入れている途中）は、待つ見張りを足さない（setup.js が installing と答えるので、今の見張りのまま）
   const already = watches.some(watch => watch.name === name)
   if (!already) watchMore($, [pendingWatch(label, before)])

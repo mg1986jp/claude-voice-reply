@@ -392,10 +392,19 @@ export function pendingWatch(label: EngineLabel, before: string | null): Watch {
   return { ...label, kind: 'install', before, seen: false, waits: 0, pending: true, progress: null }
 }
 
-/** 頼む前の進み具合から、そのエンジンの名前と版と、state.json の startedAt（入れ始めの見張りの before。読めない名前なら、打った名前のまま） */
-export function baselineOf(name: string, engines: readonly SetupProgressEngine[] | null): { label: EngineLabel; before: string | null } {
-  const engine = engines?.find(one => one.name === name)
+/** 頼む前の進み具合から、そのエンジンの名前と版と、state.json の startedAt（入れ始めの見張りの before。進み具合にない名前なら、打った名前のまま） */
+export function baselineOf(name: string, engines: readonly SetupProgressEngine[]): { label: EngineLabel; before: string | null } {
+  const engine = engines.find(one => one.name === name)
   return { label: { name, displayName: engine?.displayName ?? name, version: engine?.version ?? '' }, before: engine?.state?.startedAt ?? null }
+}
+
+/**
+ * 入れ始めを頼む前に進み具合を読めなかったときの ✖ の 1 行。頼まずに終わる（前の回の startedAt が分からないと、前の回の結果を今の結果に
+ * してしまうため。baselineOf()）。setup.js が使えないと答えたら、そのわけ。name は打った名前、failure は起動できなかった・答えがなかったわけ
+ */
+export function baselineFailedLine(name: string, answer: SetupAnswer | null, failure: string | null): StatusLine {
+  if (answer?.type === 'error') return failLine(unavailableLine(answer.reason, answer.detail))
+  return failLine(`${name} install not started: could not read the progress - ${failure ?? 'unexpected answer'}. Try again.`)
 }
 
 /** 進み具合（progress の答え）から、入れている途中と入れ替えている途中のエンジンの見張り（読み込み直したときに、見張りを始め直す） */
