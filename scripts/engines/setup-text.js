@@ -1,5 +1,10 @@
 /**
- * /voice-reply:setup が出す文（一覧、説明、入れ始め、進み具合）
+ * /voice-reply:setup が出す文（一覧、説明、入れ始め、進み具合）と、mod の形（setup.js mod）で返す、エンジンの状態の種類と説明の項目
+ *
+ * 説明は、項目と値の組（describeItems()）で作る。並びは、入れるかを決めるのに要る順（要るもの、この PC、大きさ、外に送るもの、
+ * 落とすもの、置く場所、初めての起動、エンジンのデータ、声、ライセンス、起動、手で起動する）。mod の形はこの組をそのまま返し、
+ * フックが返す文（describeText()）も、この組から作る（同じ中身を 2 か所に書かない）。
+ * 一覧と説明の見出しの状態のことば（stateLabel()）も、mod の形で返す状態の種類（engineStatus()）から作る。
  *
  * どの文にも、次に打つコマンドを、そのまま写して打てる形で出す（issue #38 の「コマンドの形」）:
  *   入っていないエンジン        「詳しく見る：/voice-reply:setup （エンジン名）」と「入れる：/voice-reply:setup （エンジン名） install」
@@ -50,6 +55,8 @@
  *   record      見張り役の記録（keeper-record.js の readRecord()）。ないときは null
  *   idleMinutes 使われなくなってから止めるまでの時間（分。keeper.js の keeperMinutes()。setup を打ったタブの環境変数で決まる）。
  *               見張り役が動いているときは、見張り役の状態の idleMinutes を先に使う
+ *   startArgs   エンジンを手で起動するときの引数（setup.js の startArgsOf()。表の args。URL を自分の PC の別のポートに変えていれば、
+ *               --port をそのポートにしたもの。setup を打ったタブの環境変数で決まる）
  *
  * エンジンごとの違いは表から引き、エンジンの名前で分ける書き方をしない。
  */
@@ -175,26 +182,80 @@ function runningNote(view) {
   return KEEPER_NOTES[view.keeper?.state] ?? portNote(view);
 }
 
-/** 一覧と説明の見出しの、状態のことば */
-function stateLabel(view, platformName, arch) {
-  if (view.asset === null) return `この PC（${platformName}、${arch}）向けの配布物がない`;
-  if (isReplacingView(view)) {
-    return `${view.current.engine.version} を入れた・${view.engine.version} に入れ替えている途中・${replacingLabel(view.replace)}`;
-  }
-  if (view.installing) return `入れている途中・${installingLabel(view.state)}`;
-  if (view.current !== null) return `${view.current.engine.version} を入れた・${runningNote(view)}`;
-  if (view.port === PortState.RUNNING) return 'このプラグインでは入れていない・動いている（アプリなど）';
-  if (view.port === PortState.OTHER) return `入っていない・${portNote(view)}`;
-  return '入っていない';
+/**
+ * エンジンの状態の種類（mod の形で返す status。一覧と説明の見出しの状態のことば（stateLabel()）も、これで分ける）
+ *   noAsset       この PC 向けの配布物がない
+ *   replacing     入れ替えている途中（起動する版は、まだ古い版）
+ *   installing    入れている途中
+ *   installed     入っている（表の版か、表と違う版。違う版かは versionGap()）
+ *   external      このプラグインでは入れていないが、ポートで表のエンジンが動いている（アプリなど）
+ *   notInstalled  入っていない
+ */
+const EngineStatus = Object.freeze({
+  NO_ASSET: 'noAsset',
+  REPLACING: 'replacing',
+  INSTALLING: 'installing',
+  INSTALLED: 'installed',
+  EXTERNAL: 'external',
+  NOT_INSTALLED: 'notInstalled',
+});
+
+/** エンジンの状態の種類（EngineStatus） */
+function engineStatus(view) {
+  if (view.asset === null) return EngineStatus.NO_ASSET;
+  if (isReplacingView(view)) return EngineStatus.REPLACING;
+  if (view.installing) return EngineStatus.INSTALLING;
+  if (view.current !== null) return EngineStatus.INSTALLED;
+  if (view.port === PortState.RUNNING) return EngineStatus.EXTERNAL;
+  return EngineStatus.NOT_INSTALLED;
 }
 
-/** setup で入れたエンジンを、手で起動するコマンドの行（コマンドは、写しやすいように 1 行に分けて出す。起動する版（view.current）のもの） */
-function startCommandLines(view, machine) {
+/** 一覧と説明の見出しの、状態のことば */
+function stateLabel(view, platformName, arch) {
+  switch (engineStatus(view)) {
+    case EngineStatus.NO_ASSET:
+      return `この PC（${platformName}、${arch}）向けの配布物がない`;
+    case EngineStatus.REPLACING:
+      return `${view.current.engine.version} を入れた・${view.engine.version} に入れ替えている途中・${replacingLabel(view.replace)}`;
+    case EngineStatus.INSTALLING:
+      return `入れている途中・${installingLabel(view.state)}`;
+    case EngineStatus.INSTALLED:
+      return `${view.current.engine.version} を入れた・${runningNote(view)}`;
+    case EngineStatus.EXTERNAL:
+      return 'このプラグインでは入れていない・動いている（アプリなど）';
+    default:
+      return view.port === PortState.OTHER ? `入っていない・${portNote(view)}` : '入っていない';
+  }
+}
+
+/**
+ * setup で入れたエンジンを、手で起動するコマンドの項目（説明の項目の形。起動する版（view.current）のもの。引数は view.startArgs で、
+ * URL を自分の PC の別のポートに変えていれば、そのポートで起動するコマンドになる）
+ */
+function startCommandItem(view, machine) {
   const platform = platformOf(machine.platform);
-  return [
-    `  手で起動する（${platform.startWhere}。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：`,
-    `    ${platform.startCommand(view.current.paths.executable, view.engine.args)}`,
-  ];
+  return {
+    label: '手で起動する',
+    value: `${platform.startWhere}。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない`,
+    command: platform.startCommand(view.current.paths.executable, view.startArgs),
+  };
+}
+
+/**
+ * 説明の項目を、文の行にする（行の頭に indent を付ける）
+ *   文の値          「（label）：（value）」の 1 行
+ *   箇条書きの値    「（label）：」の行と、その下に「- （1 つずつ）」の行
+ *   コマンドの値    「（label）（（value））：」の行と、その下にコマンドだけの行（写しやすいように 1 行に分けて出す）
+ */
+function itemLines(item, indent) {
+  if (typeof item.command === 'string') return [`${indent}${item.label}（${item.value}）：`, `${indent}  ${item.command}`];
+  if (Array.isArray(item.value)) return [`${indent}${item.label}：`, ...bullets(item.value, `${indent}  `)];
+  return [`${indent}${item.label}：${item.value}`];
+}
+
+/** setup で入れたエンジンを、手で起動するコマンドの行（一覧と進み具合で、次に打つコマンドの行に並べる） */
+function startCommandLines(view, machine) {
+  return itemLines(startCommandItem(view, machine), '  ');
 }
 
 /** 行の頭に 2 桁の空白を足す */
@@ -246,6 +307,19 @@ function replacedLines(view) {
 
 /** 入っている版（view.current）が、表の版より古いか。古ければ、install で表の版に入れ替える（古くなければ、reinstallAction()） */
 const isOlderInstalled = (view) => isNewerVersion(view.engine.version, view.current.engine.version);
+
+/**
+ * 入っている版（view.current）と表の版の違い（mod の形で返す update）。
+ *   older    表の版より古い（install で表の版に入れ替える）
+ *   newer    表の版より新しい（自動では入れ替えない。install で表の版に戻す。issue #58）
+ *   unknown  どちらが新しいか比べられない（自動では入れ替えない。install で表の版に入れ直す。issue #58）
+ * 入っていないときと、表の版が入っているときは null
+ */
+function versionGap(view) {
+  if (view.current === null || view.current.engine.version === view.engine.version) return null;
+  if (isOlderInstalled(view)) return 'older';
+  return isNewerVersion(view.current.engine.version, view.engine.version) ? 'newer' : 'unknown';
+}
 
 /**
  * 表の版より古くない版（新しい版か、比べられない版）が入っているときに、install ですること（issue #58）。
@@ -339,9 +413,10 @@ function replaceLines(view) {
  * 次に打つコマンドと、伝えることの行
  * @param {object} view     エンジンの様子
  * @param {object} machine  listText() と同じ
- * @param {{ withDescribe: boolean }} options  withDescribe は「詳しく見る」のコマンドも出すか
+ * @param {{ withDescribe: boolean, withStartCommand?: boolean }} options  withDescribe は「詳しく見る」のコマンドも出すか。
+ *   withStartCommand は、手で起動するコマンドも出すか（説明は、説明の項目に出すので出さない）
  */
-function nextLines(view, machine, { withDescribe }) {
+function nextLines(view, machine, { withDescribe, withStartCommand = true }) {
   const { engine } = view;
   const describe = withDescribe ? [['詳しく見る', describeCommand(engine)]] : [];
   const busy = (action) => (view.port === PortState.OTHER ? [`  ポート ${engine.port} を使っているものを止めてから、${action}`] : []);
@@ -370,7 +445,7 @@ function nextLines(view, machine, { withDescribe }) {
       ...replaceLines(view),
       ...busy('起動する'),
       ...commandLines(describe),
-      ...startCommandLines(view, machine),
+      ...(withStartCommand ? startCommandLines(view, machine) : []),
     ];
   }
   const failed = view.state?.status === 'failed' ? [`  前回は入れられなかった（理由は ${STATUS_COMMAND} で見られる）`] : [];
@@ -383,9 +458,7 @@ function nextLines(view, machine, { withDescribe }) {
  * @param {{ platform: string, platformName: string, arch: string, freeBytes: number|null, totalMemory: number }} machine  この PC のこと
  */
 function listText(views, machine) {
-  const free = machine.freeBytes === null ? '分からない' : formatGb(machine.freeBytes);
-  const memory = `${Math.round(machine.totalMemory / 1024 ** 3)} GB`;
-  const lines = [`この PC：${machine.platformName}（${machine.arch}）、ディスクの空き ${free}、メモリ ${memory}`, ''];
+  const lines = [`この PC：${machineText(machine)}`, ''];
   for (const view of views) {
     lines.push(`${view.engine.displayName}（${stateLabel(view, machine.platformName, machine.arch)}）`);
     lines.push(`  ${requirementText(view.engine, machine.platform)}。${view.engine.sends.summary}`);
@@ -399,33 +472,76 @@ function bullets(items, indent = '    ') {
   return items.map((item) => `${indent}- ${item}`);
 }
 
+/** この PC のこと（OS、CPU、ディスクの空き、メモリ。一覧の頭の行と、説明の「この PC」） */
+function machineText(machine) {
+  const free = machine.freeBytes === null ? '分からない' : formatGb(machine.freeBytes);
+  const memory = `${Math.round(machine.totalMemory / 1024 ** 3)} GB`;
+  return `${machine.platformName}（${machine.arch}）、ディスクの空き ${free}、メモリ ${memory}`;
+}
+
+/** 落とす大きさと、展開したあとの大きさ（初めての起動で、さらに落とすエンジンは、その大きさも） */
+function sizeText(engine) {
+  const firstRun = engine.sizes.firstRun === null ? '' : `（初めての起動で、さらに ${engine.sizes.firstRun}）`;
+  return `落とす ${engine.sizes.download}${firstRun}、展開後 ${engine.sizes.extracted}`;
+}
+
 /**
- * 説明（/voice-reply:setup （エンジン名））
+ * 手で起動するコマンドを出すか（setup で入れたものが入っていて、入れている途中でなく、見張り役もほかのものも動かしていないとき。
+ * nextLines() が手で起動するコマンドを並べる形と同じ条件。入れ替えている途中で、まだ古い版が起動する版のときも出す）
+ */
+function showsStartCommand(view) {
+  return view.asset !== null && !view.installing && view.current !== null && view.keeper === null && view.port !== PortState.RUNNING;
+}
+
+/**
+ * 説明の項目（項目と値の組。並びは、入れるかを決めるのに要る順。ファイルの頭の説明）。mod の形は、これをそのまま返す。
+ * value は 1 行の文か、箇条書きの文の並び。command があれば、value はそのコマンドをどこでどう打つかの文で、command はそのまま写して打つ 1 行。
+ * この PC 向けの配布物がなければ、大きさ、落とすもの、置く場所は出さない
+ * @param {object} view     エンジンの様子
+ * @param {object} machine  listText() と同じ
+ * @returns {{ label: string, value: string | string[], command?: string }[]}
+ */
+function describeItems(view, machine) {
+  const { engine, asset, paths } = view;
+  // 配布物があるときだけの項目（作る関数を渡し、配布物がなければ作らない）
+  const withAsset = (items) => (asset === null ? [] : items());
+  return [
+    { label: '要るもの', value: requirementText(engine, machine.platform) },
+    { label: 'この PC', value: machineText(machine) },
+    ...withAsset(() => [{ label: '大きさ', value: sizeText(engine) }]),
+    { label: '外に送るもの', value: engine.sends.details },
+    ...withAsset(() => [
+      {
+        label: '落とすもの',
+        value:
+          `GitHub の ${engine.repository} の ${engine.version} のリリースから、${asset.files.map((file) => file.name).join('、')}。` +
+          '落としたら、このプラグインに書いてある sha256 と照らす',
+      },
+      { label: '置く場所', value: `${paths.install}。展開が終わったら、落とした配布物は消す` },
+    ]),
+    ...(engine.firstRun === null ? [] : [{ label: '初めての起動', value: `エンジンのデータがまだないときは、${engine.firstRun}` }]),
+    { label: 'エンジンのデータ', value: `${engine.dataDirs[machine.platform]}（エンジンが決める場所。このプラグインをアンインストールしても残る）` },
+    { label: '声', value: engine.voices },
+    { label: 'ライセンス', value: engine.license },
+    { label: '起動', value: `ポート ${engine.port} で待ち受ける（引数 ${engine.args.join(' ')}）。入れたら起動して確かめ、確かめたら止める` },
+    ...(showsStartCommand(view) ? [startCommandItem(view, machine)] : []),
+  ];
+}
+
+/**
+ * 説明（/voice-reply:setup （エンジン名））。見出しの下に説明の項目（describeItems()）を並べ、空行のあとに、次に打つコマンドと伝えることを出す
+ * （手で起動するコマンドは、説明の項目に出す）
  * @param {object} view     エンジンの様子
  * @param {object} machine  listText() と同じ
  */
 function describeText(view, machine) {
-  const { engine, asset, paths } = view;
-  const lines = [`${engine.displayName} ${engine.version}（${stateLabel(view, machine.platformName, machine.arch)}）`];
-  if (asset !== null) {
-    const files = asset.files.map((file) => file.name).join('、');
-    lines.push(
-      `  落とすもの：GitHub の ${engine.repository} の ${engine.version} のリリースから、${files}（${engine.sizes.download}）。` +
-        '落としたら、このプラグインに書いてある sha256 と照らす',
-    );
-    lines.push(`  置く場所：${paths.install}（展開後 ${engine.sizes.extracted}）。展開が終わったら、落とした配布物は消す`);
-  }
-  if (engine.firstRun !== null) lines.push(`  初めての起動：エンジンのデータがまだないときは、さらに ${engine.sizes.firstRun} を落とす。${engine.firstRun}`);
-  lines.push(`  エンジンのデータ：${engine.dataDirs[machine.platform]}（エンジンが決める場所。このプラグインをアンインストールしても残る）`);
-  lines.push(`  声：${engine.voices}`);
-  lines.push(`  要るもの：${requirementText(engine, machine.platform)}`);
-  lines.push('  外に送るもの：', ...bullets(engine.sends.details));
-  lines.push('  ライセンス：', ...bullets(engine.license));
-  lines.push(
-    `  起動：ポート ${engine.port} で待ち受ける（引数 ${engine.args.join(' ')}）。入れたら起動して確かめ、確かめたら止める`,
-  );
-  lines.push('', ...nextLines(view, machine, { withDescribe: false }).map((line) => line.replace(/^ {2}/, '')));
-  return lines.join('\n');
+  const { engine } = view;
+  return [
+    `${engine.displayName} ${engine.version}（${stateLabel(view, machine.platformName, machine.arch)}）`,
+    ...describeItems(view, machine).flatMap((item) => itemLines(item, '  ')),
+    '',
+    ...nextLines(view, machine, { withDescribe: false, withStartCommand: false }).map((line) => line.replace(/^ {2}/, '')),
+  ].join('\n');
 }
 
 /** 経った時間（例：1 分 12 秒） */
@@ -554,6 +670,22 @@ function customUrlText(view) {
   ].join('\n');
 }
 
+/** 入れ替えの処理を起動できなかったときの文 */
+function replaceStartFailedText(engine) {
+  return `${engine.displayName} を ${engine.version} に入れ替える処理を起動できなかった。何も落としていない。`;
+}
+
+/** 入れる処理を起動できなかったときの文（message は起動できなかったわけ） */
+function startFailedText(engine, message) {
+  return `${engine.displayName} を入れる処理を起動できなかった（${message}）。何も落としていない。`;
+}
+
+/** setup を使えないときの文（setup.js の Unavailable ごと） */
+const UNAVAILABLE_TEXTS = {
+  noDataDir: 'voice-reply の setup を使えなかった（Claude Code からプラグインのデータフォルダが渡されなかった）。',
+  unsupported: 'voice-reply の setup は、Mac と Windows でだけ使える（読み上げも Mac と Windows でだけ動く）。',
+};
+
 /** すでに入れ替えている途中のときの文 */
 function alreadyReplacingText(view) {
   return [
@@ -616,12 +748,20 @@ function usageText(args, engines) {
 }
 
 module.exports = {
+  EngineStatus,
+  engineStatus,
+  isReplacingView,
+  versionGap,
+  describeItems,
   listText,
   describeText,
   statusText,
   installStartedText,
   installedText,
   replaceStartedText,
+  replaceStartFailedText,
+  startFailedText,
+  UNAVAILABLE_TEXTS,
   alreadyReplacingText,
   customUrlText,
   alreadyInstallingText,

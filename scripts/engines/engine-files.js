@@ -29,6 +29,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 
 /**
  * Unix ドメインソケットのパスの長さの上限（バイト。Mac の sockaddr_un の sun_path は 104 バイトで、終わりの印に 1 バイト使う）。
@@ -199,6 +200,37 @@ function isReplacing(paths) {
   return pid !== null && isAlive(pid);
 }
 
+/**
+ * 状態のファイルと印の組を、同じ時点のものとして読むときに、印を確かめる回数の上限（1 回目を含む。readStateWithLock()）。
+ * 入れる処理が終わる瞬間は、done を書いたあと、初期の声を書き足してから印を消すので（initial-voice.js）、状態のファイルが続けて 2 回変わる。
+ * 印を 3 回確かめれば、その 2 回の書き換えを読み直しで追い越せる（始まる瞬間は、印を取ってから installing を書くので、変わるのは 1 回）。
+ * 落としている間の進み具合は、1 秒に 1 回しか書かない（installer.js の PROGRESS_INTERVAL_MS）ので、読む間（数ミリ秒）にそれより多く変わることは、
+ * まずない。上限に届いても、窓（mod）は進み具合を何度も読むので、次に読むときに揃う。終わりのない繰り返しにせず、軽いままにする
+ */
+const CONSISTENT_READ_ATTEMPTS = 3;
+
+/**
+ * 状態のファイルと、それを書く処理の印を、同じ時点の組として読む（state.json と install.lock、replace.json と replace.lock。setup.js の fileView()）。
+ * 状態を読む → 印を確かめる → 状態をもう一度読み、2 回の中身が同じなら、その組を使う（印を確かめたときの状態）。違えば、2 回目に読んだ状態から
+ * 読み直す。印を確かめるのは CONSISTENT_READ_ATTEMPTS 回までで、届いたら、最後に読んだ組を使う。
+ * 印と状態を別々の時点で読むと、入れる処理が始まる瞬間と終わる瞬間に、動いているのに、印がなくて状態が installing の組
+ * （setup.js の stopped）になることがあるため
+ * @param {() => object | null} read  状態のファイルを読む（readState() など）
+ * @param {() => boolean} isLocked   印を確かめる（isInstalling() など）
+ * @returns {{ state: object | null, locked: boolean }}
+ */
+function readStateWithLock(read, isLocked) {
+  let state = read();
+  let locked = isLocked();
+  let again = read();
+  for (let attempt = 1; attempt < CONSISTENT_READ_ATTEMPTS && !isDeepStrictEqual(state, again); attempt += 1) {
+    state = again;
+    locked = isLocked();
+    again = read();
+  }
+  return { state: again, locked };
+}
+
 /** from から to へのハードリンクを作る。to がすでにあれば false（ほかの失敗は例外を投げる） */
 function linkIfAbsent(from, to) {
   try {
@@ -348,6 +380,7 @@ module.exports = {
   isAlive,
   isInstalling,
   isReplacing,
+  readStateWithLock,
   acquireLock,
   releaseLock,
   acquireLockFile,

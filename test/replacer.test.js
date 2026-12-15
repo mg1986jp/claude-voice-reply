@@ -211,6 +211,7 @@ const viewFromFiles = (ctx) => {
     autoStart: true,
     record: null,
     idleMinutes: ctx.engine.idleMinutes,
+    startArgs: ctx.engine.args,
   };
 };
 const LIST_MACHINE = { platform: PLATFORM, platformName: 'テストの PC', arch: 'x64', freeBytes: 500e9, totalMemory: 64 * 1024 ** 3 };

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * エンジンを入れる処理（/voice-reply:setup （エンジン名） install で、フック（setup.js）が切り離して起動する）
+ * エンジンを入れる処理（/voice-reply:setup （エンジン名） install で、setup.js（フックの形か mod の形）が切り離して起動する）
  *
  *   node setup-worker.js （エンジン名）
  *   node setup-worker.js （エンジン名） replace
