@@ -750,6 +750,7 @@ function usageText(args, engines) {
 module.exports = {
   EngineStatus,
   engineStatus,
+  isReplacingView,
   versionGap,
   describeItems,
   listText,

@@ -27,20 +27,25 @@
  *                         表の版が入っているときと、入っていないときは null
  *       port              ポートで動いているもの（engines/probe.js の PortState）
  *       keeper            見張り役の状態（starting、ready、stopping）。見張り役がいなければ null
- *       progress          入れている途中と、入れ替えている途中の、今の段と量 { step, downloaded, total, startedAt }。ほかは null
+ *       progress          入れている途中と、入れ替えている途中の、今の段と量 { step, downloaded, total, startedAt, updatedAt }。ほかは null
  *       lastRun           setup で最後に入れたときの結果 { status, step, error, startedAt, finishedAt }。status は done、failed、
- *                         stopped（入れている途中のまま、入れる処理が終わっていた。PC の再起動など）。入れている途中と、まだ入れていなければ null
+ *                         stopped（入れている途中のまま、入れる処理が終わっていた。PC の再起動など。runStatus()）。
+ *                         入れている途中と、まだ入れていなければ null
  *       items             説明の項目（setup-text.js の describeItems()。項目と値の組）
  *   install （エンジン名）  入れ始める（フックの install と同じ確かめをしてから、同じ処理を起動する）。
  *                         { type: 'install', engine, outcome, problems, error }
  *       outcome   InstallOutcome（started と replaceStarted は、入れ始めた・入れ替え始めた。ほかは、何も始めなかったわけ）
  *       problems  outcome が problems のときの、足りない前提（engines/installer.js の findProblems() の文）。ほかは空
  *       error     outcome が startFailed のときの、入れる処理を起動できなかったわけ。ほかは null
- *   progress              { type: 'progress', engines: [{ name, displayName, version, state }] }。state.json だけを読む軽い進み具合
- *                         （ポートも見張り役も確かめない。窓を閉じたあとに、何度も呼ぶため）。state は state.json の中身のうち
- *                         { status（installing、done、failed）, step, downloaded, total, startedAt, updatedAt, finishedAt, error }。
- *                         なければ null。入れる処理が途中で終わったか（status が installing のまま）と、入れ替え（replace.json）の
- *                         進み具合は、この命令では分からない（list の lastRun と progress で分かる）
+ *   progress              { type: 'progress', engines: [{ name, displayName, version, state, replace }] }。軽い進み具合。
+ *                         データフォルダのファイル（state.json、replace.json、入れている途中と入れ替えている途中の印、起動するファイル）だけを読み、
+ *                         ポートも見張り役も確かめない（窓を閉じたあとに、何度も呼ぶため）。入れている途中か、入れ替えている途中かは、
+ *                         list と同じ見分け方にする（fileView()）
+ *       state    setup で入れたときの state.json の中身のうち { status, step, downloaded, total, startedAt, updatedAt, finishedAt, error }。
+ *                status は installing、done、failed、stopped（state.json は installing のまま、入れる処理が動いていない。PC の再起動など。
+ *                list の lastRun と同じ runStatus()）。state.json がなければ null
+ *       replace  入れ替えている途中の進み具合 { from, step, downloaded, total, startedAt, updatedAt }（replace.json。from は入れ替える前の版）。
+ *                入れ替えている途中でなければ null（入れ替え終わった結果は、list で見る）
  *   使えないとき          { type: 'error', reason, detail }。reason は noDataDir（データフォルダが渡されなかった）、unsupported（Mac と
  *                         Windows のほか）、badCommand（命令がないか、知らない命令。detail はその命令か null）、
  *                         unknownEngine（エンジン名が表にない。detail はその名前か null）
@@ -171,21 +176,32 @@ function startArgsOf(engine, env) {
   return engine.args.map((arg, i) => (engine.args[i - 1] === '--port' ? (port ?? arg) : arg));
 }
 
-/** エンジンの様子（engines/setup-text.js の EngineView） */
-async function engineView(engine, dataDir, machine) {
-  const paths = enginePaths(dataDir, engine, machine.platform);
-  const replace = readReplaceState(paths);
+/**
+ * データフォルダのファイルだけから分かる、エンジンの様子（engines/setup-text.js の EngineView のうち、engine、paths、installing、installed、
+ * current、replacing、replace、state）。ポートも見張り役も確かめない。list（engineView()）と progress が、同じ見分け方を使うため
+ */
+function fileView(engine, dataDir, platform) {
+  const paths = enginePaths(dataDir, engine, platform);
   return {
     engine,
     paths,
-    asset: assetFor(engine, machine.platform, machine.arch),
     installing: isInstalling(paths),
     installed: isInstalled(paths, engine),
     current: runnableEngine(engine, paths),
     replacing: isReplacing(paths),
-    replace,
-    replaceRetryAt: retryAt(replace),
+    replace: readReplaceState(paths),
     state: readState(paths),
+  };
+}
+
+/** エンジンの様子（engines/setup-text.js の EngineView） */
+async function engineView(engine, dataDir, machine) {
+  const view = fileView(engine, dataDir, machine.platform);
+  const { paths } = view;
+  return {
+    ...view,
+    asset: assetFor(engine, machine.platform, machine.arch),
+    replaceRetryAt: retryAt(view.replace),
     port: await probeEngine(engine),
     keeper: await keeperStatus(engine, dataDir),
     autoStart: canAutoStart(engine, paths, process.env),
@@ -307,24 +323,33 @@ async function buildMessage(input) {
   }
 }
 
-/** state.json か replace.json から、入れている途中の段と量を取り出す（mod の形の list の progress） */
+/** state.json か replace.json から、入れている途中の段と量を取り出す（mod の形の list の progress と、progress の replace） */
 function progressOf(state) {
   return {
     step: state?.step ?? null,
     downloaded: state?.downloaded ?? null,
     total: state?.total ?? null,
     startedAt: state?.startedAt ?? null,
+    updatedAt: state?.updatedAt ?? null,
   };
+}
+
+/**
+ * setup で入れたときの state.json の status（view.state があるときだけ呼ぶ）。終わっていれば done か failed。終わっていないのに、
+ * 入れる処理が動いていなければ（入れている途中の印のプロセスがいない。PC の再起動など）stopped。list の lastRun と progress で同じ見分け方にする
+ */
+function runStatus(view) {
+  const { status } = view.state;
+  if (status === 'done' || status === 'failed' || view.installing) return status;
+  return 'stopped';
 }
 
 /** setup で最後に入れたときの結果（mod の形の list の lastRun）。入れている途中と、まだ入れていなければ null */
 function lastRunOf(view) {
   const { state } = view;
   if (view.installing || state === null) return null;
-  // 入れている途中の状態のまま、入れる処理が動いていない（PC の再起動など）
-  const status = state.status === 'done' || state.status === 'failed' ? state.status : 'stopped';
   return {
-    status,
+    status: runStatus(view),
     step: state.step ?? null,
     error: state.error ?? null,
     startedAt: state.startedAt ?? null,
@@ -360,11 +385,17 @@ function modError(reason, detail = null) {
   return { type: 'error', reason, detail };
 }
 
-/** state.json の中身のうち、mod の形の progress で返すもの。なければ null */
-function progressState(state) {
-  if (state === null) return null;
-  const keys = ['status', 'step', 'downloaded', 'total', 'startedAt', 'updatedAt', 'finishedAt', 'error'];
-  return Object.fromEntries(keys.map((key) => [key, state[key] ?? null]));
+/** mod の形の progress の、1 つのエンジン（ファイルの頭の説明） */
+function progressSummary(view) {
+  const { engine, state } = view;
+  const keys = ['step', 'downloaded', 'total', 'startedAt', 'updatedAt', 'finishedAt', 'error'];
+  return {
+    name: engine.name,
+    displayName: engine.displayName,
+    version: engine.version,
+    state: state === null ? null : { status: runStatus(view), ...Object.fromEntries(keys.map((key) => [key, state[key] ?? null])) },
+    replace: text.isReplacingView(view) ? { from: view.current.engine.version, ...progressOf(view.replace) } : null,
+  };
 }
 
 /** mod の形の命令ごとの答え（ファイルの頭の説明） */
@@ -381,12 +412,7 @@ const MOD_COMMANDS = {
   },
   progress: async ({ dataDir }) => ({
     type: 'progress',
-    engines: ENGINES.map((engine) => ({
-      name: engine.name,
-      displayName: engine.displayName,
-      version: engine.version,
-      state: progressState(readState(enginePaths(dataDir, engine))),
-    })),
+    engines: ENGINES.map((engine) => progressSummary(fileView(engine, dataDir, process.platform))),
   }),
 };
 
