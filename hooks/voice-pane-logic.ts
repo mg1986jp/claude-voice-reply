@@ -134,10 +134,10 @@ const INSTALL_FAILURE_LABELS: Readonly<Record<string, string>> = {
 const INSTALL_FAILED_LABEL = 'Install failed'
 /** AivisHub の声の行の右の印と印の間 */
 export const MARK_GAP = ' '
-/** Claude Code がボタンの左の端に描く、焦点の印（┃）の幅 */
-const FOCUS_MARK_COLUMNS = 1
-/** 行の名前と、右の端の印（› や ✓）の間に空ける幅（名前の一番長い行でも、名前と印がくっつかないように） */
-const GAP_COLUMNS = 2
+/** Claude Code がボタンの左の端に描く、焦点の印（┃）の幅（エンジンを入れる窓も使う） */
+export const FOCUS_MARK_COLUMNS = 1
+/** 行の名前と、右の端の印（› や ✓）の間に空ける幅（名前の一番長い行でも、名前と印がくっつかないように。エンジンを入れる窓も使う） */
+export const GAP_COLUMNS = 2
 
 /**
  * 一覧の 1 行。見出しと案内と文は焦点に入らない。key のある行（キャラクター、OS の声、スタイル、AivisHub の声とそのスタイル、同意して入れる、戻る）は
@@ -244,7 +244,10 @@ const HUB_NOTES: Readonly<Record<string, string>> = {
   unavailable: 'エンジンが動いていないので出せない',
 }
 
-/** ライセンスの画面で、Claude Code に渡すキーの動き（ui.key の action）。↑↓ で 1 行ずつ、PageUp と PageDown で 1 画面ずつ、一覧をスクロールする */
+/**
+ * スクロールさせるときに、Claude Code に渡すキーの動き（ui.key の action）。↑↓ で 1 行ずつ、PageUp と PageDown で 1 画面ずつ、窓の
+ * スクロールする所を動かす（ライセンスの画面と、エンジンを入れる窓の説明。scrollKeyAction()）
+ */
 const LICENSE_KEY_ACTIONS: Readonly<Record<string, string>> = {
   up: 'pane:scrollUp',
   down: 'pane:scrollDown',
@@ -966,7 +969,12 @@ export function installOutcome(answer: InstallAnswer): InstallOutcome {
  * （↑↓ は、ほかの画面では焦点を動かす）
  */
 export function licenseKeyAction(view: PaneView, key: string): string | null {
-  return view.kind === 'hubLicense' ? (LICENSE_KEY_ACTIONS[key] ?? null) : null
+  return view.kind === 'hubLicense' ? scrollKeyAction(key) : null
+}
+
+/** そのキーで窓をスクロールさせるときの、ui.key の action（LICENSE_KEY_ACTIONS）。スクロールに使わないキーは null */
+export function scrollKeyAction(key: string): string | null {
+  return LICENSE_KEY_ACTIONS[key] ?? null
 }
 
 export function isFocusRow(row: Row): row is FocusRow {
@@ -1296,6 +1304,19 @@ export function statusLineText(line: StatusLine, tick: number): string {
 }
 
 /**
+ * 状態の行を描く Text の props。色は tone（入れ終えたら緑、取り消したときと失敗したときは赤、結果の下に足す行は黄色、ほかは薄い字。
+ * 色の出ない画面でも、行の頭の ✔ と ✖ で分かる）。1 行に収め、入りきらなければ終わりを切る
+ */
+export function statusTextProps(line: StatusLine, tick: number) {
+  return {
+    dimColor: line.tone === 'dim',
+    color: line.tone === 'dim' ? undefined : line.tone,
+    wrap: 'truncate-end',
+    children: statusLineText(line, tick),
+  } as const
+}
+
+/**
  * 一覧より上に描く 1 行（上から順に描く）。title は見出し（太字）、status は状態の行、blank は塊の間の空行
  */
 export type HeadLine = { kind: 'title'; text: string } | { kind: 'status'; line: StatusLine } | { kind: 'blank' }
@@ -1605,26 +1626,28 @@ export function splitLines(rest: string, text: string): { lines: string[]; rest:
   return { lines: joined.slice(0, end).split('\n').filter(line => line.trim() !== ''), rest: joined.slice(end) }
 }
 
-/** 係の答えの 1 行を読む。読めないときと、知らない答えは null */
-export function parseAnswer(line: string): Answer | null {
+/**
+ * スクリプトが返した 1 行の JSON を読む。field の欄（答えの種類）が known のどれかのときだけ、その答えとして返す。読めないときと、
+ * 知らない答えは null（係の答え、/voice-reply:toggle の結果、/voice-reply:setup の mod の形の答え）
+ */
+export function parseTagged<T>(text: string, field: string, known: readonly string[]): T | null {
   try {
-    const answer: unknown = JSON.parse(line)
-    if (answer === null || typeof answer !== 'object' || !('type' in answer)) return null
-    return ['list', 'preview', 'save', 'install', 'cleanup', 'done', 'error'].includes(String(answer.type)) ? (answer as Answer) : null
+    const value: unknown = JSON.parse(text)
+    if (value === null || typeof value !== 'object' || !(field in value)) return null
+    return known.includes(String((value as Record<string, unknown>)[field])) ? (value as T) : null
   } catch {
     return null
   }
 }
 
+/** 係の答えの 1 行を読む。読めないときと、知らない答えは null */
+export function parseAnswer(line: string): Answer | null {
+  return parseTagged<Answer>(line, 'type', ['list', 'preview', 'save', 'install', 'cleanup', 'done', 'error'])
+}
+
 /** /voice-reply:toggle の結果（1 行の JSON）を読む。読めないときと、知らない結果は null */
 export function parseToggleResult(text: string): ToggleResult | null {
-  try {
-    const result: unknown = JSON.parse(text)
-    if (result === null || typeof result !== 'object' || !('outcome' in result)) return null
-    return ['switched', 'noVoice', 'badArgument', 'failed', 'noDataDir'].includes(String(result.outcome)) ? (result as ToggleResult) : null
-  } catch {
-    return null
-  }
+  return parseTagged<ToggleResult>(text, 'outcome', ['switched', 'noVoice', 'badArgument', 'failed', 'noDataDir'])
 }
 
 /** /voice-reply:toggle の結果の 1 行。切り替えたときは「Voice: on」か「Voice: off」だけにする */
@@ -1712,13 +1735,11 @@ export function errorLine(answer: Extract<Answer, { type: 'error' }>): string {
 }
 
 /**
- * ペインを描けないときに出す 1 行。わけ（$.ui.open の reason）は Claude Code の文なので、そのままは出さない。
- * no-surface で始まるのは、描く画面がつながっていないとき（claude -p、SDK）。ほかは、つないでいる画面がペインを出さないとき
+ * ペインを描けないときに出す 1 行（title は窓の題名。エンジンを入れる窓も使う）。わけ（$.ui.open の reason）は Claude Code の文なので、
+ * そのままは出さない。no-surface で始まるのは、描く画面がつながっていないとき（claude -p、SDK）。ほかは、つないでいる画面がペインを出さないとき
  */
-export function notPlacedLine(reason: string): string {
-  return reason.startsWith('no-surface')
-    ? 'Voice picker: cannot open without a UI (e.g. claude -p).'
-    : 'Voice picker: this surface cannot show panes.'
+export function notPlacedLine(reason: string, title: string = PANE_TITLE): string {
+  return reason.startsWith('no-surface') ? `${title}: cannot open without a UI (e.g. claude -p).` : `${title}: this surface cannot show panes.`
 }
 
 /** 版を比べるための数（「2.1.337」の 3 つの数を、桁をずらして 1 つの数にする。どの数も 100000 より小さい） */

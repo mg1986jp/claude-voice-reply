@@ -56,6 +56,9 @@
  *   1 行（「Voice: on」「Voice: off」）だけをコマンドの出力として出す（toggleSpeech()）。Claude は動かさないので、返事にはならない。
  *   オンなら要約の指示、オフなら要約は付けなくてよいという指示（prompts/no-speak.md）を、声を決めたときと同じく、次の返事のときに
  *   Claude が読む知らせとして渡す。v2.1.339 より古い版では、今までどおりスキルとフックに任せる
+ * - /voice-reply:setup も、スキル（skills/setup/）より先にここで受け、エンジンを入れる窓を開く（#103。窓の中身と、プロンプトの下の
+ *   進み具合の 1 行は setup-pane.ts。受けるコマンドの名前は、claude plugin validate が読むこのファイルに書く）。v2.1.339 より古い版では、
+ *   今までどおりスキルとフック（scripts/setup.js）に任せる
  * - Claude Code が v2.1.333 より古いと、このファイルは読み込まれない（mod の仕組みがあっても ui.key を知らない版は、読み込むときの検査で
  *   ファイルごと断る）。そのときは、代わりのフック（scripts/voice-fallback.js）とスキルが、版を上げる案内の 1 行を返す。
  *   v2.1.333 から v2.1.338 は、このファイルを読み込むが、画面に要る機能（係を起動する $.process.open は v2.1.336 から、一覧をスクロール
@@ -74,7 +77,7 @@
  * 本物の Claude Code のテストの道具（claude plugin test。voice-pane.test.tsx）で確かめる
  */
 import { atom, read, update } from 'claude-code'
-import type { Child, EngineInterface, Register, Timer } from 'claude-code'
+import type { Child, EngineInterface, Register } from 'claude-code'
 
 import type { PaneInstall, PaneState, PaneView, PickerList, PickerVoice } from '../types'
 import {
@@ -130,9 +133,7 @@ import {
   refusedInstall,
   takesSideKey,
   shouldPreview,
-  SPINNER_FRAMES,
-  statusLineText,
-  SPINNER_INTERVAL_MS,
+  statusTextProps,
   splitLines,
   stateAfterEdit,
   stateAfterInstallStart,
@@ -147,6 +148,22 @@ import {
   wrapSpans,
 } from './voice-pane-logic'
 import type { Answer, FocusRow, HeadLine, LicenseSpan, NearbyRequest, PreviewRequest, Row, SearchEdit, SearchField, StatusLine } from './voice-pane-logic'
+import {
+  appendNotices,
+  BLANK_LINE,
+  focusElement,
+  newPaneWidth,
+  nextSpinnerTick,
+  paneRendered,
+  paneWidthToSend,
+  restartPaneWidth,
+  runModScript,
+  scrollToStart,
+  startSpinnerTimer,
+  stopSpinnerTimer,
+} from './pane-parts'
+import type { SpinnerTimer } from './pane-parts'
+import { registerSetupPane, runSetupCommand } from './setup-pane'
 
 /**
  * 受けるコマンド（プラグインのスキル。mod が足すコマンドの名前には「:」を使えないため、スキルの名前を先に受ける）。
@@ -156,17 +173,13 @@ import type { Answer, FocusRow, HeadLine, LicenseSpan, NearbyRequest, PreviewReq
 const COMMANDS = ['voice-reply:voice', 'voice-reply:fullvoice'] as const
 /** 読み上げのオン・オフを切り替えるコマンド（画面は開かない。#102） */
 const TOGGLE_COMMAND = 'voice-reply:toggle'
+/** 読み上げエンジンを入れる窓を開くコマンド（#103。窓の中身は setup-pane.ts） */
+const SETUP_COMMAND = 'voice-reply:setup'
 /** 切り替えの処理（scripts/toggle.js）が終わるのを待つ上限（hooks/hooks.json の、同じ処理のフックの timeout と同じ 10 秒） */
 const TOGGLE_TIMEOUT_MS = 10_000
 const PANE = 'voice'
 /** ペインの本文の行数の望み（上に開くときの高さ。入りきらない分は、一覧をスクロールする） */
 const PANE_ROWS = 20
-
-/**
- * 空の行に描く文字。文字のない Text では、空の行が描かれなかった（2026-12-11 の手での確かめ。ライセンスの全文の見出しの前の空の行）ので、
- * 幅 1 の見えない文字を描く。ふつうの空白でなくノーブレークスペースにするのは、文字を詰める画面（Desktop など）でも、行を残すため
- */
-const BLANK_LINE = '\u00a0'
 
 const INITIAL: PaneState = { view: { kind: 'characters' }, query: '', styleQuery: '', focusKey: null, phase: 'open', install: null, line: null, licenseRead: false }
 // 形を変えたら shape の札も変える（前の版が持っていた値を、初期値として読み直すため）。なくてもよい欄を足すだけなら変えない（licenseRead）
@@ -211,19 +224,10 @@ let requested: string | null = null
 let moved = false
 /** 最後に係に送った nearby（JSON の文字列。同じものを送り直さない。係は、nearby が来るたびに待つ時間を数え直すため） */
 let sentNearby = ''
-/** 見出しの頭の印を回すタイマー（回していないときは null。ホットリロードでは、Claude Code が止める） */
-let spinner: Timer | null = null
-/** 最後に開いたときに渡した幅（中身の幅が変わったときだけ、開き直して渡し直す） */
-let openedColumns: number | null = null
-/** ペインを横に並べているか（最後に描いたときの席。上に開いているときは、幅を渡し直さない） */
-let docked = false
-/** 上に開いている間に中身の幅が変わったか（横に並べたら、渡し直す） */
-let columnsPending = false
-/**
- * 最後に描いたときのターミナルの幅（e.viewport.columns）。変わったら、同じ幅をもう一度渡して、Claude Code に上限（ターミナルの幅の 45%）を
- * 当て直させる（上限は開くたびに決め直すと書かれているが、ターミナルの幅が変わったときに当て直すかは書かれていないため）
- */
-let viewportColumns: number | null = null
+/** 見出しの頭の印を回すタイマー（ホットリロードでは、Claude Code が止める） */
+const spinner: SpinnerTimer = { timer: null }
+/** ペインの幅を、中身の幅（contentColumns()）に合わせるための覚え（pane-parts.ts の PaneWidth） */
+const width = newPaneWidth()
 
 export const register: Register = on => {
   on('command.run', { command: COMMANDS }, async ($, e) => {
@@ -246,15 +250,14 @@ export const register: Register = on => {
       moved = false
       drawn = null
       sentNearby = ''
-      docked = false
-      columnsPending = false
-      viewportColumns = null
+      restartPaneWidth(width)
       await update($, pane, () => INITIAL)
       await update($, voices, () => null)
     }
     paneOpen = true
-    openedColumns = contentColumns(await read($, pane), await read($, voices))
-    const opened = await $.ui.open({ ...paneArgs(openedColumns), focus: true })
+    const columns = contentColumns(await read($, pane), await read($, voices))
+    width.opened = columns
+    const opened = await $.ui.open({ ...paneArgs(columns), focus: true })
     if (!opened.isPlaced) {
       await closeOwnPane($)
       return { text: notPlacedLine(opened.reason), isTextDisplayOnly: true }
@@ -268,6 +271,15 @@ export const register: Register = on => {
     if (!isPaneSupported(await $.session.version())) return next(e)
     return { text: await toggleSpeech($, e.args), isTextDisplayOnly: true }
   })
+
+  on('command.run', { command: SETUP_COMMAND }, async ($, e, next) => {
+    // 窓に要る機能のない版では、今までどおりスキルとフック（scripts/setup.js）に任せる
+    if (!isPaneSupported(await $.session.version())) return next(e)
+    return runSetupCommand($, e.args)
+  })
+
+  // エンジンを入れる窓の、描く・キー・焦点・閉じる・読み込み直しのフック
+  registerSetupPane(on)
 
   on('ui.close', { id: PANE }, async ($, e, next) => {
     // 閉じている途中に、幅を渡し直す $.ui.open（syncColumns()）が閉じたペインを開き直さないよう、閉じる前に閉じたことにする
@@ -367,18 +379,10 @@ export const register: Register = on => {
     // 本文の大きさを渡して、ライセンスの画面の全文が窓に収まるかも決める（描くたびに決め直すので、窓が広がって収まったときも入れられる）
     const layout = paneLayout(state, list, terminal, { rows: e.props.scroll.bodyRows, columns: e.props.bodyColumns })
     drawn = { view: state.view, rows: layout.rows, keys: layout.keys, terminal, search: layout.search, state, list, licenseFits: layout.licenseFits }
-    docked = e.props.placement === 'dock'
-    // 上に開いている間に中身の幅が変わっていたら、横に並べたときに渡し直す（描いている間は開けないので、描き終えてから）
-    if (docked && columnsPending) {
-      columnsPending = false
-      $.clock.after(0, () => void syncColumns($))
-    }
-    // ターミナルの幅が変わったら、同じ幅を渡し直して、上限を当て直させる（viewportColumns の説明）
-    const terminalColumns = e.viewport?.columns ?? null
-    if (docked && viewportColumns !== null && terminalColumns !== null && terminalColumns !== viewportColumns) {
-      $.clock.after(0, () => void syncColumns($, true))
-    }
-    viewportColumns = terminalColumns
+    // 上に開いている間に中身の幅が変わっていたか、ターミナルの幅が変わったら、描き終えてから渡し直す（paneRendered()）
+    const resync = paneRendered(width, e.props.placement, e.viewport?.columns ?? null)
+    if (resync.sync) $.clock.after(0, () => void syncColumns($))
+    if (resync.force) $.clock.after(0, () => void syncColumns($, true))
     // 描く key は、行の key に一覧の中の位置を付けたもの（drawnKey() の説明）
     const keyOf = (row: FocusRow, index: number) => positionKey(row.key, index)
 
@@ -489,13 +493,7 @@ export const register: Register = on => {
     }
 
     // 知らせと状態の行。色は、入れ終えたら緑、取り消したときと失敗したときは赤、ほかは薄い字（色の出ない画面でも、行の頭の ✔ と ✖ で分かる）
-    const statusText = (line: StatusLine) =>
-      Text({
-        dimColor: line.tone === 'dim',
-        color: line.tone === 'dim' ? undefined : line.tone,
-        wrap: 'truncate-end',
-        children: statusLineText(line, tick),
-      })
+    const statusText = (line: StatusLine) => Text(statusTextProps(line, tick))
     // 一覧より上の行（見出し、状態の行、塊の間の空行。headLines()）
     const headLine = (line: HeadLine) => {
       switch (line.kind) {
@@ -617,7 +615,7 @@ async function onAnswer($: EngineInterface, h: Helper, answer: Answer | null): P
       await onInstallAnswer($, h, answer)
       return
     case 'cleanup':
-      await appendNotices($, cleanupNotices(answer))
+      await appendNotices($, cleanupNotices(answer), 'saved')
       return
     case 'error':
       if (answer.request === 'save') await saveFailed($, h, answer)
@@ -660,20 +658,12 @@ async function realignFocus($: EngineInterface, h: Helper, before: readonly Row[
 }
 
 /**
- * ペインの幅を、中身の幅（contentColumns()）に合わせる。変わったときだけ、同じ id で開き直して渡し直す（焦点は求めない）。
- * force なら、変わっていなくても渡し直す（ターミナルの幅が変わったとき。viewportColumns の説明）。
- * 横に並べているときだけ（上に開いているときは columns を使わないので、横に並べたときに渡し直す）
+ * ペインの幅を、中身の幅（contentColumns()）に合わせる。変わったときだけ、同じ id で開き直して渡し直す（焦点は求めない。paneWidthToSend()）。
+ * force なら、変わっていなくても渡し直す（ターミナルの幅が変わったとき）
  */
 async function syncColumns($: EngineInterface, force = false): Promise<void> {
   const columns = contentColumns(await read($, pane), await read($, voices))
-  // 読んでいる間に閉じたときも開き直さないよう、開く直前に確かめる
-  if (!paneOpen || (!force && columns === openedColumns)) return
-  if (!docked) {
-    columnsPending = true
-    return
-  }
-  openedColumns = columns
-  await $.ui.open(paneArgs(columns)).catch(() => {})
+  if (paneWidthToSend(width, columns, paneOpen, force)) await $.ui.open(paneArgs(columns)).catch(() => {})
 }
 
 /**
@@ -686,9 +676,8 @@ async function syncSpinner($: EngineInterface): Promise<void> {
     stopSpinner()
     return
   }
-  if (spinner !== null) return
-  spinner = $.clock.every(SPINNER_INTERVAL_MS, () => {
-    void update($, spin, tick => (tick + 1) % SPINNER_FRAMES.length).catch(() => {})
+  startSpinnerTimer($, spinner, () => {
+    void update($, spin, nextSpinnerTick).catch(() => {})
   })
 }
 
@@ -755,25 +744,12 @@ async function closeOwnPane($: EngineInterface): Promise<void> {
 
 /** 見出しの頭の印を止める（画面を閉じた、開き直した、係が終わった、そろった） */
 function stopSpinner(): void {
-  spinner?.cancel()
-  spinner = null
-}
-
-/** 会話に、知らせを 1 行ずつ出す。足せない行があっても、次の行は足してみる。例外を投げない */
-async function appendNotices($: EngineInterface, texts: readonly string[]): Promise<void> {
-  for (const text of texts) {
-    try {
-      // 名前のない知らせは、ターミナルに描かれない（名前付きの行は、その 1 行目が薄い字で描かれる）
-      await $.session.append({ message: { type: 'system', name: 'voice-reply.saved', content: [{ type: 'text', text }] } })
-    } catch {
-      // 会話に足せなくても、声は書けている
-    }
-  }
+  stopSpinnerTimer(spinner)
 }
 
 /** 声を決めたことを会話に出す。読み上げをオンにしたときは、要約の指示も、次の返事のときに Claude が読む知らせとして渡す */
 async function announceSaved($: EngineInterface, answer: Extract<Answer, { type: 'save' }>): Promise<void> {
-  await appendNotices($, savedNotices(answer))
+  await appendNotices($, savedNotices(answer), 'saved')
   await tellClaude($, answer.prompt)
 }
 
@@ -789,12 +765,7 @@ async function tellClaude($: EngineInterface, prompt: string | null | undefined)
 /** 読み上げのオン・オフを切り替えて、Claude に指示を渡し、コマンドの出力として出す 1 行を返す。例外を投げない */
 async function toggleSpeech($: EngineInterface, args: string): Promise<string> {
   try {
-    const env = await $.process.hookEnv()
-    const { stdout } = await $.process.run(['node', `${env.CLAUDE_PLUGIN_ROOT}/scripts/toggle.js`, 'mod'], {
-      env,
-      stdin: JSON.stringify({ command_args: args }),
-      timeoutMs: TOGGLE_TIMEOUT_MS,
-    })
+    const stdout = await runModScript($, 'toggle.js', [], { stdin: JSON.stringify({ command_args: args }), timeoutMs: TOGGLE_TIMEOUT_MS })
     const result = parseToggleResult(stdout)
     if (result === null) return toggleFailedLine('no answer')
     await tellClaude($, result.prompt)
@@ -866,14 +837,8 @@ async function moveFocus($: EngineInterface, key: string): Promise<void> {
  */
 async function placeFocus($: EngineInterface, key: string): Promise<boolean> {
   const element = drawnKey(rowsOf(await read($, pane), await read($, voices)), key)
-  if (element === null) return false
-  try {
-    const result = await $.ui.focus({ requestId: PANE, key: element })
-    if (result.deny !== undefined) return false
-  } catch {
-    // ペインがもう閉じたなど。焦点は前のまま
-    return false
-  }
+  // 断られた、ペインがもう閉じたなど。焦点は前のまま
+  if (element === null || !(await focusElement($, PANE, element))) return false
   focused = key
   return true
 }
@@ -899,7 +864,7 @@ async function switchView($: EngineInterface, view: PaneView, focusKey: string |
   await stopPreview($)
   if (focusKey === null) {
     focused = null
-    void scrollToStart($)
+    void scrollToStart($, PANE)
   } else {
     void previewOnArrival($, focusKey, viewSwitches)
   }
@@ -972,15 +937,6 @@ async function cancelInstall($: EngineInterface): Promise<void> {
   const h = helper
   if (h === null || h.finishing) return
   await sendTo($, h, { type: 'cancel' })
-}
-
-/** 一覧の一番上を見せる（$.ui.scroll のない版や、ペインが閉じたときは何もしない） */
-async function scrollToStart($: EngineInterface): Promise<void> {
-  try {
-    await $.ui.scroll({ in: PANE, to: 'start' })
-  } catch {
-    // 一番上を見せられなくても、読むことはできる
-  }
 }
 
 /** 決めた声を係に送る。答え（save か error）は readAnswers() が受ける */

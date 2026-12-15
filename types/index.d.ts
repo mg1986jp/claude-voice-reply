@@ -1,5 +1,5 @@
 /**
- * 声を選ぶ画面（hooks/voice-pane.ts）の型の決まり。係（scripts/voice-picker.js）の答えの形と、画面が $.state に持つ値。
+ * 声を選ぶ画面（hooks/voice-pane.ts）とエンジンを入れる窓（hooks/setup-pane.ts）の型の決まり。係（scripts/voice-picker.js）の答えの形と、画面が $.state に持つ値。
  * 係の命令と答えの形は、scripts/voice-picker.js の頭の説明が正本。形を変えたときは、ここと atom の shape の札も合わせて変える
  */
 
@@ -149,9 +149,51 @@ export type PaneState = {
   licenseRead?: boolean
 }
 
+/**
+ * エンジンを入れる窓（hooks/setup-pane.ts。#103）が持つ、エンジンの一覧の形。scripts/setup.js の mod の形の list の答え（ファイルの頭の説明が
+ * 正本）。形を変えたときは、ここと atom の shape の札も合わせて変える
+ *   status            エンジンの状態の種類（scripts/engines/setup-text.js の EngineStatus）
+ *   installedVersion  起動する版（入れ替え終わるまでは古い版）。入っていなければ null
+ *   update            入っている版と表の版の違い（older なら、install で表の版に入れ替える）。表の版が入っているときと、入っていないときは null
+ *   port              ポートで動いているもの（running、other、none）
+ *   keeper            見張り役の状態（starting、ready、stopping）。見張り役がいなければ null
+ *   progress          入れている途中と、入れ替えている途中の、今の段と量。ほかは null
+ *   lastRun           setup で最後に入れたときの結果。入れている途中と、まだ入れていなければ null
+ *   items             説明の項目（項目と値の組。value は 1 行の文か、箇条書きの文の並び。command があれば、そのまま写して打つ 1 行）
+ */
+export type SetupEngineStatus = 'noAsset' | 'replacing' | 'installing' | 'installed' | 'external' | 'notInstalled'
+export type SetupItem = { label: string; value: string | string[]; command?: string }
+/** 入れている途中の段（download、extract、waiting、start）と、DL した量と全部の大きさ（バイト）。時刻は ISO 8601 */
+export type SetupStepProgress = { step: string | null; downloaded: number | null; total: number | null; startedAt: string | null; updatedAt: string | null }
+export type SetupLastRun = { status: 'done' | 'failed' | 'stopped'; step: string | null; error: string | null; startedAt: string | null; finishedAt: string | null }
+export type SetupEngine = {
+  name: string
+  displayName: string
+  version: string
+  status: SetupEngineStatus
+  installedVersion: string | null
+  update: 'older' | 'newer' | 'unknown' | null
+  port: string
+  keeper: string | null
+  progress: SetupStepProgress | null
+  lastRun: SetupLastRun | null
+  items: SetupItem[]
+}
+
+/**
+ * エンジンを入れる窓の状態
+ *   engines   エンジンの一覧（届くまでは null）
+ *   focusKey  焦点のあるエンジンの名前（下の欄に、その説明を出す）。まだ決まっていなければ null
+ *   line      一覧の上に出す ✖ の 1 行（一覧を読めなかった、打った名前のエンジンがない）。なければ null
+ */
+export type SetupPaneState = { engines: SetupEngine[] | null; focusKey: string | null; line: string | null }
+
 declare module 'claude-code' {
   interface PluginState {
-    /** spin は、見出しと状態の行の頭で回す印の何コマ目か（hooks/voice-pane.ts の回すタイマーが書く） */
-    'voice-reply': { pane: Shaped<PaneState>; list: Shaped<PickerList | null>; spin: number }
+    /**
+     * spin は、見出しと状態の行の頭で回す印の何コマ目か（hooks/voice-pane.ts の回すタイマーが書く）。setup と setupSpin は、エンジンを
+     * 入れる窓の状態と、その窓で回す印の何コマ目か（hooks/setup-pane.ts）
+     */
+    'voice-reply': { pane: Shaped<PaneState>; list: Shaped<PickerList | null>; spin: number; setup: Shaped<SetupPaneState>; setupSpin: number }
   }
 }
