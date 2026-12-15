@@ -277,21 +277,21 @@ async function openPane($: EngineInterface, wanted: string | null): Promise<Comm
     return { text: notPlacedLine(opened.reason, SETUP_TITLE), isTextDisplayOnly: true }
   }
   await syncSpinner($)
-  void loadList($, id, wanted)
+  void loadList($, id, wanted, true)
   return {}
 }
 
 /**
  * 一覧を読み、窓に出す（その開き方の窓が開いているときだけ）。wanted は焦点を置くエンジンの名前（なければ今の焦点のまま）。
- * 入れている途中のエンジンがあれば、プロンプトの下の 1 行で見張る
+ * watchFound なら、入れている途中のエンジンを、プロンプトの下の 1 行で見張る
  */
-async function loadList($: EngineInterface, id: number, wanted: string | null): Promise<void> {
+async function loadList($: EngineInterface, id: number, wanted: string | null, watchFound: boolean): Promise<void> {
   const { answer, failure } = await runSetup($, ['list'], LIST_TIMEOUT_MS)
   if (!paneOpen || id !== openCount) return
   if (answer?.type === 'list') {
     const key = initialFocus(answer.engines, wanted, focused)
     await update($, setupPane, (): SetupPaneState => ({ engines: answer.engines, focusKey: key, line: unknownEngineLine(wanted, answer.engines) }))
-    watchMore($, watchesFromList(answer.engines))
+    if (watchFound) watchMore($, watchesFromList(answer.engines))
     if (key !== null && key !== focused && (await focusElement($, PANE, key))) focused = key
   } else {
     await update($, setupPane, (state): SetupPaneState => ({ ...state, line: listFailedLine(answer, failure) }))
@@ -454,13 +454,17 @@ function pollFailed($: EngineInterface, failure: string): void {
   void finish($, ended)
 }
 
-/** 見張りが終わった。入れ替えの結果は一覧で決め（replaceEnd()）、結果の 1 行を出す。窓が開いていれば、一覧を読み直す */
+/**
+ * 見張りが終わった。入れ替えの結果は一覧で決め（replaceEnd()）、結果の 1 行を出す。窓が開いていれば、一覧を読み直す。進み具合を読めずに
+ * やめたとき（unreadable）は、一覧に入れている途中と出ても見張り直さない（読めないまま、同じ知らせを繰り返さないため。窓を開き直せば見張る）
+ */
 async function finish($: EngineInterface, ended: readonly WatchEnd[]): Promise<void> {
   const needsList = ended.some(end => end.status === 'check')
   const list = needsList ? await runSetup($, ['list'], LIST_TIMEOUT_MS) : null
   const engines = list?.answer?.type === 'list' ? list.answer.engines : null
   showResults($, ended.map(end => endLine(replaceEnd(end, engines))))
-  if (paneOpen) await loadList($, openCount, null)
+  const unreadable = ended.some(end => end.status === 'unreadable')
+  if (paneOpen) await loadList($, openCount, null, !unreadable)
 }
 
 /** 結果の 1 行を、プロンプトの下に RESULT_LINE_MS の間出し、会話にも 1 行ずつ出す */
