@@ -17,8 +17,9 @@
  *   マウスのホイールとトラックパッドのスクロール（Claude Code が overflowY="scroll" の Box を動かす。ここでは、一覧の行が全部その Box に
  *   入り、検索欄とキーの説明がその外にあることを確かめる）。窓が動いたときに起きる ui.scroll は、行数をテストが決めた入力を
  *   $.ui.scroll に渡して起こす
- *   mod が $.ui.focus で置く焦点（テストの道具では置かれず、フックにも届かない）と、置けたあとの試し聞き（上下の矢印、検索欄の Enter、
- *   一覧の切り替え）。test/voice-pane.test.js で確かめる
+ *   mod が $.ui.focus で置く焦点と、置けたあとの試し聞き（上下の矢印、検索欄の Enter、一覧の切り替え）。test/voice-pane.test.js で確かめる。
+ *   mod が置く焦点は、v2.1.346 までのテストの道具では置かれず、フックにも届かない。v2.1.347 からは、ui.focus のフックに届いて置かれ、
+ *   一覧を切り替えたあとに試し聞き（preview）が届く。版で変わるので、切り替えのテストは、試し聞きを除いて比べる（switches()）
  *
  * テストの中に条件分岐の文や三項演算子は書かない（分岐は表から引く）。
  */
@@ -80,6 +81,7 @@ type Opening = { isPlaced: true } | { isPlaced: false; reason: string }
  *   opens, closes    mod の $.ui.open と $.ui.close に渡されたもの
  *   spawned, sent    起動した係（argv と env）、係に送った命令（JSON を読んだもの）
  *   commands()       係に送った命令のうち、nearby でないもの
+ *   switches()       commands() のうち、preview でないもの（一覧を切り替えたあとの試し聞きは、テストの道具の版で届いたり届かなかったりする）
  *   nearby()         係に送った nearby の voices（送った順）
  *   ended, closed    標準入力を閉じた係、閉じた係（token）
  *   version          $.session.version の答え（動いている Claude Code の版。初期値は v2.1.340）
@@ -105,6 +107,7 @@ function setUp(on: On, opening: Opening = { isPlaced: true }) {
     spawned: [] as Message[],
     sent,
     commands: () => sent.filter(message => message.type !== 'nearby'),
+    switches: () => sent.filter(message => message.type !== 'nearby' && message.type !== 'preview'),
     nearby: () => sent.filter(message => message.type === 'nearby').map(message => message.voices),
     ended: [] as string[],
     closed: [] as string[],
@@ -374,7 +377,7 @@ for (const surface of SURFACES) {
       const back = { terminal: 'Esc', desktop: '‹ Back' }[surface]
       expect((await ui.find({ type: 'Text', text: /^↑↓/ }))?.text).toBe(`↑↓ to select · Enter to select · ${back} to go back`)
       expect((await ui.findAll({ type: 'Button' })).map(button => button.text).slice(-2), '選んでいるスタイルの右の端に ✓').toEqual(['ノーマル', 'あまあま ✓'])
-      expect(world.commands(), '切り替えたら stop（焦点を置いた行の試し聞きは、mod が焦点を置いてから。テストの道具では置かれない）').toEqual([{ type: 'list' }, { type: 'stop' }])
+      expect(world.switches(), '切り替えたら stop（焦点を置いた行の試し聞きは、mod が焦点を置いてから。置かれるかは、テストの道具の版による）').toEqual([{ type: 'list' }, { type: 'stop' }])
       await ui.press({ key: styles.at(-2) ?? '' })
       expect(world.commands().at(-1)).toEqual({ type: 'save', voice: { engine: 'aivisspeech', styleId: 11 } })
       expect((await ui.find({ type: 'Text', text: /^Saving/ }))?.text).toBe(FOOTER.saving)
@@ -394,7 +397,7 @@ test('スタイルの一覧の「‹ Back」（Desktop と VS Code。Esc で戻�
   await ui.press({ key: 'back@0' })
   expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([KEY.mao, KEY.anna, KEY.kyoko])
   expect((await ui.find({ type: 'Input', key: 'search' }))?.props.placeholder).toBe('Filter by name')
-  expect(world.commands(), '開いたときと戻ったときに stop').toEqual([{ type: 'list' }, { type: 'stop' }, { type: 'stop' }])
+  expect(world.switches(), '開いたときと戻ったときに stop').toEqual([{ type: 'list' }, { type: 'stop' }, { type: 'stop' }])
   await ui.unmount()
 })
 
@@ -722,7 +725,7 @@ for (const surface of SURFACES) {
     expect((await ui.find({ type: 'Text', text: /^Size/ }))?.text).toBe('Size: ~251 MB (v1.0.0)')
     expect((await ui.find({ type: 'Text', text: /^License/ }))?.text).toBe('License: ACML 1.0')
     expect((await ui.find({ type: 'Text', text: /^↑↓/ }))?.text).toBe(`↑↓ to preview · Enter to view license · ${back.word} to go back`)
-    expect(world.commands()).toEqual([{ type: 'list' }, { type: 'stop' }])
+    expect(world.switches()).toEqual([{ type: 'list' }, { type: 'stop' }])
 
     await ui.press({ key: `hubstyle:h-kohaku:0@${offset}` })
     expect((await ui.find({ type: 'Text', text: 'コハク／ノーマル' }))?.props.bold).toBe(true)
@@ -733,7 +736,7 @@ for (const surface of SURFACES) {
     expect((await ui.findAll({ type: 'Text' })).at(-1)?.text, '全文が窓に収まるので、はじめから入れられる').toBe(agree)
     const buttons = { terminal: [], desktop: ['‹ Back', 'Agree and install'] }[surface]
     expect((await ui.findAll({ type: 'Button' })).map(button => button.text), '入れるボタンは、Enter の来ない画面だけ。全文の一番下').toEqual(buttons)
-    expect(world.commands()).toEqual([{ type: 'list' }, { type: 'stop' }, { type: 'stop' }])
+    expect(world.switches()).toEqual([{ type: 'list' }, { type: 'stop' }, { type: 'stop' }])
     await ui.unmount()
   })
 }
@@ -749,7 +752,7 @@ test('ライセンスの画面の「‹ Back」はスタイルの一覧に、ス
   expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(['back@0', 'hubstyle:h-kohaku:0@1', 'hubstyle:h-kohaku:1@2'])
   await ui.press({ key: 'back@0' })
   expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toContain(HUB_KEY.kohaku)
-  expect(world.commands()).toEqual([{ type: 'list' }, ...Array(4).fill({ type: 'stop' })])
+  expect(world.switches()).toEqual([{ type: 'list' }, ...Array(4).fill({ type: 'stop' })])
   await ui.unmount()
 })
 
