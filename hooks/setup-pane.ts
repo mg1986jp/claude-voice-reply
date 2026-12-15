@@ -66,7 +66,7 @@ import {
   watchStatusText,
 } from './setup-pane-logic'
 import type { ResultEntry, SetupAnswer, Watch, WatchEnd } from './setup-pane-logic'
-import { nextFocusKey, notPlacedLine, scrollKeyAction, SPINNER_FRAMES, SPINNER_INTERVAL_MS, statusLineText, statusTextProps } from './voice-pane-logic'
+import { nextFocusKey, notPlacedLine, scrollKeyPatch, SPINNER_FRAMES, SPINNER_INTERVAL_MS, statusLineText, statusTextProps } from './voice-pane-logic'
 import type { StatusLine } from './voice-pane-logic'
 
 const PANE = 'setup'
@@ -165,8 +165,7 @@ export function registerSetupPane(on: On): void {
   })
   // PageUp と PageDown は、説明を 1 画面ずつスクロールさせる（ライセンスの画面と同じ）
   on('ui.key', { component: 'Pane', requestId: PANE, key: ['pageup', 'pagedown'] }, async ($, e, next) => {
-    const action = scrollKeyAction(e.key)
-    return next(action === null ? e : { ...e, action })
+    return next({ ...e, ...scrollKeyPatch(e.key) })
   })
   // ← と → は何もしない（行の上で Claude Code に渡すと、セッションが裏に回る。この窓には文字を打つ欄がない）
   on('ui.key', { component: 'Pane', requestId: PANE, key: ['left', 'right'] }, async () => ({}))

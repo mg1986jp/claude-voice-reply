@@ -977,6 +977,15 @@ export function scrollKeyAction(key: string): string | null {
   return LICENSE_KEY_ACTIONS[key] ?? null
 }
 
+/**
+ * ui.key の入力に足すもの（next({ ...e, ...scrollKeyPatch(e.key) })）。スクロールに使うキーは、その action（scrollKeyAction()）。
+ * ほかのキーは、何も足さない（エンジンを入れる窓は、PgUp と PgDn だけを受けるので、いつも action が付く）
+ */
+export function scrollKeyPatch(key: string): { action: string } | Record<string, never> {
+  const action = scrollKeyAction(key)
+  return action === null ? {} : { action }
+}
+
 export function isFocusRow(row: Row): row is FocusRow {
   return 'key' in row
 }
