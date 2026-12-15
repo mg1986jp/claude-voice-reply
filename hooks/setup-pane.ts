@@ -370,7 +370,9 @@ async function startInstall($: EngineInterface, name: string): Promise<void> {
     void poll($)
     return
   }
+  // 何も始めなかったので、待っていた見張りを外し、見張るものがなくなったらタイマーも止める
   watches = watches.filter(watch => !(watch.name === name && watch.pending))
+  syncTimers($)
   showResults($, [start.line])
 }
 
