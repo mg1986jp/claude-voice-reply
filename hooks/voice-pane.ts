@@ -588,7 +588,9 @@ async function readAnswers($: EngineInterface, h: Helper, exited: () => void): P
   exited()
   // 一覧はもう変わらないので、印を止める（開き直したあとに前の係が終わったときは、新しい係の印なので止めない）
   if (h.paneId === paneId) stopSpinner()
-  if (!h.done) await showLine($, h.paneId, HELPER_STOPPED_LINE, true)
+  // mod が読み込み直されたあと（ホットリロード、claude plugin test の環境が終わったあと）は、$.state を読み書きできず断られるので、
+  // 知らせずに係を閉じる（受け止めない失敗を残さない）
+  if (!h.done) await showLine($, h.paneId, HELPER_STOPPED_LINE, true).catch(() => {})
   await $.process.close({ token: h.token }).catch(() => {})
 }
 
