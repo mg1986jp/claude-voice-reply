@@ -644,6 +644,25 @@ test('入れ終わったときに窓が開いていれば、一覧を読み直�
   assert.equal(pane.timers(), 0);
 });
 
+test('進み具合を読めずに見張りをやめたあと、窓が開いていれば一覧を読み直すが、見張りは始め直さない。窓を開き直したら始め直す', async () => {
+  const { pane, js } = await openSetup({ args: 'voicevox install', js: { progress: [json(VOICEVOX_OLD), json(VOICEVOX_62)] } });
+  js.list = json(listOf(aivis(), voicevox({ status: 'installing' })));
+  await pane.command(SETUP);
+  js.progress = [fail('timed out')];
+  for (let poll = 0; poll < 5; poll += 1) await pane.tickEvery(2000);
+  // 一覧は読み直す（入れている途中のまま）。見張らないので、1 行の印と進み具合を読むタイマーは止まったまま（窓の印だけが回る）
+  assert.deepEqual(commandsOf(pane).slice(-2), ['progress', 'list']);
+  assert.deepEqual(
+    [pane.statusLine(), pane.intervals()],
+    ['✖ VOICEVOX ENGINE install: could not read the progress - timed out. Run /voice-reply:setup to check.', [100]],
+  );
+  // 窓を開き直したら、一覧の入れている途中のエンジンを、また見張る
+  await pane.setup.closePane();
+  await pane.command(SETUP);
+  assert.deepEqual(commandsOf(pane).slice(-2), ['list', 'progress']);
+  assert.deepEqual(pane.intervals().sort(), [100, 100, 2000]);
+});
+
 // ---- 読み込み直したとき ----
 
 test('読み込み直したとき（session.start）に入れている途中なら、プロンプトの下の 1 行の見張りを始め直す。ほかのプラグインの答えはそのまま返す', async () => {
