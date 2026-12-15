@@ -1,5 +1,6 @@
 /**
  * /voice-reply:toggle のフック（scripts/toggle.js）を実際に起動するテスト: 引数と今の状態からオン・オフを決め、オンにしたとき、読み上げが動く OS でだけ要約の指示を渡す
+ * mod の形（引数 mod。hooks/voice-pane.ts が起動する）では、Claude に伝える文章でなく、結果を 1 行の JSON で返すことも確かめる
  *   npm test
  *
  * OS は test/fixtures/platform.js で決める（どの OS でも、Mac・Windows・それ以外のふるまいを確かめるため）。
@@ -166,4 +167,61 @@ test('思いがけない例外が起きても、何も出さずに終了コー�
   assert.equal(result.status, 0);
   assert.equal(result.stdout, '');
   assert.equal(result.stderr, '', '例外を外に出さない');
+});
+
+// ---- mod の形（引数 mod。hooks/voice-pane.ts が起動する。#102） ----
+
+/** toggle.js を、mod の形で、Mac として動いていることにして起動する */
+function runAsMod(env, input, fixtures = []) {
+  return spawnSync(process.execPath, ['--require', PLATFORM, ...fixtures.flatMap((fixture) => ['--require', fixture]), TOGGLE, 'mod'], {
+    env: { ...h.envWithoutVoiceReply(), FAKE_PLATFORM: 'darwin', ...env },
+    input,
+    encoding: 'utf8',
+  });
+}
+/** mod の形の答え（1 行の JSON） */
+const resultOf = (result) => JSON.parse(result.stdout);
+/** 切り替えたときの答え */
+const switched = (enabled, prompt) => ({ outcome: 'switched', enabled, detail: null, prompt });
+
+test('mod の形では、Claude に伝える文章は作らず、切り替えた結果と Claude に渡す指示を、1 行の JSON で返す', (t) => {
+  // [説明, OS, 前の状態, 引数, 答え, あとの状態]
+  const cases = [
+    ['引数なし: オンからオフにする', 'darwin', 'on', '', switched(false, NO_SPEAK), 'off'],
+    ['引数なし: オフからオンにする', 'darwin', 'off', '', switched(true, readSpeakPrompt()), 'on'],
+    ['off: もうオフでも、オフにしたと答える', 'darwin', 'off', 'off', switched(false, NO_SPEAK), 'off'],
+    ['on: 大文字と前後の空白があっても on として読む', 'win32', 'off', ' ON ', switched(true, readSpeakPrompt()), 'on'],
+    ['on: この OS に対応する声がない', 'linux', 'off', 'on', { outcome: 'noVoice', enabled: true, detail: null, prompt: NO_SPEAK }, 'on'],
+    ['使えない引数: 変えず、前後の空白を除いた引数を返す', 'darwin', 'on', ' xyz ', { outcome: 'badArgument', enabled: true, detail: 'xyz', prompt: null }, 'on'],
+  ];
+  for (const [label, platform, before, args, expected, after] of cases) {
+    const dataDir = h.makeWorkDir(t);
+    h.prepareState(dataDir, before);
+    const result = runAsMod({ CLAUDE_PLUGIN_DATA: dataDir, FAKE_PLATFORM: platform }, inputWith({ command_args: args }));
+    assert.equal(result.status, 0, label);
+    assert.deepEqual(resultOf(result), expected, label);
+    assert.equal(stateOf(dataDir), after, label);
+  }
+});
+
+test('mod の形で、切り替えられないときは、わけと今の状態を返す。データフォルダがないときは、今の状態も null', (t) => {
+  const file = path.join(h.makeWorkDir(t), 'data');
+  fs.writeFileSync(file, '');
+  const failed = resultOf(runAsMod({ CLAUDE_PLUGIN_DATA: file }, inputWith({ command_args: 'off' })));
+  assert.deepEqual({ ...failed, detail: typeof failed.detail }, { outcome: 'failed', enabled: true, detail: 'string', prompt: null }, 'disabled を作れない');
+  assert.notEqual(failed.detail, '', 'わけは空でない');
+  assert.deepEqual(resultOf(runAsMod({ CLAUDE_PLUGIN_DATA: '' }, inputWith({ command_args: 'off' }))), { outcome: 'noDataDir', enabled: null, detail: null, prompt: null });
+});
+
+test('mod の形で、指示を読めないときは、prompt を null にする（空の知らせを Claude に渡さない）', (t) => {
+  // [説明, 前の状態, 引数, 答え]
+  const cases = [
+    ['オフにしたとき', 'on', 'off', switched(false, null)],
+    ['オンにしたとき', 'off', 'on', switched(true, null)],
+  ];
+  for (const [label, before, args, expected] of cases) {
+    const dataDir = h.makeWorkDir(t);
+    h.prepareState(dataDir, before);
+    assert.deepEqual(resultOf(runAsMod({ CLAUDE_PLUGIN_DATA: dataDir }, inputWith({ command_args: args }), [NO_PROMPT])), expected, label);
+  }
 });

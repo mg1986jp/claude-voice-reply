@@ -51,7 +51,11 @@
  *   開き直して渡し直す（開いている id を開くと、2 つ目の画面は作らず、columns などを決め直す。横に並べているときだけ。上に開いているときは
  *   columns を使わない）。Claude Code が、ターミナルの幅の 45% までに収める。ターミナルの幅が変わったときも、同じ幅を渡し直して当て直させる
  * - 読み上げがオフのときに声を決めたら、係が返す 1 行（「Speech: off → on」）を会話に出し、要約の指示（prompts/speak.md）を、
- *   次の返事のときに Claude が読む知らせとして渡す（そのセッションの始めにオフで、指示を受け取っていないため。toggle.js と同じ）
+ *   次の返事のときに Claude が読む知らせとして渡す（そのセッションの始めにオフで、指示を受け取っていないため。tellClaude()）
+ * - /voice-reply:toggle も、スキル（skills/toggle/）より先にここで受ける（#102）。画面は開かず、scripts/toggle.js を起動して切り替え、結果の
+ *   1 行（「Voice: on」「Voice: off」）だけをコマンドの出力として出す（toggleSpeech()）。Claude は動かさないので、返事にはならない。
+ *   オンなら要約の指示、オフなら要約は付けなくてよいという指示（prompts/no-speak.md）を、声を決めたときと同じく、次の返事のときに
+ *   Claude が読む知らせとして渡す。v2.1.339 より古い版では、今までどおりスキルとフックに任せる
  * - Claude Code が v2.1.333 より古いと、このファイルは読み込まれない（mod の仕組みがあっても ui.key を知らない版は、読み込むときの検査で
  *   ファイルごと断る）。そのときは、代わりのフック（scripts/voice-fallback.js）とスキルが、版を上げる案内の 1 行を返す。
  *   v2.1.333 から v2.1.338 は、このファイルを読み込むが、画面に要る機能（係を起動する $.process.open は v2.1.336 から、一覧をスクロール
@@ -113,6 +117,7 @@ import {
   paneLayout,
   paneMode,
   parseAnswer,
+  parseToggleResult,
   positionKey,
   pressAction,
   previewRequest,
@@ -132,6 +137,8 @@ import {
   stateAfterEdit,
   stateAfterInstallStart,
   TOO_OLD_LINE,
+  toggleFailedLine,
+  toggleLine,
   toList,
   TYPED_KEY,
   viewRows,
@@ -147,6 +154,10 @@ import type { Answer, FocusRow, HeadLine, LicenseSpan, NearbyRequest, PreviewReq
  * 文字だけを読んで、受けるコマンドを確かめるため）
  */
 const COMMANDS = ['voice-reply:voice', 'voice-reply:fullvoice'] as const
+/** 読み上げのオン・オフを切り替えるコマンド（画面は開かない。#102） */
+const TOGGLE_COMMAND = 'voice-reply:toggle'
+/** 切り替えの処理（scripts/toggle.js）が終わるのを待つ上限（hooks/hooks.json の、同じ処理のフックの timeout と同じ 10 秒） */
+const TOGGLE_TIMEOUT_MS = 10_000
 const PANE = 'voice'
 /** ペインの本文の行数の望み（上に開くときの高さ。入りきらない分は、一覧をスクロールする） */
 const PANE_ROWS = 20
@@ -250,6 +261,12 @@ export const register: Register = on => {
     }
     if (!reopening) void startHelper($, paneId, mode)
     return {}
+  })
+
+  on('command.run', { command: TOGGLE_COMMAND }, async ($, e, next) => {
+    // 動くことを確かめていない版では、今までどおりスキルとフックに任せる
+    if (!isPaneSupported(await $.session.version())) return next(e)
+    return { text: await toggleSpeech($, e.args), isTextDisplayOnly: true }
   })
 
   on('ui.close', { id: PANE }, async ($, e, next) => {
@@ -755,10 +772,33 @@ async function appendNotices($: EngineInterface, texts: readonly string[]): Prom
 /** 声を決めたことを会話に出す。読み上げをオンにしたときは、要約の指示も、次の返事のときに Claude が読む知らせとして渡す */
 async function announceSaved($: EngineInterface, answer: Extract<Answer, { type: 'save' }>): Promise<void> {
   await appendNotices($, savedNotices(answer))
+  await tellClaude($, answer.prompt)
+}
+
+/** 指示を、次の返事のときに Claude が読む知らせとして渡す（Claude は動かさない。指示がなければ何もしない）。例外を投げない */
+async function tellClaude($: EngineInterface, prompt: string | null | undefined): Promise<void> {
   try {
-    if (answer.prompt) await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: answer.prompt }] } })
+    if (prompt) await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: prompt }] } })
   } catch {
-    // 指示を渡せなくても、次のセッションの始めに渡る
+    // 渡せなくても、読み上げるかどうかは変わらない。要約の指示は、次のセッションの始めに渡る
+  }
+}
+
+/** 読み上げのオン・オフを切り替えて、Claude に指示を渡し、コマンドの出力として出す 1 行を返す。例外を投げない */
+async function toggleSpeech($: EngineInterface, args: string): Promise<string> {
+  try {
+    const env = await $.process.hookEnv()
+    const { stdout } = await $.process.run(['node', `${env.CLAUDE_PLUGIN_ROOT}/scripts/toggle.js`, 'mod'], {
+      env,
+      stdin: JSON.stringify({ command_args: args }),
+      timeoutMs: TOGGLE_TIMEOUT_MS,
+    })
+    const result = parseToggleResult(stdout)
+    if (result === null) return toggleFailedLine('no answer')
+    await tellClaude($, result.prompt)
+    return toggleLine(result)
+  } catch (err) {
+    return toggleFailedLine(err instanceof Error ? err.message : String(err))
   }
 }
 

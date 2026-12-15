@@ -4,6 +4,7 @@
  *   const pane = await loadPane({ focus: () => ({ deny: '…' }) })   // mod を読み込み、register() を呼んでフックを集める
  *   await pane.command('voice-reply:voice')                          // コマンドを打つ。mod が待たずに始めた処理も、落ち着くまで進める
  *   await pane.answer({ type: 'list', … })                           // 係（scripts/voice-picker.js）の答えを 1 行返す
+ *   await pane.command('voice-reply:toggle', 'off')                  // 引数を付けてコマンドを打つ（$.process.run の答えは answers.run）
  *
  * mod に渡す $（ANSWERS）は、呼ばれたものを pane.calls に書き留めて、決まった答えを返すだけ。係は起動せず、音も鳴らさず、どこにもつながない。
  * 本物の Claude Code に合わせてあること:
@@ -133,6 +134,7 @@ let loads = 0;
  *   version、append、set            $.session.version、$.session.append、$.state.set（書く前に呼ぶ）
  *   open、close、focus、scroll      $.ui の同じ名前のもの
  *   hookEnv、send、end、closeHelper  $.process の hookEnv、send、end、close
+ *   run                             $.process.run（argv と init を受ける。初期値は、何も書かずに終わった答え）
  */
 async function loadPane(answers = {}) {
   loads += 1;
@@ -145,8 +147,11 @@ async function loadPane(answers = {}) {
     return { catch: (handler) => { entry.rescue = (error, ...args) => handler(...args); } };
   });
 
-  /** 呼ばれたもの（open は $.ui.open、spawn は $.process.open、closeHelper は $.process.close に渡されたもの） */
-  const calls = { open: [], close: [], focus: [], scroll: [], append: [], spawn: [], send: [], end: [], closeHelper: [], every: [] };
+  /**
+   * 呼ばれたもの（open は $.ui.open、spawn は $.process.open、closeHelper は $.process.close、run は $.process.run に渡されたもの。
+   * run は { argv, init }）
+   */
+  const calls = { open: [], close: [], focus: [], scroll: [], append: [], spawn: [], send: [], end: [], closeHelper: [], every: [], run: [] };
   const held = new Map();
   const outputs = new Map();
   const timers = new Set();
@@ -200,6 +205,7 @@ async function loadPane(answers = {}) {
     send: () => {},
     end: () => {},
     closeHelper: () => {},
+    run: () => ({ exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false }),
     ...answers,
   };
   /** 渡されたものを calls に書き留めてから、答える */
@@ -244,6 +250,10 @@ async function loadPane(answers = {}) {
       send: recorded('send', ({ token, text }) => ({ token, text })),
       end: recorded('end', ({ token }) => token),
       close: recorded('closeHelper', ({ token }) => token),
+      run: async (argv, init) => {
+        calls.run.push({ argv, init });
+        return replies.run(argv, init);
+      },
     },
     ui: {
       resolve: () => ELEMENTS,
@@ -284,7 +294,7 @@ async function loadPane(answers = {}) {
     list: () => heldAt({ plugin: 'voice-reply', key: 'list' }).value,
 
     // ---- 起こすこと（どれも、落ち着くまで進めてから、フックの答えを返す） ----
-    command: (command) => thenSettle(fire('command.run', { command })),
+    command: (command, args = '') => thenSettle(fire('command.run', { command, args })),
     /** 人がペインを閉じる（Esc、✕） */
     closePane: (next) => thenSettle(fire('ui.close', { id: 'voice' }, next)),
     key: (key, held = {}) => thenSettle(fire('ui.key', { component: 'Pane', requestId: 'voice', key, ...held })),

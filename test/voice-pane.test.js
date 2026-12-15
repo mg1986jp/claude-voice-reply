@@ -1,5 +1,6 @@
 /**
- * 声を選ぶ画面の mod（hooks/voice-pane.ts）のテスト: 描く木、キー、焦点、係に送る命令、画面の状態、会話に出す知らせ
+ * 声を選ぶ画面の mod（hooks/voice-pane.ts）のテスト: 描く木、キー、焦点、係に送る命令、画面の状態、会話に出す知らせ、
+ * /voice-reply:toggle（画面を開かずに切り替えて 1 行を返し、指示を Claude に渡す）
  *   npm test
  *
  * 偽の Claude Code（test/fixtures/fake-claude-code.js）の中で、mod をそのまま動かす。係（scripts/voice-picker.js）は起動せず、テストが係の
@@ -19,7 +20,11 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
 const h = require('./helpers');
+const { readSpeakPrompt, readNoSpeakPrompt } = require('../scripts/lib/prompts');
 const { loadPane, passed, ENV } = require('./fixtures/fake-claude-code');
 const { HELPER_STOPPED_LINE, TOO_OLD_LINE } = require('../hooks/voice-pane-logic.ts');
 
@@ -1325,4 +1330,100 @@ test('Enter の来ない画面（Desktop）では、全文の一番下の「Agre
   await pane.answer(progress('installing', 251_000_000));
   assert.deepEqual((await during(pane, () => pane.press('back@0'))).commands, []);
   assert.equal(pane.state().view.kind, 'hubLicense');
+});
+
+// ---- 読み上げのオン・オフ（/voice-reply:toggle。#102） ----
+
+const TOGGLE = 'voice-reply:toggle';
+/** toggle.js が書いた答え（$.process.run の答え） */
+const ranToggle = (stdout) => () => ({ exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false });
+/** toggle.js の結果（ToggleResult）を書いて終わった */
+const toggled = (result) => ranToggle(JSON.stringify(result));
+/** コマンドの出力の 1 行（Claude には渡らない） */
+const shown = (text) => ({ text, isTextDisplayOnly: true });
+/** 次の返事のときに Claude が読む知らせ */
+const toClaude = (text) => ({ type: 'user', content: [{ type: 'text', text }] });
+const CANNOT_CONFIRM = (message) => `Voice: could not confirm the switch - ${message}. Run /voice-reply:toggle on or /voice-reply:toggle off.`;
+
+test('/voice-reply:toggle を受けて、toggle.js を mod の形で起動し、打った引数をそのまま渡す。画面は開かず、係も起動しない', async () => {
+  const pane = await loadPane({ run: toggled({ outcome: 'switched', enabled: false, detail: null, prompt: '要約は付けなくてよい' }) });
+  assert.deepEqual(await pane.command(TOGGLE, ' OFF '), shown('Voice: off'));
+  assert.deepEqual(pane.calls.run, [
+    { argv: ['node', '/plugin-root/scripts/toggle.js', 'mod'], init: { env: ENV, stdin: '{"command_args":" OFF "}', timeoutMs: 10_000 } },
+  ]);
+  assert.deepEqual([pane.calls.open, pane.calls.spawn, pane.state()], [[], [], undefined], '画面を開かず、画面の状態も作らない');
+});
+
+test('切り替えの結果ごとに 1 行を返し、指示があれば、次の返事のときに Claude が読む知らせとして渡す', async () => {
+  // [説明, toggle.js の結果, 返す 1 行, Claude に渡す知らせ]
+  const cases = [
+    ['オフにした', { outcome: 'switched', enabled: false, detail: null, prompt: '要約は付けなくてよい' }, 'Voice: off', [toClaude('要約は付けなくてよい')]],
+    ['オンにした', { outcome: 'switched', enabled: true, detail: null, prompt: '要約の指示' }, 'Voice: on', [toClaude('要約の指示')]],
+    ['指示を読めなかった', { outcome: 'switched', enabled: true, detail: null, prompt: null }, 'Voice: on', []],
+    ['この OS に対応する声がない', { outcome: 'noVoice', enabled: true, detail: null, prompt: '要約は付けなくてよい' }, 'Voice: on - but replies are not read, as this OS has no supported voice.', [toClaude('要約は付けなくてよい')]],
+    ['使えない引数', { outcome: 'badArgument', enabled: true, detail: 'xyz', prompt: null }, 'Voice: still on - unknown option "xyz". Use on, off, or no option.', []],
+    ['書けない', { outcome: 'failed', enabled: false, detail: 'EACCES', prompt: null }, 'Voice: still off - could not switch: EACCES. Try again.', []],
+    ['データフォルダがない', { outcome: 'noDataDir', enabled: null, detail: null, prompt: null }, 'Voice: could not switch - no plugin data folder. Restart Claude Code and try again.', []],
+  ];
+  for (const [label, result, line, appended] of cases) {
+    const pane = await loadPane({ run: toggled(result) });
+    assert.deepEqual(await pane.command(TOGGLE), shown(line), label);
+    assert.deepEqual(pane.calls.append, appended, label);
+  }
+});
+
+test('toggle.js を起動できない、答えを読めないときは、切り替わったか確かめられないと返し、Claude には何も渡さない', async () => {
+  // [説明, $ の答えの差し替え, 1 行のわけ]
+  const cases = [
+    ['起動できない（node がない、待ちきれない）', { run: fail('spawn node ENOENT') }, 'spawn node ENOENT'],
+    ['Error でないもので断られた', { run: () => { throw 'refused'; } }, 'refused'],
+    ['データフォルダを作れない（hookEnv が断る）', { hookEnv: fail('cannot make the data folder') }, 'cannot make the data folder'],
+    ['何も書かずに終わった', {}, 'no answer'],
+    ['読めない答え', { run: ranToggle('{"outcome":"restart"}') }, 'no answer'],
+  ];
+  for (const [label, answers, message] of cases) {
+    const pane = await loadPane(answers);
+    assert.deepEqual(await pane.command(TOGGLE, 'on'), shown(CANNOT_CONFIRM(message)), label);
+    assert.deepEqual(pane.calls.append, [], label);
+  }
+});
+
+test('Claude に知らせを渡せなくても、切り替えた 1 行は返す', async () => {
+  const pane = await loadPane({ run: toggled({ outcome: 'switched', enabled: true, detail: null, prompt: '要約の指示' }), append: fail('足せない') });
+  assert.deepEqual(await pane.command(TOGGLE, 'on'), shown('Voice: on'));
+  assert.deepEqual(pane.calls.append, [toClaude('要約の指示')]);
+});
+
+test('v2.1.339 より古い Claude Code では受けずに、今までどおりスキルとフック（scripts/toggle.js）に任せる', async () => {
+  const pane = await loadPane({ version: () => ({ version: '2.1.338', base: '2.1.338' }) });
+  assert.deepEqual(await pane.command(TOGGLE, 'off'), passed({ command: TOGGLE, args: 'off' }));
+  assert.deepEqual([pane.calls.run, pane.calls.append], [[], []]);
+});
+
+test('本物の toggle.js につなぐと、打った引数のとおりに切り替わり、オンなら要約の指示を、オフなら要約は付けなくてよいという指示を渡す', async (t) => {
+  const dataDir = h.makeWorkDir(t);
+  const root = path.join(__dirname, '..');
+  // node の代わりに、Mac として動いていることにした今の Node で起動する（どの OS でも、声のある OS として確かめる）
+  const run = (argv, { env, stdin, timeoutMs }) => {
+    const child = spawnSync(process.execPath, ['--require', path.join(__dirname, 'fixtures', 'platform.js'), ...argv.slice(1)], {
+      env: { ...h.envWithoutVoiceReply(), ...env, CLAUDE_PLUGIN_DATA: dataDir, FAKE_PLATFORM: 'darwin' },
+      input: stdin,
+      timeout: timeoutMs,
+      encoding: 'utf8',
+    });
+    return { exitCode: child.status, stdout: child.stdout, stderr: child.stderr, isStdoutTruncated: false, isStderrTruncated: false };
+  };
+  // [打った引数, 返す 1 行, Claude に渡す指示, あとでオフか]
+  const steps = [
+    ['off', 'Voice: off', readNoSpeakPrompt(), true],
+    ['on', 'Voice: on', readSpeakPrompt(), false],
+    ['', 'Voice: off', readNoSpeakPrompt(), true],
+    ['xyz', 'Voice: still off - unknown option "xyz". Use on, off, or no option.', null, true],
+  ];
+  for (const [args, line, prompt, disabled] of steps) {
+    const pane = await loadPane({ hookEnv: () => ({ ...ENV, CLAUDE_PLUGIN_ROOT: root }), run });
+    assert.deepEqual(await pane.command(TOGGLE, args), shown(line), args);
+    assert.deepEqual(pane.calls.append, [prompt].filter(Boolean).map(toClaude), args);
+    assert.equal(fs.existsSync(path.join(dataDir, 'disabled')), disabled, args);
+  }
 });
