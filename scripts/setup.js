@@ -86,6 +86,9 @@ const WORKER = path.join(__dirname, 'setup-worker.js');
 /** mod が起動するときの、1 つ目の引数 */
 const MOD_ARG = 'mod';
 
+/** URL にポートが書かれていないときの、http と https の初期のポート */
+const DEFAULT_PORTS = { 'http:': '80', 'https:': '443' };
+
 /** setup を使えないわけ（mod の形の error の reason。フックでは、setup-text.js の UNAVAILABLE_TEXTS の文にする） */
 const Unavailable = Object.freeze({
   NO_DATA_DIR: 'noDataDir',
@@ -157,6 +160,17 @@ function parseArgs(args) {
   return null;
 }
 
+/**
+ * エンジンを手で起動するときの引数（説明の「手で起動する」のコマンド）。URL（VOICE_REPLY_（接頭辞）_URL）を自分の PC の別のポートに
+ * 変えていれば、--port をそのポートにする（読み上げは、その URL のエンジンを使うため）。変えていないときと、ほかの PC の URL のときは、表の引数のまま
+ */
+function startArgsOf(engine, env) {
+  if (!engineVoice.usesCustomUrl(engine, env) || !engineVoice.isLocalEngine(engine, env)) return engine.args;
+  const url = new URL(engineVoice.engineUrlOf(engine, env));
+  const port = url.port || DEFAULT_PORTS[url.protocol];
+  return engine.args.map((arg, i) => (engine.args[i - 1] === '--port' ? (port ?? arg) : arg));
+}
+
 /** エンジンの様子（engines/setup-text.js の EngineView） */
 async function engineView(engine, dataDir, machine) {
   const paths = enginePaths(dataDir, engine, machine.platform);
@@ -178,6 +192,7 @@ async function engineView(engine, dataDir, machine) {
     customUrl: engineVoice.usesCustomUrl(engine, process.env),
     record: readRecord(paths),
     idleMinutes: keeperMinutes(engine, process.env).idle,
+    startArgs: startArgsOf(engine, process.env),
   };
 }
 

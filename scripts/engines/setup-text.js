@@ -55,6 +55,8 @@
  *   record      見張り役の記録（keeper-record.js の readRecord()）。ないときは null
  *   idleMinutes 使われなくなってから止めるまでの時間（分。keeper.js の keeperMinutes()。setup を打ったタブの環境変数で決まる）。
  *               見張り役が動いているときは、見張り役の状態の idleMinutes を先に使う
+ *   startArgs   エンジンを手で起動するときの引数（setup.js の startArgsOf()。表の args。URL を自分の PC の別のポートに変えていれば、
+ *               --port をそのポートにしたもの。setup を打ったタブの環境変数で決まる）
  *
  * エンジンごとの違いは表から引き、エンジンの名前で分ける書き方をしない。
  */
@@ -226,13 +228,16 @@ function stateLabel(view, platformName, arch) {
   }
 }
 
-/** setup で入れたエンジンを、手で起動するコマンドの項目（説明の項目の形。起動する版（view.current）のもの） */
+/**
+ * setup で入れたエンジンを、手で起動するコマンドの項目（説明の項目の形。起動する版（view.current）のもの。引数は view.startArgs で、
+ * URL を自分の PC の別のポートに変えていれば、そのポートで起動するコマンドになる）
+ */
 function startCommandItem(view, machine) {
   const platform = platformOf(machine.platform);
   return {
     label: '手で起動する',
     value: `${platform.startWhere}。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない`,
-    command: platform.startCommand(view.current.paths.executable, view.engine.args),
+    command: platform.startCommand(view.current.paths.executable, view.startArgs),
   };
 }
 
