@@ -77,7 +77,7 @@ const { getDataDir } = require('./lib/paths');
 const { ENGINES, findEngine } = require('./engines/catalog');
 const { platformOf, osRelease, freeSpace, canExtract7z } = require('./engines/platforms');
 const { PortState, probeEngine } = require('./engines/probe');
-const { enginePaths, isInstalled, isInstalling, isReplacing, runnableEngine, readState } = require('./engines/engine-files');
+const { enginePaths, isInstalled, isInstalling, isReplacing, runnableEngine, readState, readStateWithLock } = require('./engines/engine-files');
 const { findProblems, assetFor } = require('./engines/installer');
 const { canAutoStart, keeperStatus, startReplace } = require('./engines/keeper-client');
 const { readReplaceState, retryAt } = require('./engines/replacer');
@@ -178,19 +178,22 @@ function startArgsOf(engine, env) {
 
 /**
  * データフォルダのファイルだけから分かる、エンジンの様子（engines/setup-text.js の EngineView のうち、engine、paths、installing、installed、
- * current、replacing、replace、state）。ポートも見張り役も確かめない。list（engineView()）と progress が、同じ見分け方を使うため
+ * current、replacing、replace、state）。ポートも見張り役も確かめない。list（engineView()）と progress が、同じ見分け方を使うため。
+ * 入れている途中の印と state.json、入れ替えている途中の印と replace.json は、それぞれ同じ時点の組として読む（readStateWithLock()）
  */
 function fileView(engine, dataDir, platform) {
   const paths = enginePaths(dataDir, engine, platform);
+  const install = readStateWithLock(() => readState(paths), () => isInstalling(paths));
+  const replace = readStateWithLock(() => readReplaceState(paths), () => isReplacing(paths));
   return {
     engine,
     paths,
-    installing: isInstalling(paths),
+    installing: install.locked,
     installed: isInstalled(paths, engine),
     current: runnableEngine(engine, paths),
-    replacing: isReplacing(paths),
-    replace: readReplaceState(paths),
-    state: readState(paths),
+    replacing: replace.locked,
+    replace: replace.state,
+    state: install.state,
   };
 }
 
