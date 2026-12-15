@@ -233,6 +233,50 @@ for (const version of ['2.1.333', '2.1.338']) {
   })
 }
 
+/** /voice-reply:toggle の $.process.run に、toggle.js が結果（ToggleResult）を書いて終わったと答える。受けた argv と init を runs に書き留める */
+function answerToggle(on: On, result: Message) {
+  const runs: Message[] = []
+  on('process.run', (_, e) => {
+    runs.push({ ...e })
+    return { value: { exitCode: 0, stdout: JSON.stringify(result), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  return runs
+}
+
+test('/voice-reply:toggle を受けて、画面を開かずに toggle.js で切り替え、結果の 1 行だけを返す。指示は、次の返事のときに Claude が読む知らせとして渡す', async ($, on) => {
+  const world = setUp(on)
+  const runs = answerToggle(on, { outcome: 'switched', enabled: false, detail: null, prompt: '要約は付けなくてよい' })
+  expect(await $.command.run({ command: 'voice-reply:toggle', ...TYPED, args: 'off' })).toEqual({ text: 'Voice: off', isTextDisplayOnly: true })
+  expect(runs).toEqual([
+    {
+      argv: ['node', `${ROOT}/scripts/toggle.js`, 'mod'],
+      init: { env: { CLAUDE_PLUGIN_ROOT: ROOT, CLAUDE_CODE_SESSION_ID: SESSION }, stdin: '{"command_args":"off"}', timeoutMs: 10_000 },
+    },
+  ])
+  // 人の発言ではなく、次の返事のときに Claude が読む知らせ（isMeta）として残る
+  expect(world.session.appended().map(row => row.message)).toEqual([{ type: 'user', role: 'user', isMeta: true, content: [{ type: 'text', text: '要約は付けなくてよい' }] }])
+  expect([world.opens, world.spawned]).toEqual([[], []])
+})
+
+test('/voice-reply:toggle で変えなかったときは、わけの 1 行だけを返し、Claude には何も渡さない', async ($, on) => {
+  const world = setUp(on)
+  answerToggle(on, { outcome: 'badArgument', enabled: true, detail: 'xyz', prompt: null })
+  expect(await $.command.run({ command: 'voice-reply:toggle', ...TYPED, args: 'xyz' })).toEqual({
+    text: 'Voice: still on - unknown option "xyz". Use on, off, or no option.',
+    isTextDisplayOnly: true,
+  })
+  expect(world.session.appended()).toEqual([])
+})
+
+test('/voice-reply:toggle で toggle.js を起動できないときは、切り替わったか確かめられないと返し、Claude には何も渡さない', async ($, on) => {
+  const world = setUp(on)
+  on('process.run', () => ({ deny: 'not in this test' }))
+  const result = await $.command.run({ command: 'voice-reply:toggle', ...TYPED, args: 'on' })
+  expect(result.text).toMatch(/^Voice: could not confirm the switch - .+\. Run \/voice-reply:toggle on or \/voice-reply:toggle off\.$/)
+  expect(result.isTextDisplayOnly).toBe(true)
+  expect(world.session.appended()).toEqual([])
+})
+
 test('開いている画面にもう一度打つと、その画面に焦点を移すだけ（係は 1 つのまま）', async ($, on) => {
   const world = setUp(on)
   await openPane($, world)

@@ -1,5 +1,6 @@
 /**
- * 声を選ぶ画面の判断（hooks/voice-pane-logic.ts）のテスト: 描く行、焦点の置き直し、ペインの幅、キー、係の答えの読み方、出す文
+ * 声を選ぶ画面の判断（hooks/voice-pane-logic.ts）のテスト: 描く行、焦点の置き直し、ペインの幅、キー、係の答えの読み方、出す文、
+ * /voice-reply:toggle の答えの読み方と 1 行
  *   npm test
  *
  * voice-pane-logic.ts は、Node の型を外す機能（Node 22.18 から既定で動く）で、そのまま require する。
@@ -1416,4 +1417,40 @@ test('pressAction と previewRequest と hubLicenseRows: Desktop と VS Code の
   assert.deepEqual(row, { kind: 'install', key: L.INSTALL_KEY });
   assert.deepEqual(L.pressAction(row, withHub()), { kind: 'install' });
   assert.deepEqual(L.previewRequest(row), { type: 'stop' });
+});
+
+// ---- 読み上げのオン・オフ（/voice-reply:toggle。#102） ----
+
+test('parseToggleResult: toggle.js の答え（1 行の JSON）を読む。読めないものと、知らない結果は null', () => {
+  for (const outcome of ['switched', 'noVoice', 'badArgument', 'failed', 'noDataDir']) {
+    const result = { outcome, enabled: true, detail: null, prompt: null };
+    assert.deepEqual(L.parseToggleResult(JSON.stringify(result)), result, outcome);
+  }
+  for (const text of ['', '{', '5', 'null', '"switched"', '{}', '{"outcome":"restart"}']) assert.equal(L.parseToggleResult(text), null, text);
+});
+
+test('toggleLine: 切り替えたときは「Voice: on」「Voice: off」だけ。変えなかったときは、今の状態とわけと、次にすること', () => {
+  // [説明, toggle.js の答え, 1 行]
+  const cases = [
+    ['オンにした', { outcome: 'switched', enabled: true, detail: null, prompt: '要約の指示' }, 'Voice: on'],
+    ['オフにした', { outcome: 'switched', enabled: false, detail: null, prompt: null }, 'Voice: off'],
+    ['オンにしたが、この OS に対応する声がない', { outcome: 'noVoice', enabled: true, detail: null, prompt: null }, 'Voice: on - but replies are not read, as this OS has no supported voice.'],
+    ['使えない引数（オンのまま）', { outcome: 'badArgument', enabled: true, detail: 'xyz', prompt: null }, 'Voice: still on - unknown option "xyz". Use on, off, or no option.'],
+    ['使えない引数（オフのまま）', { outcome: 'badArgument', enabled: false, detail: 'xyz', prompt: null }, 'Voice: still off - unknown option "xyz". Use on, off, or no option.'],
+    ['書けない（オフのまま）', { outcome: 'failed', enabled: false, detail: 'EACCES: permission denied', prompt: null }, 'Voice: still off - could not switch: EACCES: permission denied. Try again.'],
+    ['データフォルダがない', { outcome: 'noDataDir', enabled: null, detail: null, prompt: null }, 'Voice: could not switch - no plugin data folder. Restart Claude Code and try again.'],
+  ];
+  for (const [label, result, line] of cases) assert.equal(L.toggleLine(result), line, label);
+});
+
+test('toggleFailedLine: 切り替わったか確かめられないときは、on か off を付けて打ち直してもらう。わけの終わりの句点は外す', () => {
+  // [わけ, 1 行のわけの所]
+  const cases = [
+    ['spawn node ENOENT', 'spawn node ENOENT'],
+    ['Timed out.', 'Timed out'],
+    ['止まった。', '止まった'],
+  ];
+  for (const [message, shown] of cases) {
+    assert.equal(L.toggleFailedLine(message), `Voice: could not confirm the switch - ${shown}. Run /voice-reply:toggle on or /voice-reply:toggle off.`, message);
+  }
 });
