@@ -784,6 +784,12 @@ test('hubLicenseRows と licenseKeyAction: ライセンスの画面は、全文�
   for (const [view, key, action] of cases) assert.equal(L.licenseKeyAction(view, key), action, `${view.kind} ${key}`);
 });
 
+test('scrollKeyPatch: スクロールに使うキーは、ui.key の入力に足す action。ほかのキーは何も足さない', () => {
+  assert.deepEqual(L.scrollKeyPatch('pageup'), { action: 'pane:pageUp' });
+  assert.deepEqual(L.scrollKeyPatch('pagedown'), { action: 'pane:pageDown' });
+  assert.deepEqual(L.scrollKeyPatch('return'), {});
+});
+
 /** 直した行の、比べやすい形（太字の所を <b>…</b> で囲む） */
 const marked = (lines) => lines.map((line) => line.spans.map((span) => h.lookup({ true: `<b>${span.text}</b>` }, String(span.bold), span.text)).join(''));
 

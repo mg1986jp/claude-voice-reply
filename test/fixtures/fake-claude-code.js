@@ -1,10 +1,11 @@
 /**
- * 声を選ぶ画面の mod（hooks/voice-pane.ts）を、Node の中で動かす偽の Claude Code
+ * 声を選ぶ画面とエンジンを入れる窓の mod（hooks/voice-pane.ts と、そこから読む hooks/setup-pane.ts）を、Node の中で動かす偽の Claude Code
  *
  *   const pane = await loadPane({ focus: () => ({ deny: '…' }) })   // mod を読み込み、register() を呼んでフックを集める
  *   await pane.command('voice-reply:voice')                          // コマンドを打つ。mod が待たずに始めた処理も、落ち着くまで進める
  *   await pane.answer({ type: 'list', … })                           // 係（scripts/voice-picker.js）の答えを 1 行返す
  *   await pane.command('voice-reply:toggle', 'off')                  // 引数を付けてコマンドを打つ（$.process.run の答えは answers.run）
+ *   await pane.setup.key('down')                                     // エンジンを入れる窓（id は setup）にキーを送る。pane.setup に窓ごとの道具
  *
  * mod に渡す $（ANSWERS）は、呼ばれたものを pane.calls に書き留めて、決まった答えを返すだけ。係は起動せず、音も鳴らさず、どこにもつながない。
  * 本物の Claude Code に合わせてあること:
@@ -16,9 +17,11 @@
  * claude plugin test（hooks/voice-pane.test.tsx）で確かめる。
  *
  * mod は画面の状態をファイルの一番外の変数に持つので、テストが互いに関わらないよう、loadPane() のたびに URL を変えて（?load=1、?load=2 …）
- * 読み込み直す。そのままだと、Node は URL ごとに別のファイルとしてカバレッジを数え、1 回の読み込みだけで全部を通らない限り 100% にならない。
+ * 読み込み直す（変数を持つ hooks/setup-pane.ts も、読み込んだ voice-pane.ts と同じ ?load=N を付けて読み直す）。そのままだと、Node は URL ごとに別のファイルとしてカバレッジを数え、1 回の読み込みだけで全部を通らない限り 100% にならない。
  * そこで、型を外すところ（Node の stripTypeScriptTypes()）を自分で呼び、どの読み込みにも同じ名前（sourceUrl）を付けて、1 つのファイルとして
- * 足し合わせる。stripTypeScriptTypes() は試験的な機能なので、テストを流すと
+ * 足し合わせる。
+ * 窓は、開いている間だけ描く（声を選ぶ画面は、前からのテストに合わせて、いつも描く）。$.clock.after は、0 ミリ秒なら描き直しと同じく
+ * 落ち着くまでに進め、ほかは pane.later() で進める。stripTypeScriptTypes() は試験的な機能なので、テストを流すと
  * 「ExperimentalWarning: stripTypeScriptTypes is an experimental feature and might change at any time」と 1 回出る（失敗ではない）。
  */
 'use strict';
@@ -38,23 +41,43 @@ const SCREEN = { surface: 'terminal', placement: 'dock', rows: 20, columns: 60, 
 
 const PANE_URL = pathToFileURL(path.join(__dirname, '..', '..', 'hooks', 'voice-pane.ts')).href;
 const LOGIC_URL = new URL('voice-pane-logic.ts', PANE_URL).href;
+/** 2 つの窓が使い回す部品と、エンジンを入れる窓（#103） */
+const PARTS_URL = new URL('pane-parts.ts', PANE_URL).href;
+const SETUP_URL = new URL('setup-pane.ts', PANE_URL).href;
+const SETUP_LOGIC_URL = new URL('setup-pane-logic.ts', PANE_URL).href;
+/** 読み込みのたびに読み直すファイル（変数に窓の状態を持つ）。読み込んだ mod の URL の ?load=N を付ける */
+const sameLoad = (url) => ({ parentURL }) => `${url}${new URL(parentURL).search}`;
 /** mod の import のうち、Node がそのままでは探せないもの（claude-code は、このファイルの atom、read、update） */
-const IMPORTS = { 'claude-code': pathToFileURL(__filename).href, './voice-pane-logic': LOGIC_URL };
+const IMPORTS = {
+  'claude-code': () => pathToFileURL(__filename).href,
+  './voice-pane-logic': () => LOGIC_URL,
+  './pane-parts': () => PARTS_URL,
+  './setup-pane': sameLoad(SETUP_URL),
+  './setup-pane-logic': () => SETUP_LOGIC_URL,
+};
+const resolveName = (name, context) => ({ true: () => IMPORTS[name](context), false: () => name })[String(Object.hasOwn(IMPORTS, name))]();
+/** 形を先に知らせる（知らせないと、Node が CommonJS として読んでから ES モジュールとして読み直し、警告を出す） */
+const asTypeScript = (url, context, next) => next(url, { ...context, format: 'module-typescript' });
+/** 型を外して読む（読み込みのたびに URL が変わっても、カバレッジを 1 つのファイルとして足し合わせる） */
+const stripped = (fileUrl) => () => ({
+  format: 'module',
+  shortCircuit: true,
+  source: stripTypeScriptTypes(fs.readFileSync(new URL(fileUrl), 'utf8'), { sourceUrl: fileUrl }),
+});
 /** 読み込み方を変えるファイル（URL の ? より前で引く）。ほかのファイルは、Node のふだんの読み込み方のまま */
 const LOADS = {
-  [PANE_URL]: () => ({
-    format: 'module',
-    shortCircuit: true,
-    source: stripTypeScriptTypes(fs.readFileSync(new URL(PANE_URL), 'utf8'), { sourceUrl: PANE_URL }),
-  }),
-  // 形を先に知らせる（知らせないと、Node が CommonJS として読んでから ES モジュールとして読み直し、警告を出す）
-  [LOGIC_URL]: (url, context, next) => next(url, { ...context, format: 'module-typescript' }),
+  [PANE_URL]: stripped(PANE_URL),
+  [LOGIC_URL]: asTypeScript,
+  [PARTS_URL]: asTypeScript,
+  [SETUP_URL]: stripped(SETUP_URL),
+  [SETUP_LOGIC_URL]: asTypeScript,
 };
 const loadAsUsual = (url, context, next) => next(url, context);
+const loaderOf = (url) => ({ true: () => LOADS[url.split('?')[0]], false: () => loadAsUsual })[String(Object.hasOwn(LOADS, url.split('?')[0]))]();
 
 registerHooks({
-  resolve: (name, context, next) => next(IMPORTS[name] ?? name, context),
-  load: (url, context, next) => (LOADS[url.split('?')[0]] ?? loadAsUsual)(url, context, next),
+  resolve: (name, context, next) => next(resolveName(name, context), context),
+  load: (url, context, next) => loaderOf(url)(url, context, next),
 });
 
 // ---- mod が import する atom、read、update ----
@@ -103,6 +126,10 @@ function sketch(node) {
 
 /** 次の順番まで待つ（待っている Promise の続きが、すべて進む） */
 const turn = () => new Promise((resolve) => { setImmediate(resolve); });
+/** 描いていない窓の木 */
+const EMPTY = Object.freeze({ type: 'Box', props: {}, children: [] });
+/** on(event, hook) と on(event, matcher, hook) の 2 つの形を、[matcher, hook] にそろえる */
+const HOOK_ARGS = { 1: ([hook]) => [{}, hook], 2: (pair) => pair };
 /** 1 回だけ呼び、2 回目からは同じ答えを返す */
 const once = (run) => {
   let result;
@@ -132,7 +159,7 @@ let loads = 0;
  * mod を読み込み直して、偽の Claude Code につなぐ。answers は、$ の答えの差し替え（あとから pane.answers で変えてもよい。
  * 断るときは { deny } を返し、失敗させるときは例外を投げる）
  *   version、append、set            $.session.version、$.session.append、$.state.set（書く前に呼ぶ）
- *   open、close、focus、scroll      $.ui の同じ名前のもの
+ *   open、close、focus、scroll      $.ui の同じ名前のもの（$.ui.status は答えを返さず、calls.status に書き留めるだけ）
  *   hookEnv、send、end、closeHelper  $.process の hookEnv、send、end、close
  *   run                             $.process.run（argv と init を受ける。初期値は、何も書かずに終わった答え）
  */
@@ -141,7 +168,8 @@ async function loadPane(answers = {}) {
   const { register } = await import(`${PANE_URL}?load=${loads}`);
 
   const hooks = [];
-  register((event, matcher, hook) => {
+  register((event, ...rest) => {
+    const [matcher, hook] = HOOK_ARGS[rest.length](rest);
     const entry = { event, matcher, hook, rescue: (error) => { throw error; } };
     hooks.push(entry);
     return { catch: (handler) => { entry.rescue = (error, ...args) => handler(...args); } };
@@ -149,22 +177,32 @@ async function loadPane(answers = {}) {
 
   /**
    * 呼ばれたもの（open は $.ui.open、spawn は $.process.open、closeHelper は $.process.close、run は $.process.run に渡されたもの。
-   * run は { argv, init }）
+   * run は { argv, init }。status は $.ui.status に渡された文、after は 0 ミリ秒でない $.clock.after の待つ時間）
    */
-  const calls = { open: [], close: [], focus: [], scroll: [], append: [], spawn: [], send: [], end: [], closeHelper: [], every: [], run: [] };
+  const calls = {
+    open: [], close: [], focus: [], scroll: [], append: [], spawn: [], send: [], end: [], closeHelper: [], every: [], run: [], status: [], after: [],
+  };
   const held = new Map();
   const outputs = new Map();
   const timers = new Set();
-  /** あとでする仕事（描き直しと、$.clock.after に頼まれたもの） */
+  /** あとでする仕事（描き直しと、0 ミリ秒の $.clock.after に頼まれたもの） */
   const jobs = new Set();
+  /** 時間がたってからする仕事（0 ミリ秒でない $.clock.after。pane.later() で進める） */
+  const later = [];
   const screen = { ...SCREEN };
-  let tree = null;
+  /** 描いた木（窓の id ごと）と、開いている窓（声を選ぶ画面のほかは、開いている間だけ描く） */
+  const trees = { voice: null, setup: EMPTY };
+  const shown = new Set();
   let isDrawing = true;
 
   const heldAt = (ref) => held.get(`${ref.plugin}/${ref.key}`) ?? { value: undefined, version: 0 };
-  const draw = async () => {
+  const render = (requestId) => {
     const props = { placement: screen.placement, bodyColumns: screen.columns, scroll: { offset: 0, bodyRows: screen.rows } };
-    tree = await fire('ui.render', { surface: screen.surface, component: 'Pane', requestId: 'voice', props, viewport: screen.viewport });
+    return fire('ui.render', { surface: screen.surface, component: 'Pane', requestId, props, viewport: screen.viewport });
+  };
+  const draw = async () => {
+    trees.voice = await render('voice');
+    for (const id of [...shown].filter((one) => one !== 'voice')) trees[id] = await render(id);
   };
   const requestDraw = () => ({ true: () => jobs.add(draw), false: () => {} })[String(isDrawing)]();
   let working = Promise.resolve();
@@ -188,15 +226,22 @@ async function loadPane(answers = {}) {
     await settle();
     return result;
   };
-  const drawnKeys = () => elementsOf(tree ?? {}).map(({ props }) => props.key);
+  const drawnKeys = (requestId) => elementsOf(trees[requestId] ?? {}).map(({ props }) => props.key);
+  /** 開いた窓を覚える（置けたときだけ）。閉じた窓は描かず、描いた木も消す */
+  const PLACED = { true: (id) => shown.add(id), false: () => {} };
+  const forget = (id) => {
+    shown.delete(id);
+    trees[id] = { voice: trees.voice, setup: EMPTY }[id];
+  };
+  const AFTER = { true: (_, run) => jobs.add(run), false: (ms, run) => { calls.after.push(ms); later.push(run); } };
 
   const replies = {
     version: () => ({ version: '2.1.339', base: '2.1.339' }),
     open: () => ({ isPlaced: true }),
     close: () => {},
-    focus: async ({ key }) => {
+    focus: async ({ requestId, key }) => {
       await runJobs();
-      return { true: {}, false: { deny: `${key} は描かれていない` } }[String(drawnKeys().includes(key))];
+      return { true: {}, false: { deny: `${key} は描かれていない` } }[String(drawnKeys(requestId).includes(key))];
     },
     hookEnv: () => ENV,
     scroll: () => ({}),
@@ -232,11 +277,11 @@ async function loadPane(answers = {}) {
     clock: {
       every: (interval, run) => {
         calls.every.push(interval);
-        const timer = { run, cancel: () => timers.delete(timer) };
+        const timer = { interval, run, cancel: () => timers.delete(timer) };
         timers.add(timer);
         return timer;
       },
-      after: (_, run) => { jobs.add(run); },
+      after: (ms, run) => { AFTER[String(ms === 0)](ms, run); },
     },
     process: {
       hookEnv: async () => replies.hookEnv(),
@@ -257,10 +302,18 @@ async function loadPane(answers = {}) {
     },
     ui: {
       resolve: () => ELEMENTS,
-      open: recorded('open'),
-      close: recorded('close'),
+      open: async (args) => {
+        const opened = await recorded('open')(args);
+        PLACED[String(opened.isPlaced === true)](args.id);
+        return opened;
+      },
+      close: async (args) => {
+        forget(args.id);
+        return recorded('close')(args);
+      },
       focus: recorded('focus', ({ key }) => key),
       scroll: recorded('scroll'),
+      status: (text) => { calls.status.push(text); },
     },
   };
 
@@ -279,11 +332,31 @@ async function loadPane(answers = {}) {
   const last = () => `helper-${calls.spawn.length}`;
   const pushPiece = (token, piece) => thenSettle(outputs.get(token).push(piece));
   const messagesTo = (token) => calls.send.filter((one) => one.token === token).map(({ text }) => JSON.parse(text));
-  const drawn = (type, key) => {
-    const found = elementsOf(tree).find((node) => node.type === type && node.props.key === key);
-    assert.ok(found, `${type} ${key} が描かれていない:\n${sketch(tree)}`);
+  const drawnIn = (id) => (type, key) => {
+    const found = elementsOf(trees[id]).find((node) => node.type === type && node.props.key === key);
+    assert.ok(found, `${type} ${key} が描かれていない:\n${sketch(trees[id])}`);
     return found;
   };
+  const drawn = drawnIn('voice');
+  /** 窓（id）ごとの道具。描いた行、ボタン、キー、焦点、人が閉じる */
+  const paneTools = (id) => ({
+    lines: () => sketch(trees[id]).split('\n'),
+    buttons: () => elementsOf(trees[id]).filter(({ type }) => type === 'Button').map(({ props }) => props.key),
+    element: drawnIn(id),
+    tree: () => trees[id],
+    isOpen: () => shown.has(id),
+    press: (key) => thenSettle(drawnIn(id)('Button', key).props.onPress()),
+    key: (key, held = {}) => thenSettle(fire('ui.key', { component: 'Pane', requestId: id, key, ...held })),
+    keyQuickly: (key) => fire('ui.key', { component: 'Pane', requestId: id, key }),
+    focusMoved: (element, kind = 'person', result = {}) =>
+      thenSettle(fire('ui.focus', { component: 'Pane', requestId: id, element, origin: { kind } }, () => result)),
+    closePane: async (next) => {
+      const result = await fire('ui.close', { id }, next);
+      forget(id);
+      await settle();
+      return result;
+    },
+  });
 
   return {
     calls,
@@ -320,9 +393,19 @@ async function loadPane(answers = {}) {
       isDrawing = true;
       return thenSettle(requestDraw());
     },
-    /** 回しているタイマーの数と、1 回ずつ進めること */
+    /** 回しているタイマーの数と間隔、1 回ずつ進めること（tickEvery は、その間隔のタイマーだけ） */
     timers: () => timers.size,
+    intervals: () => [...timers].map(({ interval }) => interval),
     tick: () => thenSettle([...timers].forEach((timer) => timer.run())),
+    tickEvery: (interval) => thenSettle([...timers].filter((timer) => timer.interval === interval).forEach((timer) => timer.run())),
+    /** 時間がたってからする仕事（0 ミリ秒でない $.clock.after）を、すべて進める */
+    later: () => thenSettle(later.splice(0).forEach((run) => run())),
+    /** 読み込み直した（新しいセッション、ホットリロード）。next は、ほかのプラグインと Claude Code の答え */
+    sessionStart: (next) => thenSettle(fire('session.start', { cwd: '/work', surface: 'terminal', isInteractive: true }, next)),
+    /** プロンプトの下の 1 行（最後に $.ui.status に渡した文。まだ渡していなければ undefined） */
+    statusLine: () => calls.status.at(-1),
+    /** エンジンを入れる窓の道具 */
+    setup: paneTools('setup'),
 
     // ---- 係 ----
     answer: (message, token = last()) => pushPiece(token, () => ({ stream: 'stdout', text: `${JSON.stringify(message)}\n` })),
@@ -336,10 +419,10 @@ async function loadPane(answers = {}) {
     nearby: (token = last()) => messagesTo(token).filter(({ type }) => type === 'nearby').map(({ voices }) => voices),
 
     // ---- 描いたもの ----
-    lines: () => sketch(tree).split('\n'),
-    buttons: () => elementsOf(tree).filter(({ type }) => type === 'Button').map(({ props }) => props.key),
+    lines: () => sketch(trees.voice).split('\n'),
+    buttons: () => elementsOf(trees.voice).filter(({ type }) => type === 'Button').map(({ props }) => props.key),
     element: drawn,
-    tree: () => tree,
+    tree: () => trees.voice,
   };
 }
 

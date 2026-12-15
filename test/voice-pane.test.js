@@ -991,6 +991,13 @@ for (const [name, end] of Object.entries(HELPER_ENDS)) {
   });
 }
 
+test('係が done を返さずに終わったときに、画面の状態を書けなくても（読み込み直したあとなど）、受け止めない失敗を残さず、係を片付ける', async () => {
+  const pane = await openPane();
+  pane.answers.set = fail('$.state.set refused');
+  await pane.exit();
+  assert.deepEqual(pane.calls.closeHelper, ['helper-1']);
+});
+
 test('係が一覧を出せないときは 1 行で知らせ（あとのものに書き換える）、そのあと係が終わっても、その 1 行を残す', async () => {
   const pane = await loadPane();
   await pane.command(VOICE);
