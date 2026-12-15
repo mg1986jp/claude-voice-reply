@@ -57,6 +57,7 @@ function viewOf(engine, machine, fields = {}) {
     customUrl: false,
     record: null,
     idleMinutes: engine.idleMinutes,
+    startArgs: engine.args,
     ...fields,
   };
 }
@@ -250,21 +251,26 @@ test('Windows では、手で起動するコマンドを、PowerShell で打つ�
   ]);
 });
 
-test('説明は、何を、どこに、どれだけ落とすか、外に送るもの、ライセンス、起動のしかたと、次に打つコマンドを出す', () => {
+/** 説明の項目の名前の並び */
+const labelsOf = (items) => items.map((item) => item.label);
+
+test('説明は、入れるかを決めるのに要る順（要るもの、この PC、大きさ、外に送るもの、落とすもの、置く場所、初めての起動、エンジンのデータ、声、ライセンス、起動）に出し、空行のあとに次に打つコマンドを出す', () => {
   const view = viewOf(AIVISSPEECH, MAC);
   assert.equal(
     text.describeText(view, MAC),
     [
       `AivisSpeech Engine ${AIVISSPEECH.version}（入っていない）`,
-      `  落とすもの：GitHub の Aivis-Project/AivisSpeech-Engine の ${AIVISSPEECH.version} のリリースから、${MAC_X64_FILES}（${AIVISSPEECH.sizes.download}）。` +
-        '落としたら、このプラグインに書いてある sha256 と照らす',
-      `  置く場所：${view.paths.install}（展開後 ${AIVISSPEECH.sizes.extracted}）。展開が終わったら、落とした配布物は消す`,
-      `  初めての起動：エンジンのデータがまだないときは、さらに ${AIVISSPEECH.sizes.firstRun} を落とす。初期の声（まお、コハク）を AivisHub から、文章の解析に使うモデルを Hugging Face から落とす。初めての起動は 1〜2 分ほどかかる`,
-      '  エンジンのデータ：~/Library/Application Support/AivisSpeech-Engine（エンジンが決める場所。このプラグインをアンインストールしても残る）',
-      '  声：初めての起動で、初期の声（まお、コハク）が入る。あとから AivisHub の声を足せる',
       '  要るもの：macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB',
+      '  この PC：Mac（x64）、ディスクの空き 7688 GB、メモリ 64 GB',
+      `  大きさ：落とす ${AIVISSPEECH.sizes.download}（初めての起動で、さらに ${AIVISSPEECH.sizes.firstRun}）、展開後 ${AIVISSPEECH.sizes.extracted}`,
       '  外に送るもの：',
       ...AIVISSPEECH.sends.details.map((line) => `    - ${line}`),
+      `  落とすもの：GitHub の Aivis-Project/AivisSpeech-Engine の ${AIVISSPEECH.version} のリリースから、${MAC_X64_FILES}。` +
+        '落としたら、このプラグインに書いてある sha256 と照らす',
+      `  置く場所：${view.paths.install}。展開が終わったら、落とした配布物は消す`,
+      '  初めての起動：エンジンのデータがまだないときは、初期の声（まお、コハク）を AivisHub から、文章の解析に使うモデルを Hugging Face から落とす。初めての起動は 1〜2 分ほどかかる',
+      '  エンジンのデータ：~/Library/Application Support/AivisSpeech-Engine（エンジンが決める場所。このプラグインをアンインストールしても残る）',
+      '  声：初めての起動で、初期の声（まお、コハク）が入る。あとから AivisHub の声を足せる',
       '  ライセンス：',
       ...AIVISSPEECH.license.map((line) => `    - ${line}`),
       '  起動：ポート 10101 で待ち受ける（引数 --port 10101 --disable_sentry）。入れたら起動して確かめ、確かめたら止める',
@@ -274,22 +280,50 @@ test('説明は、何を、どこに、どれだけ落とすか、外に送る�
   );
 });
 
-test('説明は、配布物がなければ落とすものと置く場所を出さず、初めての起動で落とすものがなければその行を出さない', () => {
+test('説明の項目（describeItems）は、文の説明と同じ中身を同じ順に、項目と値の組で返す。箇条書きは配列にし、手で起動するコマンドは command に分ける', () => {
+  const view = viewOf(AIVISSPEECH, MAC, { installed: true });
+  const items = text.describeItems(view, MAC);
+  assert.deepEqual(labelsOf(items), ['要るもの', 'この PC', '大きさ', '外に送るもの', '落とすもの', '置く場所', '初めての起動', 'エンジンのデータ', '声', 'ライセンス', '起動', '手で起動する']);
+  assert.deepEqual(items[0], { label: '要るもの', value: 'macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB' });
+  assert.deepEqual(items[3], { label: '外に送るもの', value: AIVISSPEECH.sends.details });
+  assert.deepEqual(items[9], { label: 'ライセンス', value: AIVISSPEECH.license });
+  assert.deepEqual(items.at(-1), {
+    label: '手で起動する',
+    value: 'ターミナルで打つ。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない',
+    command: `'${view.paths.executable}' --port 10101 --disable_sentry`,
+  });
+  // 文の説明は、見出しの下に、この項目を同じ順に並べたもの（文の値は 1 行、箇条書きは「- 」の行、コマンドは次の行）
+  const lines = text.describeText(view, MAC).split('\n');
+  const itemLines = lines.slice(1, lines.indexOf(''));
+  const heads = itemLines.filter((line) => /^ {2}\S/.test(line)).map((line) => line.trim().replace(/[（：].*$/, ''));
+  assert.deepEqual(heads, labelsOf(items));
+});
+
+test('説明は、配布物がなければ大きさと落とすものと置く場所を出さず、初めての起動で落とすものがなければ、その項目と大きさの「初めての起動で」を出さない', () => {
   const ia32 = { ...WINDOWS, arch: 'ia32' };
+  // [説明, エンジン, この PC, 項目の名前の並び]
+  const cases = [
+    ['配布物がなく、初めての起動で落とすものもない', VOICEVOX, ia32, ['要るもの', 'この PC', '外に送るもの', 'エンジンのデータ', '声', 'ライセンス', '起動']],
+    ['配布物がなく、初めての起動で落とすものはある', AIVISSPEECH, ia32, ['要るもの', 'この PC', '外に送るもの', '初めての起動', 'エンジンのデータ', '声', 'ライセンス', '起動']],
+    ['配布物があり、初めての起動で落とすものはない', VOICEVOX, MAC, ['要るもの', 'この PC', '大きさ', '外に送るもの', '落とすもの', '置く場所', 'エンジンのデータ', '声', 'ライセンス', '起動']],
+  ];
+  for (const [label, engine, machine, labels] of cases) assert.deepEqual(labelsOf(text.describeItems(viewOf(engine, machine), machine)), labels, label);
+  assert.deepEqual(text.describeItems(viewOf(VOICEVOX, MAC), MAC)[2], { label: '大きさ', value: `落とす ${VOICEVOX.sizes.download}、展開後 ${VOICEVOX.sizes.extracted}` });
   const lines = text.describeText(viewOf(VOICEVOX, ia32), ia32).split('\n');
   assert.equal(lines[0], `VOICEVOX ENGINE ${VOICEVOX.version}（この PC（Windows、ia32）向けの配布物がない）`);
-  assert.equal(lines[1], '  エンジンのデータ：%LOCALAPPDATA%\\voicevox-engine\\voicevox-engine（エンジンが決める場所。このプラグインをアンインストールしても残る）');
+  assert.equal(lines[2], '  この PC：Windows（ia32）、ディスクの空き 分からない、メモリ 16 GB');
   assert.equal(lines.at(-1), '', '次に打つコマンドはない（「詳しく見る」は、説明の中では出さない）');
 });
 
-test('説明は、入っていて止まっているエンジンには、手で起動するコマンドを、行の頭の空白を 2 つ減らして出す', () => {
+test('説明は、入っていて止まっているエンジンには、手で起動するコマンドを説明の項目の最後に出し、次に打つコマンドの所には出さない', () => {
   const view = viewOf(AIVISSPEECH, MAC, { installed: true });
-  assert.deepEqual(text.describeText(view, MAC).split('\n').slice(-5), [
+  assert.deepEqual(text.describeText(view, MAC).split('\n').slice(-6), [
+    '  起動：ポート 10101 で待ち受ける（引数 --port 10101 --disable_sentry）。入れたら起動して確かめ、確かめたら止める',
+    '  手で起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：',
+    `    '${view.paths.executable}' --port 10101 --disable_sentry`,
     '',
     autoStartNote(30).trimStart(),
     AIVIS_AFTER.trimStart(),
-    '手で起動する（ターミナルで打つ。閉じるか Ctrl+C で止まる。手で起動したものは、自動では止めない）：',
-    `  '${view.paths.executable}' --port 10101 --disable_sentry`,
   ]);
 });
 
@@ -803,4 +837,82 @@ test('URL を変えているので古い版を入れ替えないときの文は�
       '  入れる：/voice-reply:setup aivisspeech install',
     ].join('\n'),
   );
+});
+
+test('手で起動するコマンドは、一覧と説明の両方で、同じときだけ出す（配布物があり、setup で入れたものが入っていて、入れている途中でなく、見張り役がいなくて、ポートでエンジンが動いていないとき。ポートをほかのものが使っていても出す）', () => {
+  const ia32 = { ...MAC, arch: 'ia32' };
+  // [説明, 様子, この PC, 出すか]
+  const cases = [
+    ['入っていて、止まっている', viewOf(AIVISSPEECH, MAC, { installed: true }), MAC, true],
+    ['入っていて、ポートをほかのものが使っている', viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.OTHER }), MAC, true],
+    ['古い版が入っていて、入れ替えている途中（まだ古い版で読む）', outdatedView({ replacing: true }), MAC, true],
+    ['入っていて、見張り役が動かしている', viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.RUNNING, keeper: { state: 'ready', idleMinutes: 30 } }), MAC, false],
+    ['入っていて、見張り役が起動している途中（ポートはまだ応えない）', viewOf(AIVISSPEECH, MAC, { installed: true, keeper: { state: 'starting', idleMinutes: 30 } }), MAC, false],
+    ['入っていて、手で起動したものが動いている', viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.RUNNING }), MAC, false],
+    ['入れ替えで、新しい版を起動して確かめている（入れている途中の印がある）', outdatedView({ replacing: true, installing: true }), MAC, false],
+    ['入っていない', viewOf(AIVISSPEECH, MAC), MAC, false],
+    ['配布物がない（古い版だけが入っている）', viewOf(AIVISSPEECH, ia32, { current: { engine: OLD_AIVIS, paths: OLD_PATHS } }), ia32, false],
+  ];
+  for (const [label, view, machine, shows] of cases) {
+    assert.equal(labelsOf(text.describeItems(view, machine)).at(-1) === '手で起動する', shows, `${label}: 説明`);
+    assert.equal(listBlock(view, machine).some((line) => line.startsWith('  手で起動する（')), shows, `${label}: 一覧`);
+  }
+});
+
+test('手で起動するコマンドは、様子の startArgs（URL を自分の PC の別のポートに変えているときは、そのポート）で、一覧・説明・進み具合に出す。説明の「起動」は表の引数のまま', () => {
+  const view = viewOf(AIVISSPEECH, MAC, { installed: true, autoStart: false, customUrl: true, startArgs: ['--port', '10102', '--disable_sentry'] });
+  const command = `'${view.paths.executable}' --port 10102 --disable_sentry`;
+  assert.equal(listBlock(view).at(-1), `    ${command}`, '一覧');
+  assert.equal(text.statusText([view], MAC).split('\n').at(-1), `    ${command}`, '進み具合');
+  const items = text.describeItems(view, MAC);
+  assert.equal(items.at(-1).command, command, '説明');
+  assert.deepEqual(items.at(-2), { label: '起動', value: 'ポート 10101 で待ち受ける（引数 --port 10101 --disable_sentry）。入れたら起動して確かめ、確かめたら止める' }, '説明の「起動」');
+});
+
+test('engineStatus は、配布物、入れ替え、入れている途中、入っている版、ポートの様子から、エンジンの状態の種類を 1 つ返す（一覧の状態のことばと同じ分け方）', () => {
+  const ia32 = { ...MAC, arch: 'ia32' };
+  assert.deepEqual(text.EngineStatus, {
+    NO_ASSET: 'noAsset',
+    REPLACING: 'replacing',
+    INSTALLING: 'installing',
+    INSTALLED: 'installed',
+    EXTERNAL: 'external',
+    NOT_INSTALLED: 'notInstalled',
+  });
+  // [説明, 様子, 状態の種類, 入れ替えている途中か（isReplacingView）, 一覧の状態のことばの頭]
+  const cases = [
+    ['配布物がない（入れている途中でも）', viewOf(AIVISSPEECH, ia32, { installing: true }), 'noAsset', false, 'この PC（Mac、ia32）向けの配布物がない'],
+    ['古い版から入れ替えている途中', outdatedView({ replacing: true }), 'replacing', true, `${OLD} を入れた・${AIVISSPEECH.version} に入れ替えている途中`],
+    [
+      '古い版から入れ替えていて、新しい版を起動して確かめている（入れている途中の印もある）',
+      outdatedView({ replacing: true, installing: true }),
+      'replacing',
+      true,
+      `${OLD} を入れた・${AIVISSPEECH.version} に入れ替えている途中`,
+    ],
+    ['入れている途中', viewOf(AIVISSPEECH, MAC, { installing: true }), 'installing', false, '入れている途中'],
+    ['表の版が入っている', viewOf(AIVISSPEECH, MAC, { installed: true }), 'installed', false, `${AIVISSPEECH.version} を入れた`],
+    ['表の版が入っていて、古い版のフォルダを消している（入れ替えの印がある）', viewOf(AIVISSPEECH, MAC, { installed: true, replacing: true }), 'installed', false, `${AIVISSPEECH.version} を入れた`],
+    ['古い版が入っている', outdatedView(), 'installed', false, `${OLD} を入れた`],
+    ['このプラグインでは入れていないが、動いている', viewOf(AIVISSPEECH, MAC, { port: PortState.RUNNING }), 'external', false, 'このプラグインでは入れていない'],
+    ['入っていない', viewOf(AIVISSPEECH, MAC), 'notInstalled', false, '入っていない'],
+    ['入っていなくて、ポートをほかのものが使っている', viewOf(AIVISSPEECH, MAC, { port: PortState.OTHER }), 'notInstalled', false, '入っていない・ポート 10101'],
+  ];
+  for (const [label, view, status, replacing, labelHead] of cases) {
+    assert.equal(text.engineStatus(view), status, label);
+    assert.equal(text.isReplacingView(view), replacing, `${label}: isReplacingView`);
+    assert.ok(text.describeText(view, ia32).split('\n')[0].includes(`（${labelHead}`), `${label}: ${text.describeText(view, ia32).split('\n')[0]}`);
+  }
+});
+
+test('versionGap は、入っている版が表の版より古ければ older、新しければ newer、比べられなければ unknown を返す。入っていないときと、表の版が入っているときは null', () => {
+  // [説明, 様子, 違い]
+  const cases = [
+    ['入っていない', viewOf(AIVISSPEECH, MAC), null],
+    ['表の版が入っている', viewOf(AIVISSPEECH, MAC, { installed: true }), null],
+    ['古い版', outdatedView(), 'older'],
+    ['新しい版', installedView(NEWER), 'newer'],
+    ['比べられない版', installedView(UNPARSABLE), 'unknown'],
+  ];
+  for (const [label, view, gap] of cases) assert.equal(text.versionGap(view), gap, label);
 });
