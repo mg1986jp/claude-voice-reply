@@ -299,13 +299,21 @@ test('入れ始めを頼んだばかりの見張りは、答えを待ち、頼�
   });
 });
 
-test('頼む前の進み具合から、名前と版と、前の回の startedAt を読む。読めない・ない名前なら、打った名前のまま', () => {
+test('頼む前の進み具合から、名前と版と、前の回の startedAt を読む。ない名前なら、打った名前のまま', () => {
   const old = runState('failed', { startedAt: '2026-12-01T00:00:00.000Z' });
   const engines = [progressEngine(AIVIS_LABEL), progressEngine(VOICEVOX_LABEL, old)];
   assert.deepEqual(L.baselineOf('voicevox', engines), { label: VOICEVOX_LABEL, before: '2026-12-01T00:00:00.000Z' });
   assert.deepEqual(L.baselineOf('aivisspeech', engines), { label: AIVIS_LABEL, before: null });
   assert.deepEqual(L.baselineOf('voicebox', engines), { label: { name: 'voicebox', displayName: 'voicebox', version: '' }, before: null });
-  assert.deepEqual(L.baselineOf('voicevox', null), { label: { name: 'voicevox', displayName: 'voicevox', version: '' }, before: null });
+});
+
+test('入れ始めを頼む前に進み具合を読めなかったときの 1 行（setup.js が使えないと答えたわけ、違う種類の答え、起動できなかったわけ）', () => {
+  const LINES = [
+    [{ type: 'error', reason: 'unsupported', detail: null }, null, '✖ Engine setup: this OS is not supported. Mac and Windows only.'],
+    [{ type: 'list', engines: [] }, null, '✖ voicevox install not started: could not read the progress - unexpected answer. Try again.'],
+    [null, 'timed out', '✖ voicevox install not started: could not read the progress - timed out. Try again.'],
+  ];
+  for (const [answer, failure, expected] of LINES) assert.equal(statusLineText(L.baselineFailedLine('voicevox', answer, failure), 0), expected);
 });
 
 test('読み込み直したときは、進み具合から、入れている途中と入れ替えている途中のエンジンだけを見張り直す', () => {

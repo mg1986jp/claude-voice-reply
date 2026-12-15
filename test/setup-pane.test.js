@@ -531,13 +531,29 @@ for (const [answer, line] of NOT_STARTED) {
   });
 }
 
-test('表にない名前を打って入れ始めたときは、頼む前の進み具合を読めなくても、打った名前で知らせる', async () => {
-  const { pane } = await openSetup({
-    args: 'voicebox install',
-    js: { install: json({ type: 'error', reason: 'unknownEngine', detail: 'voicebox' }), progress: [fail('timed out')] },
-  });
+test('表にない名前を打って入れ始めたときは、打った名前で知らせる', async () => {
+  const { pane } = await openSetup({ args: 'voicebox install', js: { install: json({ type: 'error', reason: 'unknownEngine', detail: 'voicebox' }) } });
   assert.deepEqual(pane.calls.status, ['⠋ voicebox Preparing', '✖ Unknown engine "voicebox". Run /voice-reply:setup to see the engines.']);
 });
+
+// [場合, 頼む前の progress の答え, プロンプトの下と会話の 1 行]
+const BASELINE_UNREADABLE = [
+  ['起動できない', fail('timed out'), '✖ voicevox install not started: could not read the progress - timed out. Try again.'],
+  ['違う種類の答え', json(LIST), '✖ voicevox install not started: could not read the progress - unexpected answer. Try again.'],
+  ['使えないと答えた', json({ type: 'error', reason: 'noDataDir', detail: null }), '✖ Engine setup: no plugin data folder. Restart Claude Code and try again.'],
+];
+for (const [name, answer, line] of BASELINE_UNREADABLE) {
+  test(`入れ始める前の進み具合を読めなかったら（${name}）、入れ始めを頼まずに、その 1 行と会話で知らせる`, async () => {
+    const { pane } = await openSetup({ args: 'voicevox install', js: { progress: [answer] } });
+    assert.deepEqual(commandsOf(pane), ['progress']);
+    assert.deepEqual(pane.calls.status, [line]);
+    assert.deepEqual(pane.calls.append.map(({ content }) => content[0].text), [line]);
+    // 見張らないので、1 行の印を回すタイマーも、進み具合を読むタイマーも作らない
+    assert.deepEqual(pane.calls.every, []);
+    await pane.later();
+    assert.equal(pane.statusLine(), undefined);
+  });
+}
 
 test('会話に足せなくても、プロンプトの下の 1 行は出す', async () => {
   const { pane } = await openSetup({ args: 'voicevox install', js: { install: json(installAnswer('installed')) }, answers: { append: fail('断った') } });
