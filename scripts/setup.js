@@ -91,7 +91,7 @@ const WORKER = path.join(__dirname, 'setup-worker.js');
 /** mod が起動するときの、1 つ目の引数 */
 const MOD_ARG = 'mod';
 
-/** URL にポートが書かれていないときの、http と https の初期のポート */
+/** URL にポートが書かれていないときの、http と https の初期のポート（エンジンの URL は、http と https のほかは初期値になる。engine-voice.js の parseUrl()） */
 const DEFAULT_PORTS = { 'http:': '80', 'https:': '443' };
 
 /** setup を使えないわけ（mod の形の error の reason。フックでは、setup-text.js の UNAVAILABLE_TEXTS の文にする） */
@@ -173,7 +173,7 @@ function startArgsOf(engine, env) {
   if (!engineVoice.usesCustomUrl(engine, env) || !engineVoice.isLocalEngine(engine, env)) return engine.args;
   const url = new URL(engineVoice.engineUrlOf(engine, env));
   const port = url.port || DEFAULT_PORTS[url.protocol];
-  return engine.args.map((arg, i) => (engine.args[i - 1] === '--port' ? (port ?? arg) : arg));
+  return engine.args.map((arg, i) => (engine.args[i - 1] === '--port' ? port : arg));
 }
 
 /**
