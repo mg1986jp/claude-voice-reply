@@ -16,6 +16,7 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const h = require('./helpers');
 const { startFakeEngine } = require('./fixtures/fake-engine');
 const { ENGINES } = require('../scripts/engines/catalog');
@@ -31,6 +32,7 @@ const WORKER = path.join(__dirname, '..', 'scripts', 'setup-worker.js');
 const FAKE_SETUP = path.join(__dirname, 'fixtures', 'fake-setup.js');
 const STDOUT_THROWS = path.join(__dirname, 'fixtures', 'stdout-throws.js');
 const KEEPER_READY = path.join(__dirname, 'fixtures', 'keeper-ready.js');
+const RACE_FILES = path.join(__dirname, 'fixtures', 'race-files.js');
 
 const [AIVISSPEECH, VOICEVOX] = ENGINES;
 /** 利用者が起動した AivisSpeech Engine がポートで動いているときの install の文（古い版が入っているときだけ、止めてから入れ替える行を足す） */
@@ -692,5 +694,130 @@ test('手で起動するコマンドは、URL を自分の PC の別のポート
     assert.ok(describe.includes('  起動：ポート 10101 で待ち受ける（引数 --port 10101 --disable_sentry）。入れたら起動して確かめ、確かめたら止める'), `${label}: 「起動」は表の引数のまま`);
     const [aivis] = modOf(await runMod(t, ['list'], { dataDir, env })).engines;
     assert.equal(aivis.items.at(-1).command, command, `${label}（mod の形）`);
+  }
+});
+
+/**
+ * setup.js が見張るファイル（race.watch）を合わせて race.nth 回読んだ直後に、race.steps のとおりファイルを書き換えたことにして、
+ * mod の形で起動する（入れる処理が、印と状態のファイルを読む間に始まったか、終わったとき。test/fixtures/race-files.js）
+ */
+const runModRacing = (t, args, dataDir, race) => runMod(t, args, { dataDir, fixtures: [RACE_FILES], env: { RACE_FILES: JSON.stringify(race) } });
+
+test('mod の形の progress と list は、入れる処理が始まる瞬間（印を確かめた直後に、state.json が installing になり、印ができる）に読んでも、stopped を返さず、入れている途中と返す', async (t) => {
+  const steps = (paths) => [
+    { file: paths.state, text: JSON.stringify({ version: AIVISSPEECH.version, ...DOWNLOADING }) },
+    { file: paths.lock, text: `${process.pid}` },
+  ];
+  // [説明, 命令, 確かめる関数]
+  const cases = [
+    [
+      'progress',
+      'progress',
+      (aivis) => assert.deepEqual(aivis.state, { ...DOWNLOAD_PROGRESS, status: 'installing', finishedAt: null, error: null }),
+    ],
+    ['list', 'list', (aivis) => assert.deepEqual(summaryOf(aivis), { ...NOTHING, status: 'installing', progress: DOWNLOAD_PROGRESS })],
+  ];
+  for (const [label, command, check] of cases) {
+    const dataDir = newDataDir(t);
+    const paths = enginePaths(dataDir, AIVISSPEECH, 'darwin');
+    fs.mkdirSync(paths.base, { recursive: true });
+    const [aivis] = modOf(await runModRacing(t, [command], dataDir, { watch: [paths.lock], nth: 1, steps: steps(paths) })).engines;
+    check(aivis);
+    assert.equal(readState(paths).status, 'installing', `${label}: 読んでいる間に書き換えた`);
+  }
+});
+
+test('mod の形の progress は、入れる処理が終わる瞬間（state.json を読んだ直後に、done になり、印が消える）に読んでも、stopped を返さず、入れ終えたと返す', async (t) => {
+  const dataDir = newDataDir(t);
+  const paths = plantState(dataDir, DOWNLOADING, { locked: true });
+  const done = { version: AIVISSPEECH.version, ...DOWNLOADING, status: 'done', finishedAt: FINISHED_AT };
+  const steps = [
+    { file: paths.state, text: JSON.stringify(done) },
+    { file: paths.lock, text: null },
+  ];
+  const [aivis] = modOf(await runModRacing(t, ['progress'], dataDir, { watch: [paths.state], nth: 1, steps })).engines;
+  assert.deepEqual(aivis.state, { ...DOWNLOAD_PROGRESS, status: 'done', finishedAt: FINISHED_AT, error: null });
+  assert.equal(fs.existsSync(paths.lock), false, '読んでいる間に印を消した');
+});
+
+test('mod の形の progress は、入れ替えの処理が始まる瞬間（入れ替えの印を確かめた直後に、replace.json に進み具合を書き、印ができる）に読んでも、入れ替えている途中の進み具合を返す', async (t) => {
+  const dataDir = newDataDir(t);
+  const paths = plantOld(dataDir);
+  const steps = [
+    { file: paths.replaceState, text: JSON.stringify({ version: AIVISSPEECH.version, ...DOWNLOADING }) },
+    { file: paths.replaceLock, text: `${process.pid}` },
+  ];
+  const [aivis] = modOf(await runModRacing(t, ['progress'], dataDir, { watch: [paths.replaceLock], nth: 1, steps })).engines;
+  assert.deepEqual(aivis.replace, { from: OLD_AIVIS.version, ...DOWNLOAD_PROGRESS });
+});
+
+/** setup.js の progress が、AivisSpeech Engine の印と状態のファイルを読む回数より多い数（読み直しを入れても、これより前に読み終える） */
+const RACE_READS = 16;
+
+test('mod の形の progress は、入れる処理と入れ替えの処理が始まる瞬間と終わる瞬間が、印と状態のファイルを読む間のどこで起きても、書き換わる前か後のどちらかの様子を返し、2 つを混ぜない', async (t) => {
+  const installing = { version: AIVISSPEECH.version, ...DOWNLOADING };
+  const replaceDone = { ...installing, status: 'done', step: 'start', downloaded: 2.3e8, finishedAt: FINISHED_AT, from: OLD_AIVIS.version };
+  const aivisOf = (fields) => ({ name: 'aivisspeech', displayName: 'AivisSpeech Engine', version: AIVISSPEECH.version, state: null, replace: null, ...fields });
+  const installingState = { ...DOWNLOAD_PROGRESS, status: 'installing', finishedAt: null, error: null };
+  const oldDone = { status: 'done', step: null, downloaded: null, total: null, startedAt: null, updatedAt: null, finishedAt: null, error: null };
+  const replacing = { from: OLD_AIVIS.version, ...DOWNLOAD_PROGRESS };
+  // [説明, データフォルダを用意する関数, 書き換え, 書き換わる前の様子, 書き換わった後の様子]
+  const cases = [
+    [
+      '入れる処理が始まる（state.json が installing になり、印ができる）',
+      (dataDir) => fs.mkdirSync(enginePaths(dataDir, AIVISSPEECH, 'darwin').base, { recursive: true }),
+      (paths) => [
+        { file: paths.state, text: JSON.stringify(installing) },
+        { file: paths.lock, text: `${process.pid}` },
+      ],
+      aivisOf({}),
+      aivisOf({ state: installingState }),
+    ],
+    [
+      '入れる処理が終わる（state.json が done になり、印が消える）',
+      (dataDir) => plantState(dataDir, DOWNLOADING, { locked: true }),
+      (paths) => [
+        { file: paths.state, text: JSON.stringify({ ...installing, status: 'done', finishedAt: FINISHED_AT }) },
+        { file: paths.lock, text: null },
+      ],
+      aivisOf({ state: installingState }),
+      aivisOf({ state: { ...installingState, status: 'done', finishedAt: FINISHED_AT } }),
+    ],
+    [
+      '入れ替えの処理が始まる（replace.json に進み具合を書き、入れ替えの印ができる）',
+      plantOld,
+      (paths) => [
+        { file: paths.replaceState, text: JSON.stringify(installing) },
+        { file: paths.replaceLock, text: `${process.pid}` },
+      ],
+      aivisOf({ state: oldDone }),
+      aivisOf({ state: oldDone, replace: replacing }),
+    ],
+    [
+      '入れ替えの処理が終わる（replace.json が done になり、入れ替えの印が消える）',
+      plantReplacing,
+      (paths) => [
+        { file: paths.replaceState, text: JSON.stringify(replaceDone) },
+        { file: paths.replaceLock, text: null },
+      ],
+      aivisOf({ state: oldDone, replace: replacing }),
+      aivisOf({ state: oldDone }),
+    ],
+  ];
+  for (const [label, prepare, steps, before, after] of cases) {
+    const results = await Promise.all(
+      Array.from({ length: RACE_READS }, async (_, i) => {
+        const dataDir = newDataDir(t);
+        prepare(dataDir);
+        const paths = enginePaths(dataDir, AIVISSPEECH, 'darwin');
+        const race = { watch: [paths.state, paths.lock, paths.replaceState, paths.replaceLock], nth: i + 1, steps: steps(paths) };
+        return modOf(await runModRacing(t, ['progress'], dataDir, race)).engines[0];
+      }),
+    );
+    results.forEach((aivis, i) =>
+      assert.ok([before, after].some((valid) => isDeepStrictEqual(aivis, valid)), `${label}（見張るファイルを ${i + 1} 回読んだ直後）: ${JSON.stringify(aivis)}`),
+    );
+    assert.deepEqual(results.at(0), after, `${label}: 初めに読んだ直後に書き換われば、書き換わった後の様子`);
+    assert.deepEqual(results.at(-1), before, `${label}: 読み終えたあとに書き換われば、書き換わる前の様子`);
   }
 });

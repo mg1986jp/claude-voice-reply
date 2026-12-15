@@ -470,3 +470,102 @@ test('releaseLock は、このプロセスの印だけを消す', (t) => {
   files.releaseLock(paths);
   assert.equal(fs.existsSync(paths.lock), false);
 });
+
+/** 入れている途中の状態と、入れ終えた状態（初期の声を書き足す前と後） */
+const INSTALLING_STATE = { status: 'installing', step: 'download', downloaded: 1, total: 2 };
+const DONE_STATE = { status: 'done', step: null };
+const DONE_WITH_VOICE = { status: 'done', step: null, voice: { styleId: 1 } };
+/** readStateWithLock が状態を読む回数と、印を確かめる回数の、合わせた上限（読むのは 4 回、確かめるのは 3 回） */
+const RACE_CALLS = 7;
+
+/**
+ * 入れる処理が、状態のファイルと印を書き換えながら動いている様子。events[i] を、読む側の positions[i] 回目の呼び出し（状態を読むか、
+ * 印を確かめる。0 から数える）の直前に起こす。RACE_CALLS 回目の直前は、読み終えたあと（起きない）
+ */
+function racingFiles(initial, events, positions) {
+  const files = { ...initial, calls: 0 };
+  const at = Array.from({ length: RACE_CALLS + 1 }, () => []);
+  events.forEach((event, i) => at[positions[i]].push(event));
+  const tick = () => {
+    at[files.calls].forEach((event) => event(files));
+    files.calls += 1;
+  };
+  return {
+    read: () => {
+      tick();
+      return files.state;
+    },
+    isLocked: () => {
+      tick();
+      return files.locked;
+    },
+  };
+}
+
+/** count 個の出来事を起こす時点の、すべての並び（前の出来事より前にはならない。0〜RACE_CALLS） */
+const allPositions = (count) =>
+  Array.from({ length: count }).reduce(
+    (schedules) =>
+      schedules.flatMap((schedule) => Array.from({ length: RACE_CALLS + 1 - Math.max(0, ...schedule) }, (_, i) => [...schedule, Math.max(0, ...schedule) + i])),
+    [[]],
+  );
+
+test('readStateWithLock は、入れる処理が始まる瞬間と終わる瞬間のどこで読んでも、動いているのに印がなくて状態が installing の組（setup.js の stopped）を返さない', () => {
+  // [説明, 読み始めのファイル, 入れる処理が起こす出来事（setup-worker.js と installer.js、initial-voice.js の順）, 起こす時点の並びの数]
+  const cases = [
+    [
+      '始まる瞬間（印を取ってから、state.json を installing にする）',
+      { state: null, locked: false },
+      [(files) => (files.locked = true), (files) => (files.state = INSTALLING_STATE)],
+      36,
+    ],
+    [
+      '終わる瞬間（state.json を done にし、初期の声を書き足してから、印を消す）',
+      { state: INSTALLING_STATE, locked: true },
+      [(files) => (files.state = DONE_STATE), (files) => (files.state = DONE_WITH_VOICE), (files) => (files.locked = false)],
+      120,
+    ],
+  ];
+  for (const [label, initial, events, count] of cases) {
+    const schedules = allPositions(events.length);
+    assert.equal(schedules.length, count, `${label}: 出来事を起こす時点（読む前、7 回の呼び出しの間、読み終えたあと）の並びを、すべて試す`);
+    for (const positions of schedules) {
+      const { read, isLocked } = racingFiles(initial, events, positions);
+      const result = files.readStateWithLock(read, isLocked);
+      assert.equal(result.state === INSTALLING_STATE && !result.locked, false, `${label}: ${positions}`);
+    }
+  }
+});
+
+test('readStateWithLock は、状態を読む → 印を確かめる → 状態をもう一度読み、2 回の中身が同じなら（同じものでなくても）、その組を返す', () => {
+  const calls = [];
+  const result = files.readStateWithLock(
+    () => {
+      calls.push('read');
+      return { ...DONE_STATE };
+    },
+    () => {
+      calls.push('lock');
+      return false;
+    },
+  );
+  assert.deepEqual(calls, ['read', 'lock', 'read']);
+  assert.deepEqual(result, { state: DONE_STATE, locked: false });
+});
+
+test('readStateWithLock は、読むたびに状態が変わるときは、印を 3 回確かめたところでやめ、最後に読んだ組を返す（終わりのない繰り返しにしない）', () => {
+  const calls = [];
+  const locks = [true, true, false];
+  const result = files.readStateWithLock(
+    () => {
+      calls.push('read');
+      return { n: calls.length };
+    },
+    () => {
+      calls.push('lock');
+      return locks.shift();
+    },
+  );
+  assert.deepEqual(calls, ['read', 'lock', 'read', 'lock', 'read', 'lock', 'read']);
+  assert.deepEqual(result, { state: { n: 7 }, locked: false });
+});
