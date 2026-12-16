@@ -951,7 +951,7 @@ const MANUAL_HEADING = '手動で起動する場合（通常は不要です）';
 const macManualSection = (executable) => ({
   heading: MANUAL_HEADING,
   rows: [
-    { kind: 'text', text: 'ターミナルで次のコマンドを実行してください。停止するには Ctrl+C を押します' },
+    { kind: 'text', text: 'ターミナルで次のコマンドを実行してください。手動で起動した場合は自動で停止しないため、停止するには Ctrl+C を押します' },
     { kind: 'command', text: `'${executable}' --port 10101 --disable_sentry` },
   ],
 });
@@ -1181,7 +1181,7 @@ test('窓の説明の手動で起動する場合は、Windows では PowerShell 
   assert.deepEqual(text.describeSections(view, WINDOWS).at(-1), {
     heading: MANUAL_HEADING,
     rows: [
-      { kind: 'text', text: 'PowerShell で次のコマンドを実行してください。停止するには Ctrl+C を押します' },
+      { kind: 'text', text: 'PowerShell で次のコマンドを実行してください。手動で起動した場合は自動で停止しないため、停止するには Ctrl+C を押します' },
       { kind: 'command', text: `& '${view.paths.executable}' --port 10101 --disable_sentry` },
     ],
   });
