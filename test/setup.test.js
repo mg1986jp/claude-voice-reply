@@ -45,7 +45,7 @@ const MAC_TAR = 'bsdtar 3.5.3 - libarchive 3.7.4 zlib/1.2.12 liblzma/5.4.3 bz2li
 /** 偽の PC の初期値（Intel の Mac、macOS 26、空き 500 GB、メモリ 64 GB） */
 const PC = { platform: 'darwin', arch: 'x64', release: 25, totalMemory: 64 * 1024 ** 3, home: '/Users/user', freeBytes: 500e9, tarStatus: 0, tarVersion: MAC_TAR, routes: {}, spawnEvent: 'spawn' };
 /** 偽の PC の初期値の、setup-text.js の machine */
-const MACHINE = { platform: 'darwin', platformName: 'Mac', arch: 'x64', freeBytes: 500e9, totalMemory: 64 * 1024 ** 3, home: '/Users/user' };
+const MACHINE = { platform: 'darwin', platformName: 'Mac', arch: 'x64', freeBytes: 500e9, totalMemory: 64 * 1024 ** 3, home: '/Users/user', env: {} };
 
 /** node を起動して、終わるのを待つ（標準入力に input を書く） */
 async function runNode(args, { env, input }) {

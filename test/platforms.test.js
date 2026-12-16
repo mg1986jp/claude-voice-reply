@@ -47,21 +47,35 @@ test('窓の説明に出す OS ごとの言葉は、OS の名前、CPU の名前
   assert.deepEqual(words('win32'), ['Windows', { x64: '64 ビット' }, '（64 ビット）', '\\', 'PowerShell で']);
 });
 
-test('fullPath は、表のデータの場所の頭（Mac は ~/、Windows は %APPDATA%\\ と %LOCALAPPDATA%\\）を、この PC のホームからのフルパスにする。ほかの頭と、途中にあるものは、そのまま', () => {
-  // [OS, 表の場所, ホーム, フルパス]
+test('fullPath は、表のデータの場所の頭を、フルパスにする。Mac の ~/ はホーム。Windows の %APPDATA%\ と %LOCALAPPDATA%\ は、環境変数 APPDATA・LOCALAPPDATA があればその値、ないとき（空のときも）だけホームの下の AppData\Roaming・AppData\Local。ほかの頭と、途中にあるものは、そのまま', () => {
+  // [OS, 表の場所, ホーム, 環境変数, フルパス]。環境変数は、本物ではなく渡した値を使う
   const cases = [
-    ['darwin', '~/Library/Application Support/AivisSpeech-Engine', '/Users/user', '/Users/user/Library/Application Support/AivisSpeech-Engine'],
+    ['darwin', '~/Library/Application Support/AivisSpeech-Engine', '/Users/user', {}, '/Users/user/Library/Application Support/AivisSpeech-Engine'],
     // ホームに置き換えの記号（$&）があっても、そのまま入れる
-    ['darwin', '~/a', '/Users/u$&r', '/Users/u$&r/a'],
-    ['darwin', '~other/a', '/Users/user', '~other/a'],
-    ['darwin', '/opt/~/a', '/Users/user', '/opt/~/a'],
-    ['win32', '%APPDATA%\\AivisSpeech-Engine', 'C:\\Users\\user', 'C:\\Users\\user\\AppData\\Roaming\\AivisSpeech-Engine'],
-    ['win32', '%LOCALAPPDATA%\\voicevox-engine\\voicevox-engine', 'C:\\Users\\user', 'C:\\Users\\user\\AppData\\Local\\voicevox-engine\\voicevox-engine'],
-    ['win32', '%LOCALAPPDATA%\\a', 'C:\\Users\\u$&r', 'C:\\Users\\u$&r\\AppData\\Local\\a'],
-    ['win32', '%PROGRAMDATA%\\a', 'C:\\Users\\user', '%PROGRAMDATA%\\a'],
-    ['win32', 'D:\\%APPDATA%\\a', 'C:\\Users\\user', 'D:\\%APPDATA%\\a'],
+    ['darwin', '~/a', '/Users/u$&r', {}, '/Users/u$&r/a'],
+    ['darwin', '~other/a', '/Users/user', {}, '~other/a'],
+    ['darwin', '/opt/~/a', '/Users/user', {}, '/opt/~/a'],
+    // Mac は、環境変数を使わない
+    ['darwin', '~/a', '/Users/user', { HOME: '/Users/other', APPDATA: 'D:\\Roaming' }, '/Users/user/a'],
+    // Windows で、環境変数がないとき
+    ['win32', '%APPDATA%\\AivisSpeech-Engine', 'C:\\Users\\user', {}, 'C:\\Users\\user\\AppData\\Roaming\\AivisSpeech-Engine'],
+    ['win32', '%LOCALAPPDATA%\\voicevox-engine\\voicevox-engine', 'C:\\Users\\user', {}, 'C:\\Users\\user\\AppData\\Local\\voicevox-engine\\voicevox-engine'],
+    ['win32', '%LOCALAPPDATA%\\a', 'C:\\Users\\u$&r', {}, 'C:\\Users\\u$&r\\AppData\\Local\\a'],
+    // Windows で、環境変数があるとき（その値に置き換えの記号があっても、そのまま入れる）
+    ['win32', '%APPDATA%\\AivisSpeech-Engine', 'C:\\Users\\user', { APPDATA: 'D:\\Profiles\\user\\Roaming' }, 'D:\\Profiles\\user\\Roaming\\AivisSpeech-Engine'],
+    ['win32', '%LOCALAPPDATA%\\voicevox-engine\\voicevox-engine', 'C:\\Users\\user', { LOCALAPPDATA: 'D:\\Local' }, 'D:\\Local\\voicevox-engine\\voicevox-engine'],
+    ['win32', '%APPDATA%\\a', 'C:\\Users\\user', { APPDATA: 'D:\\a$&b' }, 'D:\\a$&b\\a'],
+    // 頭の環境変数のほうだけを使う（ほかの環境変数があっても、頭のものがなければホームの下）
+    ['win32', '%LOCALAPPDATA%\\a', 'C:\\Users\\user', { APPDATA: 'D:\\Roaming' }, 'C:\\Users\\user\\AppData\\Local\\a'],
+    ['win32', '%APPDATA%\\a', 'C:\\Users\\user', { LOCALAPPDATA: 'D:\\Local' }, 'C:\\Users\\user\\AppData\\Roaming\\a'],
+    // 空の環境変数は、ないものとして扱う
+    ['win32', '%APPDATA%\\a', 'C:\\Users\\user', { APPDATA: '' }, 'C:\\Users\\user\\AppData\\Roaming\\a'],
+    ['win32', '%PROGRAMDATA%\\a', 'C:\\Users\\user', { PROGRAMDATA: 'D:\\ProgramData' }, '%PROGRAMDATA%\\a'],
+    ['win32', 'D:\\%APPDATA%\\a', 'C:\\Users\\user', { APPDATA: 'D:\\Roaming' }, 'D:\\%APPDATA%\\a'],
   ];
-  for (const [platform, dir, home, expected] of cases) assert.equal(platformOf(platform).fullPath(dir, home), expected, `${platform}: ${dir}`);
+  for (const [platform, dir, home, env, expected] of cases) {
+    assert.equal(platformOf(platform).fullPath(dir, home, env), expected, `${platform}: ${dir} ${JSON.stringify(env)}`);
+  }
 });
 
 test('osRelease は、os.release() の頭の数を返す（Mac は Darwin の版、Windows は 10）', (t) => {

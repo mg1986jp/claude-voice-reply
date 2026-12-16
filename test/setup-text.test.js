@@ -22,8 +22,8 @@ const OLD = h.olderVersion(AIVISSPEECH.version);
 const BETWEEN = OLD.replace(/\.0$/, '.5');
 // Intel の Mac が落とす配布物の名前（分かれているときは、説明の文と同じく「、」でつなぐ）
 const MAC_X64_FILES = AIVISSPEECH.assets['darwin-x64'].files.map((file) => file.name).join('、');
-const MAC = { platform: 'darwin', platformName: 'Mac', arch: 'x64', freeBytes: 7688.4e9, totalMemory: 64 * 1024 ** 3, home: '/Users/user' };
-const WINDOWS = { platform: 'win32', platformName: 'Windows', arch: 'x64', freeBytes: null, totalMemory: 15.6 * 1024 ** 3, home: 'C:\\Users\\user' };
+const MAC = { platform: 'darwin', platformName: 'Mac', arch: 'x64', freeBytes: 7688.4e9, totalMemory: 64 * 1024 ** 3, home: '/Users/user', env: {} };
+const WINDOWS = { platform: 'win32', platformName: 'Windows', arch: 'x64', freeBytes: null, totalMemory: 15.6 * 1024 ** 3, home: 'C:\\Users\\user', env: {} };
 
 /** setup で入れたエンジンを、見張り役が自動で起動し、止めることの行（minutes は止めるまでの時間） */
 const autoStartNote = (minutes) => `  選んだ声のエンジンなら、読み上げに要るときに自動で起動し、使わなくなってから ${minutes} 分で止める`;
@@ -1132,6 +1132,22 @@ test('窓の説明のデータの場所は、表の場所を、この PC のホ�
       [{ kind: 'item', label: 'エンジン', values: [pathValue(view.paths.install, separator)] }, dataItem(dataPath, separator)],
       `${engine.name}・${machine.platformName}`,
     );
+  }
+});
+
+test('窓の説明の Windows のデータの場所は、環境変数 APPDATA・LOCALAPPDATA があれば、その値を使う（ないときはホームの下）', () => {
+  const env = { APPDATA: 'D:\\Profiles\\user\\Roaming', LOCALAPPDATA: 'D:\\Profiles\\user\\Local' };
+  // [エンジン, 環境変数, データのフルパス]
+  const cases = [
+    [AIVISSPEECH, env, 'D:\\Profiles\\user\\Roaming\\AivisSpeech-Engine'],
+    [VOICEVOX, env, 'D:\\Profiles\\user\\Local\\voicevox-engine\\voicevox-engine'],
+    [AIVISSPEECH, { LOCALAPPDATA: env.LOCALAPPDATA }, 'C:\\Users\\user\\AppData\\Roaming\\AivisSpeech-Engine'],
+    [VOICEVOX, { APPDATA: env.APPDATA }, 'C:\\Users\\user\\AppData\\Local\\voicevox-engine\\voicevox-engine'],
+  ];
+  for (const [engine, machineEnv, dataPath] of cases) {
+    const machine = { ...WINDOWS, env: machineEnv };
+    const installTo = sectionOf(text.describeSections(viewOf(engine, machine), machine), 'インストール先');
+    assert.deepEqual(installTo.rows.at(-1), dataItem(dataPath, '\\'), `${engine.name}: ${JSON.stringify(machineEnv)}`);
   }
 });
 
