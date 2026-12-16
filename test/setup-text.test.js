@@ -32,6 +32,15 @@ const MANUAL_RUNNING = '  手で起動したもの（アプリなど）なので
 const AIVIS_AFTER = '  選んだ声が AivisSpeech の声のとき（声を選んでいないときも）、エンジンが動いている間は、その声で読む';
 const AIVIS_DESCRIBE = '  詳しく見る：/voice-reply:setup aivisspeech';
 const AIVIS_INSTALL = '  入れる：    /voice-reply:setup aivisspeech install';
+/** フックの説明の「外に送るもの」の箇条書き（表の sends.items を 1 つずつ、下に続ける行と「。」でつないだもの） */
+const AIVIS_SENDS = [
+  'AivisSpeech Engine の動作の記録が、AivisHub へ送信されます（停止できません）。送信するとき：起動時、動作中の 1 時間ごと、停止時、' +
+    '起動に失敗したとき。送信内容：インストール ID、OS・CPU・GPU の名称、メモリ容量、動作時間、音声を作成した回数（読み上げた文章は' +
+    '送信されません）。起動に失敗したときは、エラーの詳細も送信されます（ファイルの場所が含まれることがあります）',
+  '初期導入音声がない場合は AivisHub から DL し、古い場合は更新します',
+  '初回起動時とアップデート後に、文章解析用のモデルを Hugging Face から DL します',
+  'エラー情報は、外部のサービス（Sentry）に送信しません',
+];
 
 /**
  * エンジンの様子（fields で変える）。起動する版（current）は、fields で渡さなければ、表の版が入っている（installed）ときは表の版、
@@ -82,11 +91,11 @@ test('一覧は、この PC のことと、エンジンごとの状態、要る�
       'この PC：Mac（x64）、ディスクの空き 7688 GB、メモリ 64 GB',
       '',
       'AivisSpeech Engine（入っていない）',
-      '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る',
+      '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）',
       AIVIS_DESCRIBE,
       AIVIS_INSTALL,
       `VOICEVOX ENGINE（${VOICEVOX.version} を入れた・動いていない）`,
-      '  macOS 15 以降、ディスクの空き 5 GB 以上、メモリ 約 1 GB 弱。外には何も送らない',
+      '  macOS 15 以降、ディスクの空き 5 GB 以上、メモリ 約 1 GB。外には何も送らない',
       autoStartNote(10),
       '  選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む',
       '  詳しく見る：/voice-reply:setup voicevox',
@@ -101,7 +110,7 @@ test('一覧の、この PC の行は、ディスクの空きが分からない�
 });
 
 test('一覧は、エンジンの状態ごとに、状態のことばと、次に打つコマンド・伝えることを変える', () => {
-  const requirement = '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る';
+  const requirement = '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）';
   const installedNone = viewOf(AIVISSPEECH, MAC, { installed: true });
   const installedOther = viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.OTHER });
   const ia32 = { ...MAC, arch: 'ia32' };
@@ -200,7 +209,7 @@ test('一覧は、エンジンの状態ごとに、状態のことばと、次�
 });
 
 test('一覧は、見張り役が動かしているエンジンでは、見張り役の状態と、見張り役が使っている止めるまでの時間を出す（手で起動するコマンドは出さない）', () => {
-  const requirement = '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る';
+  const requirement = '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）';
   const keeperLine = (minutes) => `  見張り役が自動で起動したもの。使わなくなってから ${minutes} 分で止める`;
   // [見張り役の状態, 状態のことば]
   const cases = [
@@ -264,7 +273,7 @@ test('説明は、入れるかを決めるのに要る順（要るもの、こ�
       '  この PC：Mac（x64）、ディスクの空き 7688 GB、メモリ 64 GB',
       `  大きさ：落とす ${AIVISSPEECH.sizes.download}（初めての起動で、さらに ${AIVISSPEECH.sizes.firstRun}）、展開後 ${AIVISSPEECH.sizes.extracted}`,
       '  外に送るもの：',
-      ...AIVISSPEECH.sends.details.map((line) => `    - ${line}`),
+      ...AIVIS_SENDS.map((line) => `    - ${line}`),
       `  落とすもの：GitHub の Aivis-Project/AivisSpeech-Engine の ${AIVISSPEECH.version} のリリースから、${MAC_X64_FILES}。` +
         '落としたら、このプラグインに書いてある sha256 と照らす',
       `  置く場所：${view.paths.install}。展開が終わったら、落とした配布物は消す`,
@@ -285,7 +294,7 @@ test('説明の項目（describeItems）は、文の説明と同じ中身を同�
   const items = text.describeItems(view, MAC);
   assert.deepEqual(labelsOf(items), ['要るもの', 'この PC', '大きさ', '外に送るもの', '落とすもの', '置く場所', '初めての起動', 'エンジンのデータ', '声', 'ライセンス', '起動', '手で起動する']);
   assert.deepEqual(items[0], { label: '要るもの', value: 'macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB' });
-  assert.deepEqual(items[3], { label: '外に送るもの', value: AIVISSPEECH.sends.details });
+  assert.deepEqual(items[3], { label: '外に送るもの', value: AIVIS_SENDS });
   assert.deepEqual(items[9], { label: 'ライセンス', value: AIVISSPEECH.license });
   assert.deepEqual(items.at(-1), {
     label: '手で起動する',
@@ -350,7 +359,7 @@ test('進み具合は、入れ終わったエンジンの結果（かかった�
       '  12月3日 10:05 に終わった（かかった時間 38 秒）',
       `  置き場所：/data/engines/aivisspeech/${AIVISSPEECH.version}（0.88 GB）。ほかに、エンジンのデータを ~/Library/Application Support/AivisSpeech-Engine に置く`,
       '  ポート 10101 で起動して確かめ、確かめたら止めた。声は 2 人。いまは動いていない',
-      '  外に送るもの：起動のたびに AivisHub へ起動の知らせを送る',
+      '  外に送るもの：動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）',
       autoStartNote(30),
       AIVIS_AFTER,
       ...macStartLines(view),
@@ -549,7 +558,7 @@ function notesOf(view) {
 test('一覧は、古い版が入っているときは、入っている版と、読み上げで使うときに入れ替えること、今すぐ入れ替えるコマンドを出す。手で起動するコマンドは古い版のもの', () => {
   assert.deepEqual(listBlock(outdatedView()), [
     `AivisSpeech Engine（${OLD} を入れた・動いていない）`,
-    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る',
+    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）',
     autoStartNote(30),
     AIVIS_AFTER,
     REPLACE_LATER,
@@ -600,7 +609,7 @@ test('一覧の状態のことばは、入れ替えている途中なら、入�
 test('一覧は、入れ替えで新しい版を起動して確かめている間（入れている途中の印がある）も、古い版で読むことと、進み具合のコマンドを出す', () => {
   const view = outdatedView({ replacing: true, installing: true, replace: { step: 'start' } });
   assert.deepEqual(listBlock(view).slice(1), [
-    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る',
+    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）',
     REPLACING_NOTE,
     PROGRESS,
     AIVIS_DESCRIBE,
@@ -686,7 +695,7 @@ test('一覧は、表の版より新しい版が入っているときは、入�
   const paths = enginePaths('/data', { ...AIVISSPEECH, version: NEWER }, 'darwin');
   assert.deepEqual(listBlock(installedView(NEWER)), [
     `AivisSpeech Engine（${NEWER} を入れた・動いていない）`,
-    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る',
+    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）',
     autoStartNote(30),
     AIVIS_AFTER,
     ...NEWER_LINES,

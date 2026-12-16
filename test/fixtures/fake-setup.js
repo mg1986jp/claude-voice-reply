@@ -5,6 +5,7 @@
  *   platform, arch         process.platform と process.arch
  *   release                os.release() の頭の数（Mac は Darwin の版）
  *   totalMemory            os.totalmem()（バイト）
+ *   home                   os.homedir()（窓の説明で、エンジンのデータの場所をフルパスにする）
  *   freeBytes              fs.statfsSync() で分かるディスクの空き（バイト）。null なら statfsSync() が失敗する（古い Node のとき）
  *   tarStatus, tarVersion  tar --version（child_process.spawnSync()）の終了コードと出力
  *   routes                 fetch の行き先の表（route-fetch.js）。表にない行き先には、つながらない（本物の GitHub やエンジンにはつながない）
@@ -28,6 +29,7 @@ Object.defineProperty(process, 'platform', { value: config.platform });
 Object.defineProperty(process, 'arch', { value: config.arch });
 os.release = () => `${config.release}.0.0`;
 os.totalmem = () => config.totalMemory;
+os.homedir = () => config.home;
 
 /** 空きが null かどうかごとの statfsSync() */
 const STATFS = {

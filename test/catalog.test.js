@@ -46,7 +46,7 @@ test('どのエンジンも、表の値が入れる処理の前提を満たし�
       }
     }
     assert.ok(engine.freeSpace > 0, `${engine.name}: freeSpace`);
-    for (const field of [engine.sends.details, engine.license, engine.afterInstall]) assert.ok(field.length > 0, engine.name);
+    for (const field of [engine.sends.items, engine.license, engine.afterInstall, engine.spec.voices, engine.spec.license]) assert.ok(field.length > 0, engine.name);
   }
 });
 
