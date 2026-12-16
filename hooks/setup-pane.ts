@@ -3,7 +3,7 @@
  * 受けるコマンドを確かめるため）、ここの runSetupCommand() を呼ぶ。窓のほかのフック（描く、キー、焦点、閉じる、読み込み直し）は、
  * voice-pane.ts の register から registerSetupPane() で足す。
  *
- * - 窓は 1 つ。上はエンジンの一覧（名前、版、状態。↑↓ で選ぶ）、横線、下は焦点のあるエンジンの説明（scripts/setup.js の list の items）。
+ * - 窓は 1 つ。上はエンジンの一覧（名前、版、状態。↑↓ で選ぶ）、横線、下は焦点のあるエンジンの説明（scripts/setup.js の list の sections。お客さんが読む製品の仕様表）。
  *   説明が入りきらないときは、下の欄だけをスクロールする（PgUp と PgDn は、ライセンスの画面と同じく ui.key の action で 1 画面ずつ）。
  *   焦点を別のエンジンに動かしたら、説明の一番上に戻す
  * - Enter（行のボタン）で入れ始め（setup.js の install）、窓をすぐ閉じる。窓の中にはバーを出さない。古い版が入っているエンジンは、
@@ -50,7 +50,6 @@ import {
   initialFocus,
   installStart,
   isSetupSpinning,
-  itemBlocks,
   listFailedLine,
   parseSetupAnswer,
   pendingWatch,
@@ -60,13 +59,14 @@ import {
   setupLayout,
   setupRequest,
   SETUP_TITLE,
+  specLines,
   startedWatch,
   unknownEngineLine,
   watchesFromList,
   watchesInProgress,
   watchStatusText,
 } from './setup-pane-logic'
-import type { ResultEntry, SetupAnswer, Watch, WatchEnd } from './setup-pane-logic'
+import type { ResultEntry, SetupAnswer, SpecLine, SpecText, Watch, WatchEnd } from './setup-pane-logic'
 import { nextFocusKey, notPlacedLine, scrollKeyPatch, SPINNER_FRAMES, SPINNER_INTERVAL_MS, statusLineText, statusTextProps } from './voice-pane-logic'
 import type { StatusLine } from './voice-pane-logic'
 
@@ -91,7 +91,7 @@ const RESULT_LINE_MS = 60_000
 
 const INITIAL: SetupPaneState = { engines: null, focusKey: null, line: null }
 // 形を変えたら shape の札も変える（前の版が持っていた値を、初期値として読み直すため）
-const setupPane = atom({ plugin: 'voice-reply', key: 'setup' } as const, INITIAL, { shape: 'setup-1' })
+const setupPane = atom({ plugin: 'voice-reply', key: 'setup' } as const, INITIAL, { shape: 'setup-2' })
 /** 窓の中で回す印の何コマ目か（声を選ぶ画面の印とは別に数える。両方の窓が開いていても、速く回らないように） */
 const setupSpin = atom({ plugin: 'voice-reply', key: 'setupSpin' } as const, 0)
 
@@ -209,22 +209,30 @@ export function registerSetupPane(on: On): void {
           ],
         }),
       })
-    // 説明の 1 項目（左の欄に項目の名前、右の欄に値。コマンドの行は、写して打つ 1 行として太字で描く）
-    const valueColumns = terminal ? e.props.bodyColumns - layout.labelColumns : null
-    const itemRow = (block: ReturnType<typeof itemBlocks>[number]) =>
-      Box({
-        flexDirection: 'row',
-        children: [
-          Box({ width: layout.labelColumns, flexShrink: 0, children: Text({ dimColor: true, wrap: 'truncate-end', children: block.label }) }),
-          Box({
-            flexDirection: 'column',
-            flexShrink: 1,
-            children: block.lines.map(line => (line.command ? Text({ bold: true, wrap: 'wrap', children: line.text }) : Text({ wrap: 'wrap', children: line.text || BLANK_LINE }))),
-          }),
-        ],
-      })
+    // 説明の 1 行（見出しは太字、項目名は薄い色、値は通常の色。薄い色の行と、写して打つコマンドの行（太字）もある）
+    const specText = (line: SpecText) =>
+      Text({ bold: line.style === 'command', dimColor: line.style === 'dim', wrap: 'wrap', children: line.text || BLANK_LINE })
+    const specRow = (line: SpecLine) => {
+      switch (line.kind) {
+        case 'heading':
+          return Text({ bold: true, wrap: 'wrap', children: line.text })
+        case 'blank':
+          return Text({ children: BLANK_LINE })
+        case 'row':
+          return Box({
+            flexDirection: 'row',
+            paddingLeft: line.indent,
+            children: [
+              line.headColumns === 0
+                ? null
+                : Box({ width: line.headColumns, flexShrink: 0, children: Text({ dimColor: line.headDim, wrap: 'truncate-end', children: line.head }) }),
+              Box({ flexDirection: 'column', flexShrink: 1, children: line.lines.map(specText) }),
+            ],
+          })
+      }
+    }
     const rule = Text({ dimColor: true, wrap: 'truncate-end', children: RULE_CHAR.repeat(Math.max(1, e.props.bodyColumns)) })
-    const items = layout.focused === undefined ? [] : itemBlocks(layout.focused.items, valueColumns)
+    const spec = layout.focused === undefined ? [] : specLines(layout.focused.sections, terminal ? e.props.bodyColumns : null)
 
     return Box({
       flexDirection: 'column',
@@ -233,7 +241,7 @@ export function registerSetupPane(on: On): void {
         layout.rows.map(engineButton),
         rule,
         // 説明だけをスクロールさせる（ターミナルだけ。ほかの画面は木の全体をスクロールする）。高さは付けない（ほかの行が残した分を使う）
-        Box({ overflowY: 'scroll', flexDirection: 'column', children: items.map(itemRow) }),
+        Box({ overflowY: 'scroll', flexDirection: 'column', children: spec.map(specRow) }),
         rule,
         layout.footer === '' ? null : Text({ dimColor: true, wrap: 'truncate-end', children: layout.footer }),
       ],

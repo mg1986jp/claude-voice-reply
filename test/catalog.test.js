@@ -46,8 +46,35 @@ test('どのエンジンも、表の値が入れる処理の前提を満たし�
       }
     }
     assert.ok(engine.freeSpace > 0, `${engine.name}: freeSpace`);
-    for (const field of [engine.sends.details, engine.license, engine.afterInstall]) assert.ok(field.length > 0, engine.name);
+    for (const field of [engine.sends.items, engine.license, engine.afterInstall, engine.spec.voices, engine.spec.license]) assert.ok(field.length > 0, engine.name);
   }
+});
+
+test('どのエンジンも、外に送るものの箇条書きは、文と、その下に続ける行の並び（窓の説明とフックの説明の両方が使う）', () => {
+  for (const engine of ENGINES) {
+    for (const item of engine.sends.items) {
+      assert.ok(item.text.length > 0, `${engine.name}: text`);
+      assert.ok(Array.isArray(item.notes), `${engine.name}: notes`);
+    }
+  }
+});
+
+test('どのエンジンも、大きさは「約 （数） GB」の形（窓の説明が、インストール後と初回起動時の追加を足して合計を出すため）', () => {
+  for (const engine of ENGINES) {
+    for (const size of [engine.sizes.download, engine.sizes.extracted, engine.sizes.firstRun].filter((one) => one !== null)) {
+      assert.match(size, /^約 \d+(?:\.\d+)? GB$/, `${engine.name}: ${size}`);
+    }
+  }
+});
+
+test('どのエンジンも、初回起動で落とすものは、大きさ（sizes.firstRun。合計に足す）と仕様（spec.firstRun。初回起動の見出しと「初回起動時の追加」の行）の両方にあるか、両方にない', () => {
+  for (const engine of ENGINES) assert.equal(engine.sizes.firstRun === null, engine.spec.firstRun === null, engine.name);
+});
+
+test('VOICEVOX ENGINE の声の数は、表の voices の文（real-engine の確かめが読む）と、窓の説明の収録音声で同じ', () => {
+  const voicevox = ENGINES.find((engine) => engine.name === 'voicevox');
+  const [, characters, styles] = /(\d+) 人・(\d+) スタイル/.exec(voicevox.voices);
+  assert.deepEqual(voicevox.spec.voices[0], ['収録音声', `${characters} キャラクター・${styles} スタイル`]);
 });
 
 test('どのエンジンも、表の版は 数字.数字.数字（入れ替えるかを、入っている版と版の数字で比べて決めるため。issue #58）', () => {

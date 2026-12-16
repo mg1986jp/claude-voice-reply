@@ -22,8 +22,8 @@ const OLD = h.olderVersion(AIVISSPEECH.version);
 const BETWEEN = OLD.replace(/\.0$/, '.5');
 // Intel の Mac が落とす配布物の名前（分かれているときは、説明の文と同じく「、」でつなぐ）
 const MAC_X64_FILES = AIVISSPEECH.assets['darwin-x64'].files.map((file) => file.name).join('、');
-const MAC = { platform: 'darwin', platformName: 'Mac', arch: 'x64', freeBytes: 7688.4e9, totalMemory: 64 * 1024 ** 3 };
-const WINDOWS = { platform: 'win32', platformName: 'Windows', arch: 'x64', freeBytes: null, totalMemory: 15.6 * 1024 ** 3 };
+const MAC = { platform: 'darwin', platformName: 'Mac', arch: 'x64', freeBytes: 7688.4e9, totalMemory: 64 * 1024 ** 3, home: '/Users/user', env: {} };
+const WINDOWS = { platform: 'win32', platformName: 'Windows', arch: 'x64', freeBytes: null, totalMemory: 15.6 * 1024 ** 3, home: 'C:\\Users\\user', env: {} };
 
 /** setup で入れたエンジンを、見張り役が自動で起動し、止めることの行（minutes は止めるまでの時間） */
 const autoStartNote = (minutes) => `  選んだ声のエンジンなら、読み上げに要るときに自動で起動し、使わなくなってから ${minutes} 分で止める`;
@@ -32,6 +32,15 @@ const MANUAL_RUNNING = '  手で起動したもの（アプリなど）なので
 const AIVIS_AFTER = '  選んだ声が AivisSpeech の声のとき（声を選んでいないときも）、エンジンが動いている間は、その声で読む';
 const AIVIS_DESCRIBE = '  詳しく見る：/voice-reply:setup aivisspeech';
 const AIVIS_INSTALL = '  入れる：    /voice-reply:setup aivisspeech install';
+/** フックの説明の「外に送るもの」の箇条書き（表の sends.items を 1 つずつ、下に続ける行と「。」でつないだもの） */
+const AIVIS_SENDS = [
+  'AivisSpeech Engine の動作の記録が、AivisHub へ送信されます（停止できません）。送信するとき：起動時、動作中の 1 時間ごと、停止時、' +
+    '起動に失敗したとき。送信内容：インストール ID、OS・CPU・GPU の名称、メモリ容量、動作時間、音声を作成した回数（読み上げた文章は' +
+    '送信されません）。起動に失敗したときは、エラーの詳細も送信されます（ファイルの場所が含まれることがあります）',
+  '初期導入音声がない場合は AivisHub から DL し、古い場合は更新します',
+  '初回起動時とアップデート後に、文章解析用のモデルを Hugging Face から DL します',
+  'エラー情報は、外部のサービス（Sentry）に送信しません',
+];
 
 /**
  * エンジンの様子（fields で変える）。起動する版（current）は、fields で渡さなければ、表の版が入っている（installed）ときは表の版、
@@ -82,11 +91,11 @@ test('一覧は、この PC のことと、エンジンごとの状態、要る�
       'この PC：Mac（x64）、ディスクの空き 7688 GB、メモリ 64 GB',
       '',
       'AivisSpeech Engine（入っていない）',
-      '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る',
+      '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）',
       AIVIS_DESCRIBE,
       AIVIS_INSTALL,
       `VOICEVOX ENGINE（${VOICEVOX.version} を入れた・動いていない）`,
-      '  macOS 15 以降、ディスクの空き 5 GB 以上、メモリ 約 1 GB 弱。外には何も送らない',
+      '  macOS 15 以降、ディスクの空き 5 GB 以上、メモリ 約 1 GB。外には何も送らない',
       autoStartNote(10),
       '  選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む',
       '  詳しく見る：/voice-reply:setup voicevox',
@@ -101,7 +110,7 @@ test('一覧の、この PC の行は、ディスクの空きが分からない�
 });
 
 test('一覧は、エンジンの状態ごとに、状態のことばと、次に打つコマンド・伝えることを変える', () => {
-  const requirement = '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る';
+  const requirement = '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）';
   const installedNone = viewOf(AIVISSPEECH, MAC, { installed: true });
   const installedOther = viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.OTHER });
   const ia32 = { ...MAC, arch: 'ia32' };
@@ -200,7 +209,7 @@ test('一覧は、エンジンの状態ごとに、状態のことばと、次�
 });
 
 test('一覧は、見張り役が動かしているエンジンでは、見張り役の状態と、見張り役が使っている止めるまでの時間を出す（手で起動するコマンドは出さない）', () => {
-  const requirement = '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る';
+  const requirement = '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）';
   const keeperLine = (minutes) => `  見張り役が自動で起動したもの。使わなくなってから ${minutes} 分で止める`;
   // [見張り役の状態, 状態のことば]
   const cases = [
@@ -264,7 +273,7 @@ test('説明は、入れるかを決めるのに要る順（要るもの、こ�
       '  この PC：Mac（x64）、ディスクの空き 7688 GB、メモリ 64 GB',
       `  大きさ：落とす ${AIVISSPEECH.sizes.download}（初めての起動で、さらに ${AIVISSPEECH.sizes.firstRun}）、展開後 ${AIVISSPEECH.sizes.extracted}`,
       '  外に送るもの：',
-      ...AIVISSPEECH.sends.details.map((line) => `    - ${line}`),
+      ...AIVIS_SENDS.map((line) => `    - ${line}`),
       `  落とすもの：GitHub の Aivis-Project/AivisSpeech-Engine の ${AIVISSPEECH.version} のリリースから、${MAC_X64_FILES}。` +
         '落としたら、このプラグインに書いてある sha256 と照らす',
       `  置く場所：${view.paths.install}。展開が終わったら、落とした配布物は消す`,
@@ -285,7 +294,7 @@ test('説明の項目（describeItems）は、文の説明と同じ中身を同�
   const items = text.describeItems(view, MAC);
   assert.deepEqual(labelsOf(items), ['要るもの', 'この PC', '大きさ', '外に送るもの', '落とすもの', '置く場所', '初めての起動', 'エンジンのデータ', '声', 'ライセンス', '起動', '手で起動する']);
   assert.deepEqual(items[0], { label: '要るもの', value: 'macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB' });
-  assert.deepEqual(items[3], { label: '外に送るもの', value: AIVISSPEECH.sends.details });
+  assert.deepEqual(items[3], { label: '外に送るもの', value: AIVIS_SENDS });
   assert.deepEqual(items[9], { label: 'ライセンス', value: AIVISSPEECH.license });
   assert.deepEqual(items.at(-1), {
     label: '手で起動する',
@@ -350,7 +359,7 @@ test('進み具合は、入れ終わったエンジンの結果（かかった�
       '  12月3日 10:05 に終わった（かかった時間 38 秒）',
       `  置き場所：/data/engines/aivisspeech/${AIVISSPEECH.version}（0.88 GB）。ほかに、エンジンのデータを ~/Library/Application Support/AivisSpeech-Engine に置く`,
       '  ポート 10101 で起動して確かめ、確かめたら止めた。声は 2 人。いまは動いていない',
-      '  外に送るもの：起動のたびに AivisHub へ起動の知らせを送る',
+      '  外に送るもの：動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）',
       autoStartNote(30),
       AIVIS_AFTER,
       ...macStartLines(view),
@@ -549,7 +558,7 @@ function notesOf(view) {
 test('一覧は、古い版が入っているときは、入っている版と、読み上げで使うときに入れ替えること、今すぐ入れ替えるコマンドを出す。手で起動するコマンドは古い版のもの', () => {
   assert.deepEqual(listBlock(outdatedView()), [
     `AivisSpeech Engine（${OLD} を入れた・動いていない）`,
-    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る',
+    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）',
     autoStartNote(30),
     AIVIS_AFTER,
     REPLACE_LATER,
@@ -600,7 +609,7 @@ test('一覧の状態のことばは、入れ替えている途中なら、入�
 test('一覧は、入れ替えで新しい版を起動して確かめている間（入れている途中の印がある）も、古い版で読むことと、進み具合のコマンドを出す', () => {
   const view = outdatedView({ replacing: true, installing: true, replace: { step: 'start' } });
   assert.deepEqual(listBlock(view).slice(1), [
-    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る',
+    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）',
     REPLACING_NOTE,
     PROGRESS,
     AIVIS_DESCRIBE,
@@ -686,7 +695,7 @@ test('一覧は、表の版より新しい版が入っているときは、入�
   const paths = enginePaths('/data', { ...AIVISSPEECH, version: NEWER }, 'darwin');
   assert.deepEqual(listBlock(installedView(NEWER)), [
     `AivisSpeech Engine（${NEWER} を入れた・動いていない）`,
-    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。起動のたびに AivisHub へ起動の知らせを送る',
+    '  macOS 13 以降、ディスクの空き 3 GB 以上、メモリ 約 1.3〜2.7 GB。動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）',
     autoStartNote(30),
     AIVIS_AFTER,
     ...NEWER_LINES,
@@ -915,4 +924,272 @@ test('versionGap は、入っている版が表の版より古ければ older、
     ['比べられない版', installedView(UNPARSABLE), 'unknown'],
   ];
   for (const [label, view, gap] of cases) assert.equal(text.versionGap(view), gap, label);
+});
+
+// ---- 窓の説明（仕様表） ----
+
+/** 仕様表の値（文。薄い色にせず、ふつうに折り返す） */
+const specValue = (text) => ({ text, dim: false, breakAfter: null });
+/** 仕様表の、項目名と値の行 */
+const specItem = (label, ...texts) => ({ kind: 'item', label, values: texts.map(specValue) });
+/** 仕様表の、パスの値（区切りのすぐ後ろで折り返す） */
+const pathValue = (text, separator) => ({ text, dim: false, breakAfter: separator });
+/** データの場所の行（フルパスと、薄い色の注記） */
+const dataItem = (path, separator) => ({
+  kind: 'item',
+  label: 'データ',
+  values: [pathValue(path, separator), { text: 'プラグインをアンインストールしても、データは残ります', dim: true, breakAfter: null }],
+});
+/** 「・」の箇条書きと、その下に続ける行（bullet なら「- 」の箇条書き） */
+const specBullet = (text, ...lines) => ({ kind: 'bullet', text, lines });
+const plainLine = (text) => ({ text, bullet: false });
+const subBullet = (text) => ({ text, bullet: true });
+const headingsOf = (sections) => sections.map((section) => section.heading);
+const sectionOf = (sections, heading) => sections.find((section) => section.heading === heading);
+const MANUAL_HEADING = '手動で起動する場合（通常は不要です）';
+/** 手動で起動する場合の見出し（Mac の AivisSpeech Engine） */
+const macManualSection = (executable) => ({
+  heading: MANUAL_HEADING,
+  rows: [
+    { kind: 'text', text: 'ターミナルで次のコマンドを実行してください。手動で起動した場合は自動で停止しないため、停止するには Ctrl+C を押します' },
+    { kind: 'command', text: `'${executable}' --port 10101 --disable_sentry` },
+  ],
+});
+/** 外部への送信の、起動のたびに送るものの下に続ける、いつ起動して止まるかの行（minutes は止めるまでの時間） */
+const startStopLines = (minutes) => [
+  plainLine('エンジンが停止しているときに、次の操作をすると起動します'),
+  subBullet('読み上げがオンの状態で、Claude にメッセージを送信したとき'),
+  subBullet('声を選ぶ画面を開いたとき'),
+  subBullet('インストール時の動作確認'),
+  plainLine(`エンジンは ${minutes} 分間使用されないと停止し、次に必要になったときに再び起動します`),
+];
+
+test('窓の説明（describeSections）は、仕様表の見出しを、入れるかを決めるのに要る順（動作環境、お使いの PC、ストレージの使用量、外部への送信、DL 元、インストール先、初回起動、音声、ライセンス、起動と停止、手動で起動する場合）に、です・ますの文で返す（Mac の AivisSpeech Engine、入っていて止まっている）', () => {
+  // 大きさは、表の版を上げると変わるので、決めた値にする（合計は、インストール後と初回起動時の追加の和）
+  const engine = { ...AIVISSPEECH, sizes: { download: '約 0.25 GB', extracted: '約 1 GB', firstRun: '約 1.3 GB' } };
+  const view = viewOf(engine, MAC, { installed: true });
+  assert.deepEqual(text.describeSections(view, MAC), [
+    { heading: '動作環境', rows: [specItem('OS', 'macOS 13 以降'), specItem('ストレージの空き', '3 GB 以上'), specItem('メモリ', '8 GB 以上（16 GB 以上を推奨）')] },
+    { heading: 'お使いの PC', rows: [specItem('OS', 'macOS（Intel）'), specItem('ストレージの空き', '7,688 GB'), specItem('メモリ', '64 GB')] },
+    {
+      heading: 'ストレージの使用量',
+      rows: [
+        specItem('DL するファイル', '約 0.25 GB（一時的に使い、インストール後に削除します）'),
+        specItem('インストール後', '約 1 GB'),
+        specItem('初回起動時の追加', '約 1.3 GB（音声と文章解析用モデル）'),
+        specItem('合計', '約 2.3 GB'),
+      ],
+    },
+    {
+      heading: '外部への送信',
+      rows: [
+        specBullet(
+          'AivisSpeech Engine の動作の記録が、AivisHub へ送信されます（停止できません）',
+          plainLine('送信するとき：起動時、動作中の 1 時間ごと、停止時、起動に失敗したとき'),
+          plainLine('送信内容：インストール ID、OS・CPU・GPU の名称、メモリ容量、動作時間、音声を作成した回数（読み上げた文章は送信されません）'),
+          plainLine('起動に失敗したときは、エラーの詳細も送信されます（ファイルの場所が含まれることがあります）'),
+          ...startStopLines(30),
+        ),
+        specBullet('初期導入音声がない場合は AivisHub から DL し、古い場合は更新します'),
+        specBullet('初回起動時とアップデート後に、文章解析用のモデルを Hugging Face から DL します'),
+        specBullet('エラー情報は、外部のサービス（Sentry）に送信しません'),
+      ],
+    },
+    {
+      heading: 'DL 元',
+      rows: [
+        specItem('提供元', 'GitHub（Aivis-Project/AivisSpeech-Engine）'),
+        specItem('バージョン', AIVISSPEECH.version),
+        specItem('ファイル', ...AIVISSPEECH.assets['darwin-x64'].files.map((file) => file.name)),
+        specItem('検証', 'SHA-256 で、ファイルが改ざんされていないことを確認します'),
+      ],
+    },
+    {
+      heading: 'インストール先',
+      rows: [
+        { kind: 'item', label: 'エンジン', values: [pathValue(view.paths.install, '/')] },
+        dataItem('/Users/user/Library/Application Support/AivisSpeech-Engine', '/'),
+      ],
+    },
+    {
+      heading: '初回起動（インストール直後の 1 回だけ）',
+      rows: [specItem('所要時間', '1〜2 分'), specItem('内容', '初期導入音声（まお、コハク）と文章解析用モデルを DL します')],
+    },
+    {
+      heading: '音声',
+      rows: [specItem('既定の音声', 'まお（ノーマル）'), specItem('初期導入音声', 'まお、コハク'), specItem('追加', '/voice-reply:fullvoice から、AivisHub の音声を追加できます')],
+    },
+    {
+      heading: 'ライセンス',
+      rows: [
+        specItem('初期導入音声', 'ACML 1.0（禁止事項に該当しない限り、個人・法人、商用・非商用を問わず利用できます）'),
+        specItem('その他の音声', '音声ごとに異なります'),
+      ],
+    },
+    {
+      heading: '起動と停止',
+      rows: [
+        specItem('ポート', '10101'),
+        specItem('自動起動', '読み上げが必要なときに、自動で起動します'),
+        specItem('自動停止', '30 分間使用されないと、自動で停止します'),
+        specItem('メモリ使用量', '約 1.3〜2.7 GB（起動している間だけ）'),
+      ],
+    },
+    macManualSection(view.paths.executable),
+  ]);
+});
+
+test('窓の説明は、外に何も送らず、初回起動で落とすものがないエンジン（VOICEVOX ENGINE）では、送らないことの 1 行だけを出し、初回起動の見出しと、ストレージの使用量の「初回起動時の追加」を出さない', () => {
+  const sections = text.describeSections(viewOf(VOICEVOX, MAC), MAC);
+  assert.deepEqual(headingsOf(sections), ['動作環境', 'お使いの PC', 'ストレージの使用量', '外部への送信', 'DL 元', 'インストール先', '音声', 'ライセンス', '起動と停止']);
+  assert.deepEqual(sectionOf(sections, 'ストレージの使用量').rows.map((row) => row.label), ['DL するファイル', 'インストール後', '合計']);
+  assert.deepEqual(sectionOf(sections, '外部への送信').rows, [specBullet('外部への送信はありません')]);
+  assert.deepEqual(sectionOf(sections, '音声').rows, [specItem('既定の音声', 'ずんだもん（ノーマル）'), specItem('収録音声', '44 キャラクター・128 スタイル'), specItem('追加・削除', 'できません')]);
+  assert.deepEqual(sectionOf(sections, 'ライセンス').rows, [
+    specItem('利用規約', 'キャラクターごとの利用規約に従ってください'),
+    specItem('クレジット', '「VOICEVOX:（キャラクター名）」の表記が必要です'),
+    specItem('公開する場合', '読み上げ音声を含む動画などを公開する場合は、クレジットを表記してください'),
+  ]);
+  assert.deepEqual(sectionOf(sections, '起動と停止').rows.slice(2), [specItem('自動停止', '10 分間使用されないと、自動で停止します'), specItem('メモリ使用量', '約 1 GB（起動している間だけ）')]);
+});
+
+test('窓の説明の動作環境の OS は、この PC の OS の版の 1 行だけを出す（Windows は 64 ビットの配布物だけなので、そのことを添える）', () => {
+  // [エンジン, PC, OS の行]
+  const cases = [
+    [AIVISSPEECH, MAC, 'macOS 13 以降'],
+    [AIVISSPEECH, WINDOWS, 'Windows 10 以降（64 ビット）'],
+    [VOICEVOX, MAC, 'macOS 15 以降'],
+    [VOICEVOX, WINDOWS, 'Windows 10 以降（64 ビット）'],
+  ];
+  for (const [engine, machine, os] of cases) {
+    const environment = sectionOf(text.describeSections(viewOf(engine, machine), machine), '動作環境');
+    assert.deepEqual(environment.rows[0], specItem('OS', os), `${engine.name}・${machine.platformName}`);
+  }
+});
+
+test('窓の説明のお使いの PC の OS は、OS の名前と CPU の名前（Apple シリコン、Intel、64 ビット）。名前のない CPU は、一覧の頭の行と同じく「（OS）（（CPU））」', () => {
+  // [OS, CPU, PC の名前, OS の行]
+  const cases = [
+    ['darwin', 'arm64', 'Mac', 'macOS（Apple シリコン）'],
+    ['darwin', 'x64', 'Mac', 'macOS（Intel）'],
+    ['win32', 'x64', 'Windows', 'Windows（64 ビット）'],
+    ['win32', 'arm64', 'Windows', 'Windows（arm64）'],
+    ['darwin', 'ia32', 'Mac', 'Mac（ia32）'],
+  ];
+  for (const [platform, arch, platformName, os] of cases) {
+    const machine = { ...MAC, platform, arch, platformName };
+    const yours = sectionOf(text.describeSections(viewOf(AIVISSPEECH, machine), machine), 'お使いの PC');
+    assert.deepEqual(yours.rows[0], specItem('OS', os), `${platform}-${arch}`);
+  }
+});
+
+test('窓の説明のお使いの PC は、ストレージの空きとメモリの 4 桁以上の数を 3 桁ごとに区切り、空きが取れないときは「取得できませんでした」と出す', () => {
+  // [空き（バイト）, メモリ（バイト）, 空きの行, メモリの行]。空きは 10 の 9 乗バイトを 1 GB（10 以上は整数、10 未満は小数 2 桁）、メモリは 1024 の 3 乗バイトを 1 GB に丸める
+  const cases = [
+    [7688.4e9, 64 * 1024 ** 3, '7,688 GB', '64 GB'],
+    [12345.6e9, 1024 * 1024 ** 3, '12,346 GB', '1,024 GB'],
+    [999.6e9, 15.6 * 1024 ** 3, '1,000 GB', '16 GB'],
+    [12.5e9, 8 * 1024 ** 3, '13 GB', '8 GB'],
+    [7.684e9, 8 * 1024 ** 3, '7.68 GB', '8 GB'],
+    [null, 16 * 1024 ** 3, '取得できませんでした', '16 GB'],
+  ];
+  for (const [freeBytes, totalMemory, free, memory] of cases) {
+    const machine = { ...MAC, freeBytes, totalMemory };
+    const yours = sectionOf(text.describeSections(viewOf(AIVISSPEECH, machine), machine), 'お使いの PC');
+    assert.deepEqual(yours.rows.slice(1), [specItem('ストレージの空き', free), specItem('メモリ', memory)], `${freeBytes}・${totalMemory}`);
+  }
+});
+
+test('窓の説明のストレージの使用量の合計は、インストール後と初回起動時の追加の和（小数 2 桁まで。端の 0 は出さない）。初回起動で落とすものがなければ、インストール後の大きさ', () => {
+  // [エンジン, インストール後, 初回起動時の追加, 合計]
+  const cases = [
+    [AIVISSPEECH, '約 0.9 GB', '約 1.3 GB', '約 2.2 GB'],
+    [AIVISSPEECH, '約 1.95 GB', '約 0.1 GB', '約 2.05 GB'],
+    [AIVISSPEECH, '約 2 GB', '約 1 GB', '約 3 GB'],
+    [AIVISSPEECH, '約 0.1 GB', '約 0.2 GB', '約 0.3 GB'],
+    [VOICEVOX, '約 2.3 GB', null, '約 2.3 GB'],
+  ];
+  for (const [base, extracted, firstRun, total] of cases) {
+    const engine = { ...base, sizes: { ...base.sizes, extracted, firstRun } };
+    const storage = sectionOf(text.describeSections(viewOf(engine, MAC), MAC), 'ストレージの使用量');
+    assert.deepEqual(storage.rows.at(-1), specItem('合計', total), `${extracted} + ${firstRun}`);
+  }
+});
+
+test('窓の説明のデータの場所は、表の場所を、この PC のホームからのフルパスにする（Mac は ~、Windows は %APPDATA% と %LOCALAPPDATA%）。パスは区切りのすぐ後ろで折り返せるようにし、エンジンを入れる場所も同じ', () => {
+  // [エンジン, PC, データのフルパス, 区切り]
+  const cases = [
+    [AIVISSPEECH, MAC, '/Users/user/Library/Application Support/AivisSpeech-Engine', '/'],
+    [AIVISSPEECH, WINDOWS, 'C:\\Users\\user\\AppData\\Roaming\\AivisSpeech-Engine', '\\'],
+    [VOICEVOX, MAC, '/Users/user/Library/Application Support/voicevox-engine', '/'],
+    [VOICEVOX, WINDOWS, 'C:\\Users\\user\\AppData\\Local\\voicevox-engine\\voicevox-engine', '\\'],
+  ];
+  for (const [engine, machine, dataPath, separator] of cases) {
+    const view = viewOf(engine, machine);
+    const installTo = sectionOf(text.describeSections(view, machine), 'インストール先');
+    assert.deepEqual(
+      installTo.rows,
+      [{ kind: 'item', label: 'エンジン', values: [pathValue(view.paths.install, separator)] }, dataItem(dataPath, separator)],
+      `${engine.name}・${machine.platformName}`,
+    );
+  }
+});
+
+test('窓の説明の Windows のデータの場所は、環境変数 APPDATA・LOCALAPPDATA があれば、その値を使う（ないときはホームの下）', () => {
+  const env = { APPDATA: 'D:\\Profiles\\user\\Roaming', LOCALAPPDATA: 'D:\\Profiles\\user\\Local' };
+  // [エンジン, 環境変数, データのフルパス]
+  const cases = [
+    [AIVISSPEECH, env, 'D:\\Profiles\\user\\Roaming\\AivisSpeech-Engine'],
+    [VOICEVOX, env, 'D:\\Profiles\\user\\Local\\voicevox-engine\\voicevox-engine'],
+    [AIVISSPEECH, { LOCALAPPDATA: env.LOCALAPPDATA }, 'C:\\Users\\user\\AppData\\Roaming\\AivisSpeech-Engine'],
+    [VOICEVOX, { APPDATA: env.APPDATA }, 'C:\\Users\\user\\AppData\\Local\\voicevox-engine\\voicevox-engine'],
+  ];
+  for (const [engine, machineEnv, dataPath] of cases) {
+    const machine = { ...WINDOWS, env: machineEnv };
+    const installTo = sectionOf(text.describeSections(viewOf(engine, machine), machine), 'インストール先');
+    assert.deepEqual(installTo.rows.at(-1), dataItem(dataPath, '\\'), `${engine.name}: ${JSON.stringify(machineEnv)}`);
+  }
+});
+
+test('窓の説明は、この PC 向けの配布物がなければ、ストレージの使用量、DL 元、エンジンを入れる場所を出さない（データの場所は出す）', () => {
+  const machine = { ...WINDOWS, arch: 'arm64' };
+  const sections = text.describeSections(viewOf(AIVISSPEECH, machine), machine);
+  assert.deepEqual(headingsOf(sections), ['動作環境', 'お使いの PC', '外部への送信', 'インストール先', '初回起動（インストール直後の 1 回だけ）', '音声', 'ライセンス', '起動と停止']);
+  assert.deepEqual(sectionOf(sections, 'インストール先').rows, [dataItem('C:\\Users\\user\\AppData\\Roaming\\AivisSpeech-Engine', '\\')]);
+});
+
+test('窓の説明の手動で起動する場合は、setup で入れたエンジンが入っていて、入れている途中でないときだけ出す（動いているか、見張り役がいるかは問わない）。起動するのは入っている版', () => {
+  const installed = viewOf(AIVISSPEECH, MAC, { installed: true });
+  // [様子, 出す見出し]
+  const cases = [
+    ['入っていない', viewOf(AIVISSPEECH, MAC), []],
+    ['初めて入れている途中', viewOf(AIVISSPEECH, MAC, { installing: true }), []],
+    ['入れ替えで新しい版を確かめている途中', viewOf(AIVISSPEECH, MAC, { installed: true, installing: true }), []],
+    ['入っていて止まっている', installed, [macManualSection(installed.paths.executable)]],
+    ['見張り役が動かしている', viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.RUNNING, keeper: { state: 'ready', idleMinutes: 5 } }), [macManualSection(installed.paths.executable)]],
+    ['手で起動したものが動いている', viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.RUNNING }), [macManualSection(installed.paths.executable)]],
+    ['古い版が入っている', outdatedView(), [macManualSection(OLD_PATHS.executable)]],
+  ];
+  for (const [label, view, expected] of cases) {
+    const sections = text.describeSections(view, MAC);
+    assert.deepEqual(sections.filter((section) => section.heading === MANUAL_HEADING), expected, label);
+  }
+});
+
+test('窓の説明の手動で起動する場合は、Windows では PowerShell で実行するコマンドを出す', () => {
+  const view = viewOf(AIVISSPEECH, WINDOWS, { installed: true });
+  assert.deepEqual(text.describeSections(view, WINDOWS).at(-1), {
+    heading: MANUAL_HEADING,
+    rows: [
+      { kind: 'text', text: 'PowerShell で次のコマンドを実行してください。手動で起動した場合は自動で停止しないため、停止するには Ctrl+C を押します' },
+      { kind: 'command', text: `& '${view.paths.executable}' --port 10101 --disable_sentry` },
+    ],
+  });
+});
+
+test('窓の説明の止めるまでの時間（外部への送信と、起動と停止）は、見張り役が動かしているときは、見張り役が使っている時間', () => {
+  const view = viewOf(AIVISSPEECH, MAC, { installed: true, port: PortState.RUNNING, keeper: { state: 'ready', idleMinutes: 5 } });
+  const sections = text.describeSections(view, MAC);
+  assert.deepEqual(sectionOf(sections, '外部への送信').rows[0].lines.slice(3), startStopLines(5));
+  assert.deepEqual(sectionOf(sections, '起動と停止').rows[2], specItem('自動停止', '5 分間使用されないと、自動で停止します'));
 });

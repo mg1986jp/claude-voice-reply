@@ -1,9 +1,10 @@
 /**
  * /voice-reply:setup が出す文（一覧、説明、入れ始め、進み具合）と、mod の形（setup.js mod）で返す、エンジンの状態の種類と説明の項目
  *
- * 説明は、項目と値の組（describeItems()）で作る。並びは、入れるかを決めるのに要る順（要るもの、この PC、大きさ、外に送るもの、
- * 落とすもの、置く場所、初めての起動、エンジンのデータ、声、ライセンス、起動、手で起動する）。mod の形はこの組をそのまま返し、
- * フックが返す文（describeText()）も、この組から作る（同じ中身を 2 か所に書かない）。
+ * フックが返す説明（describeText()）は、項目と値の組（describeItems()）で作る。並びは、入れるかを決めるのに要る順（要るもの、この PC、
+ * 大きさ、外に送るもの、落とすもの、置く場所、初めての起動、エンジンのデータ、声、ライセンス、起動、手で起動する）。
+ * 窓の説明（mod の形）は、お客さんが読む製品の仕様表として、見出しごとの行（describeSections()。です・ます）を返す。
+ * どちらも、エンジンごとの中身は表（catalog.js）から引く（外に送るものは、どちらも表の sends.items から作る）。
  * 一覧と説明の見出しの状態のことば（stateLabel()）も、mod の形で返す状態の種類（engineStatus()）から作る。
  *
  * どの文にも、次に打つコマンドを、そのまま写して打てる形で出す（issue #38 の「コマンドの形」）:
@@ -455,7 +456,7 @@ function nextLines(view, machine, { withDescribe, withStartCommand = true }) {
 /**
  * 一覧（/voice-reply:setup）
  * @param {object[]} views  エンジンの様子（表の順）
- * @param {{ platform: string, platformName: string, arch: string, freeBytes: number|null, totalMemory: number }} machine  この PC のこと
+ * @param {{ platform: string, platformName: string, arch: string, freeBytes: number|null, totalMemory: number, home: string, env: object }} machine  この PC のこと
  */
 function listText(views, machine) {
   const lines = [`この PC：${machineText(machine)}`, ''];
@@ -494,7 +495,7 @@ function showsStartCommand(view) {
 }
 
 /**
- * 説明の項目（項目と値の組。並びは、入れるかを決めるのに要る順。ファイルの頭の説明）。mod の形は、これをそのまま返す。
+ * フックが返す説明（describeText()）の項目（項目と値の組。並びは、入れるかを決めるのに要る順。ファイルの頭の説明）。
  * value は 1 行の文か、箇条書きの文の並び。command があれば、value はそのコマンドをどこでどう打つかの文で、command はそのまま写して打つ 1 行。
  * この PC 向けの配布物がなければ、大きさ、落とすもの、置く場所は出さない
  * @param {object} view     エンジンの様子
@@ -509,7 +510,8 @@ function describeItems(view, machine) {
     { label: '要るもの', value: requirementText(engine, machine.platform) },
     { label: 'この PC', value: machineText(machine) },
     ...withAsset(() => [{ label: '大きさ', value: sizeText(engine) }]),
-    { label: '外に送るもの', value: engine.sends.details },
+    // 窓の説明の箇条書き（sends.items）を、1 つずつ 1 行にする（下に続ける行は、「。」でつなぐ）
+    { label: '外に送るもの', value: engine.sends.items.map((item) => [item.text, ...item.notes].join('。')) },
     ...withAsset(() => [
       {
         label: '落とすもの',
@@ -525,6 +527,170 @@ function describeItems(view, machine) {
     { label: 'ライセンス', value: engine.license },
     { label: '起動', value: `ポート ${engine.port} で待ち受ける（引数 ${engine.args.join(' ')}）。入れたら起動して確かめ、確かめたら止める` },
     ...(showsStartCommand(view) ? [startCommandItem(view, machine)] : []),
+  ];
+}
+
+/** 4 桁以上の数に、3 桁ごとに「,」を入れる（例：7681 GB → 7,681 GB） */
+function groupDigits(text) {
+  return text.replace(/\d{4,}/g, (digits) => Number(digits).toLocaleString('en-US'));
+}
+
+/** 表の大きさの文（例：約 0.9 GB）の数 */
+function sizeGb(text) {
+  return Number(/\d+(?:\.\d+)?/.exec(text)[0]);
+}
+
+/** インストール後の大きさと、初回起動時の追加を足した大きさ（例：約 2.2 GB） */
+function totalSizeText(sizes) {
+  const firstRun = sizes.firstRun === null ? 0 : sizeGb(sizes.firstRun);
+  return `約 ${Number((sizeGb(sizes.extracted) + firstRun).toFixed(2))} GB`;
+}
+
+/** 窓の説明の、項目名と値の行（値は文か、{ text, dim, breakAfter }。文は、薄くせず、ふつうに折り返す） */
+function specItem(label, ...values) {
+  return { kind: 'item', label, values: values.map((value) => (typeof value === 'string' ? { text: value, dim: false, breakAfter: null } : value)) };
+}
+
+/** 窓の説明の、パスの値（折り返すときは、区切りのすぐ後ろで折り返す） */
+function pathValue(path, platform) {
+  return { text: path, dim: false, breakAfter: platform.pathSeparator };
+}
+
+/** この PC の OS（例：macOS（Apple シリコン））。名前のない CPU は、一覧の頭の行と同じ「（OS）（（CPU））」 */
+function machineOsText(machine) {
+  const platform = platformOf(machine.platform);
+  if (!Object.hasOwn(platform.cpuNames, machine.arch)) return `${machine.platformName}（${machine.arch}）`;
+  return `${platform.osName}（${platform.cpuNames[machine.arch]}）`;
+}
+
+/** 既定の音声（表の「話者／スタイル」を「話者（スタイル）」にする） */
+function defaultVoiceText(name) {
+  const [speaker, style] = name.split('／');
+  return `${speaker}（${style}）`;
+}
+
+/** エンジンがいつ起動して、いつ止まるか（このプラグインの動き。外部への送信で、起動のたびに送るものの下に続ける） */
+function startStopLines(view) {
+  return [
+    { text: 'エンジンが停止しているときに、次の操作をすると起動します', bullet: false },
+    { text: '読み上げがオンの状態で、Claude にメッセージを送信したとき', bullet: true },
+    { text: '声を選ぶ画面を開いたとき', bullet: true },
+    { text: 'インストール時の動作確認', bullet: true },
+    { text: `エンジンは ${idleMinutes(view)} 分間使用されないと停止し、次に必要になったときに再び起動します`, bullet: false },
+  ];
+}
+
+/**
+ * 窓の説明（お客さんが読む製品の仕様表。です・ます）。見出しごとの行（types/index.d.ts の SetupSection）で、mod の形は、これをそのまま返す。
+ * 並びは、入れるかを決めるのに要る順（動作環境、お使いの PC、ストレージの使用量、外部への送信、DL 元、インストール先、初回起動、音声、
+ * ライセンス、起動と停止、手動で起動する場合）。この PC 向けの配布物がなければ、ストレージの使用量、DL 元、エンジンを入れる場所は
+ * 出さない。手動で起動する場合は、エンジンが入っていて、入れている途中でないときだけ出す（動いているかは問わない）。
+ * 動作環境の OS は、この PC の OS の版だけを出す。パスは、この PC のホームからのフルパスで出す
+ *   item     項目名と値（values は値の行。dim は薄い色で出す行。breakAfter は、折り返すときにすぐ後ろで折り返す区切り（パスの値）。
+ *            ほかの値は null）
+ *   bullet   「・」の箇条書き（lines は、その下に続ける行。bullet なら「- 」の箇条書き）
+ *   text     見出しの下の文
+ *   command  そのまま写して打つコマンド（1 行）
+ * @param {object} view     エンジンの様子
+ * @param {object} machine  listText() と同じ（home は、この PC のホーム。env は環境変数で、Windows のデータの場所に使う）
+ */
+function describeSections(view, machine) {
+  const { engine, asset, paths } = view;
+  const { sizes, spec } = engine;
+  const platform = platformOf(machine.platform);
+  // 配布物があるときだけの見出しと行（作る関数を渡し、配布物がなければ作らない）
+  const withAsset = (rows) => (asset === null ? [] : rows());
+  const firstRun = (rows) => (spec.firstRun === null ? [] : rows(spec.firstRun));
+  return [
+    {
+      heading: '動作環境',
+      rows: [
+        specItem('OS', `${engine.minOs[machine.platform].name} 以降${platform.minOsNote}`),
+        specItem('ストレージの空き', `${formatGb(engine.freeSpace)} 以上`),
+        specItem('メモリ', spec.minMemory),
+      ],
+    },
+    {
+      heading: 'お使いの PC',
+      rows: [
+        specItem('OS', machineOsText(machine)),
+        specItem('ストレージの空き', machine.freeBytes === null ? '取得できませんでした' : groupDigits(formatGb(machine.freeBytes))),
+        specItem('メモリ', `${groupDigits(String(Math.round(machine.totalMemory / 1024 ** 3)))} GB`),
+      ],
+    },
+    ...withAsset(() => [
+      {
+        heading: 'ストレージの使用量',
+        rows: [
+          specItem('DL するファイル', `${sizes.download}（一時的に使い、インストール後に削除します）`),
+          specItem('インストール後', sizes.extracted),
+          ...firstRun((run) => [specItem('初回起動時の追加', `${sizes.firstRun}（${run.size}）`)]),
+          specItem('合計', totalSizeText(sizes)),
+        ],
+      },
+    ]),
+    {
+      heading: '外部への送信',
+      rows: engine.sends.items.map((item) => ({
+        kind: 'bullet',
+        text: item.text,
+        lines: [...item.notes.map((text) => ({ text, bullet: false })), ...(item.startStop === true ? startStopLines(view) : [])],
+      })),
+    },
+    ...withAsset(() => [
+      {
+        heading: 'DL 元',
+        rows: [
+          specItem('提供元', `GitHub（${engine.repository}）`),
+          specItem('バージョン', engine.version),
+          specItem('ファイル', ...asset.files.map((file) => file.name)),
+          specItem('検証', 'SHA-256 で、ファイルが改ざんされていないことを確認します'),
+        ],
+      },
+    ]),
+    {
+      heading: 'インストール先',
+      rows: [
+        ...withAsset(() => [specItem('エンジン', pathValue(paths.install, platform))]),
+        specItem(
+          'データ',
+          pathValue(platform.fullPath(engine.dataDirs[machine.platform], machine.home, machine.env), platform),
+          { text: 'プラグインをアンインストールしても、データは残ります', dim: true, breakAfter: null },
+        ),
+      ],
+    },
+    ...firstRun((run) => [
+      { heading: '初回起動（インストール直後の 1 回だけ）', rows: [specItem('所要時間', run.time), specItem('内容', run.contents)] },
+    ]),
+    {
+      heading: '音声',
+      rows: [specItem('既定の音声', defaultVoiceText(engine.voice.defaultVoice)), ...spec.voices.map(([label, value]) => specItem(label, value))],
+    },
+    { heading: 'ライセンス', rows: spec.license.map(([label, value]) => specItem(label, value)) },
+    {
+      heading: '起動と停止',
+      rows: [
+        specItem('ポート', String(engine.port)),
+        specItem('自動起動', '読み上げが必要なときに、自動で起動します'),
+        specItem('自動停止', `${idleMinutes(view)} 分間使用されないと、自動で停止します`),
+        specItem('メモリ使用量', `${engine.memory}（起動している間だけ）`),
+      ],
+    },
+    // 入っていて、入れている途中でないときだけ（起動するのは、入っている版。入れ替える前の古い版のこともある）
+    ...(view.current === null || view.installing
+      ? []
+      : [
+          {
+            heading: '手動で起動する場合（通常は不要です）',
+            rows: [
+              {
+                kind: 'text',
+                text: `${platform.startPlace}次のコマンドを実行してください。手動で起動した場合は自動で停止しないため、停止するには Ctrl+C を押します`,
+              },
+              { kind: 'command', text: platform.startCommand(view.current.paths.executable, view.startArgs) },
+            ],
+          },
+        ]),
   ];
 }
 
@@ -753,6 +919,7 @@ module.exports = {
   isReplacingView,
   versionGap,
   describeItems,
+  describeSections,
   listText,
   describeText,
   statusText,

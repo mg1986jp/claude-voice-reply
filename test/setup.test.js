@@ -43,9 +43,9 @@ const VOICEVOX_UUID = VOICEVOX.uuid;
 const MAC_TAR = 'bsdtar 3.5.3 - libarchive 3.7.4 zlib/1.2.12 liblzma/5.4.3 bz2lib/1.0.8\n';
 
 /** 偽の PC の初期値（Intel の Mac、macOS 26、空き 500 GB、メモリ 64 GB） */
-const PC = { platform: 'darwin', arch: 'x64', release: 25, totalMemory: 64 * 1024 ** 3, freeBytes: 500e9, tarStatus: 0, tarVersion: MAC_TAR, routes: {}, spawnEvent: 'spawn' };
+const PC = { platform: 'darwin', arch: 'x64', release: 25, totalMemory: 64 * 1024 ** 3, home: '/Users/user', freeBytes: 500e9, tarStatus: 0, tarVersion: MAC_TAR, routes: {}, spawnEvent: 'spawn' };
 /** 偽の PC の初期値の、setup-text.js の machine */
-const MACHINE = { platform: 'darwin', platformName: 'Mac', arch: 'x64', freeBytes: 500e9, totalMemory: 64 * 1024 ** 3 };
+const MACHINE = { platform: 'darwin', platformName: 'Mac', arch: 'x64', freeBytes: 500e9, totalMemory: 64 * 1024 ** 3, home: '/Users/user', env: {} };
 
 /** node を起動して、終わるのを待つ（標準入力に input を書く） */
 async function runNode(args, { env, input }) {
@@ -471,7 +471,7 @@ function plantReplacing(dataDir) {
   return paths;
 }
 
-test('mod の形の list は、表の順に、エンジンの名前、版、状態の種類、入っている版、版の違い、ポート、見張り役、進み具合、前回の結果、説明の項目を、1 行の JSON で返す。何も落とさない', async (t) => {
+test('mod の形の list は、表の順に、エンジンの名前、版、状態の種類、入っている版、版の違い、ポート、見張り役、進み具合、前回の結果、説明（仕様表）を、1 行の JSON で返す。何も落とさない', async (t) => {
   const dataDir = newDataDir(t);
   const engine = await startFakeEngine(t);
   const state = readState(plantInstalled(dataDir, VOICEVOX));
@@ -486,7 +486,7 @@ test('mod の形の list は、表の順に、エンジンの名前、版、状�
         ...NOTHING,
         status: 'external',
         port: 'running',
-        items: text.describeItems(viewOf(AIVISSPEECH, dataDir, { port: PortState.RUNNING }), MACHINE),
+        sections: text.describeSections(viewOf(AIVISSPEECH, dataDir, { port: PortState.RUNNING }), MACHINE),
       },
       {
         name: 'voicevox',
@@ -496,11 +496,12 @@ test('mod の形の list は、表の順に、エンジンの名前、版、状�
         status: 'installed',
         installedVersion: VOICEVOX.version,
         lastRun: DONE_RUN,
-        items: text.describeItems(viewOf(VOICEVOX, dataDir, { installed: true, state }), MACHINE),
+        sections: text.describeSections(viewOf(VOICEVOX, dataDir, { installed: true, state }), MACHINE),
       },
     ],
   });
-  assert.equal(modOf(result).engines[1].items.at(-1).label, '手で起動する', '入っていて止まっているので、手で起動するコマンドも返す');
+  assert.equal(modOf(result).engines[1].sections.at(-1).heading, '手動で起動する場合（通常は不要です）', '入っているので、手で起動するコマンドも返す');
+  assert.equal(modOf(result).engines[0].sections.at(-1).heading, '起動と停止', 'setup で入れていない（ほかのものが動いている）ので、手で起動するコマンドは返さない');
   assert.deepEqual(result.spawned, [], '入れる処理は起動しない');
 });
 
@@ -693,7 +694,7 @@ test('手で起動するコマンドは、URL を自分の PC の別のポート
     assert.ok(describe.includes(`    ${command}`), `${label}（説明）: ${describe.join('\n')}`);
     assert.ok(describe.includes('  起動：ポート 10101 で待ち受ける（引数 --port 10101 --disable_sentry）。入れたら起動して確かめ、確かめたら止める'), `${label}: 「起動」は表の引数のまま`);
     const [aivis] = modOf(await runMod(t, ['list'], { dataDir, env })).engines;
-    assert.equal(aivis.items.at(-1).command, command, `${label}（mod の形）`);
+    assert.deepEqual(aivis.sections.at(-1).rows.at(-1), { kind: 'command', text: command }, `${label}（mod の形）`);
   }
 });
 

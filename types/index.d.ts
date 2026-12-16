@@ -159,10 +159,24 @@ export type PaneState = {
  *   keeper            見張り役の状態（starting、ready、stopping）。見張り役がいなければ null
  *   progress          入れている途中と、入れ替えている途中の、今の段と量。ほかは null
  *   lastRun           setup で最後に入れたときの結果。入れている途中と、まだ入れていなければ null
- *   items             説明の項目（項目と値の組。value は 1 行の文か、箇条書きの文の並び。command があれば、そのまま写して打つ 1 行）
+ *   sections          説明（お客さんが読む製品の仕様表）。見出しごとの行（scripts/engines/setup-text.js の describeSections()）
  */
 export type SetupEngineStatus = 'noAsset' | 'replacing' | 'installing' | 'installed' | 'external' | 'notInstalled'
-export type SetupItem = { label: string; value: string | string[]; command?: string }
+/** 説明の 1 つの見出しと、その下の行（上から） */
+export type SetupSection = { heading: string; rows: SetupSpecRow[] }
+/**
+ * 説明の、見出しの下の 1 行
+ *   item     項目名と値。values は値の行（2 行目からも、値の頭の位置から。dim は薄い色で出す行。breakAfter は、折り返すときに
+ *            すぐ後ろで折り返す区切り（パスの値の / か \。区切りの間が入りきらないときだけ、幅いっぱいで折り返す）。ほかの値は null）
+ *   bullet   「・」の箇条書き。lines は、その下に続ける行（「・」の後ろの位置から。bullet なら「- 」の箇条書き）
+ *   text     見出しの下の文
+ *   command  そのまま写して打つコマンド（1 行）
+ */
+export type SetupSpecRow =
+  | { kind: 'item'; label: string; values: { text: string; dim: boolean; breakAfter: string | null }[] }
+  | { kind: 'bullet'; text: string; lines: { text: string; bullet: boolean }[] }
+  | { kind: 'text'; text: string }
+  | { kind: 'command'; text: string }
 /** 入れている途中の段（download、extract、waiting、start）と、DL した量と全部の大きさ（バイト）。時刻は ISO 8601 */
 export type SetupStepProgress = { step: string | null; downloaded: number | null; total: number | null; startedAt: string | null; updatedAt: string | null }
 export type SetupLastRun = { status: 'done' | 'failed' | 'stopped'; step: string | null; error: string | null; startedAt: string | null; finishedAt: string | null }
@@ -177,7 +191,7 @@ export type SetupEngine = {
   keeper: string | null
   progress: SetupStepProgress | null
   lastRun: SetupLastRun | null
-  items: SetupItem[]
+  sections: SetupSection[]
 }
 
 /**

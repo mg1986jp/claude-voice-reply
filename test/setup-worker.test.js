@@ -33,6 +33,7 @@ const pcConfig = (workDir) => ({
   arch: 'x64',
   release: 25,
   totalMemory: 64 * 1024 ** 3,
+  home: '/Users/user',
   freeBytes: 500e9,
   tarStatus: 0,
   tarVersion: '',
