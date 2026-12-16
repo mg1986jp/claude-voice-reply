@@ -683,7 +683,10 @@ function describeSections(view, machine) {
           {
             heading: '手動で起動する場合（通常は不要です）',
             rows: [
-              { kind: 'text', text: `${platform.startPlace}次のコマンドを実行してください。停止するには Ctrl+C を押します` },
+              {
+                kind: 'text',
+                text: `${platform.startPlace}次のコマンドを実行してください。手動で起動した場合は自動で停止しないため、停止するには Ctrl+C を押します`,
+              },
               { kind: 'command', text: platform.startCommand(view.current.paths.executable, view.startArgs) },
             ],
           },
