@@ -304,6 +304,7 @@ function prepare({ withMachine = true } = {}) {
       freeBytes: freeSpace(dataDir),
       totalMemory: os.totalmem(),
       home: os.homedir(),
+      env: process.env,
     },
   };
 }

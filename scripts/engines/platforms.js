@@ -6,7 +6,9 @@
  *   cpuNames 窓の説明の「お使いの PC」に出す、CPU（process.arch）ごとの名前。ない CPU は「（name）（（process.arch））」と出す
  *   minOsNote  窓の説明の「動作環境」で、動く OS の版のあとに付ける文（どのエンジンも、Windows は x64 の配布物だけのため）
  *   pathSeparator  パスの区切り。窓の説明でパスを折り返すときは、このすぐ後ろで折り返す
- *   fullPath(dir, home)  表の場所（catalog.js の dataDirs。~ や %APPDATA% で始まる）を、home（この PC のホーム）からのフルパスにする
+ *   fullPath(dir, home, env)  表の場所（catalog.js の dataDirs。~ や %APPDATA% で始まる）を、フルパスにする。Mac の ~ は home（この PC の
+ *            ホーム）にする。Windows の %APPDATA% と %LOCALAPPDATA% は、env（環境変数）の APPDATA・LOCALAPPDATA があればその値にし、
+ *            ないとき（空のときも）だけ、home の下の AppData\Roaming・AppData\Local にする
  *   tar      配布物（7z）を展開する tar。OS に入っているものを絶対パスで使う
  *            （フックは作業中のフォルダで動くため、名前だけで呼ぶと、同じ名前の実行ファイルを拾うおそれがある）
  *   maxPath  パスの長さの上限（文字数）。上限を気にしなくてよい OS は null。
@@ -25,8 +27,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { WIN_TAR } = require('../lib/windows');
 
-/** Windows の表の場所の頭（環境変数）と、ホームからの場所 */
-const WINDOWS_HOME_DIRS = { '%APPDATA%': 'AppData\\Roaming', '%LOCALAPPDATA%': 'AppData\\Local' };
+/** Windows の表の場所の頭の環境変数と、その環境変数がないときの、ホームからの場所 */
+const WINDOWS_HOME_DIRS = { APPDATA: 'AppData\\Roaming', LOCALAPPDATA: 'AppData\\Local' };
 
 const PLATFORMS = {
   darwin: {
@@ -48,7 +50,8 @@ const PLATFORMS = {
     cpuNames: { x64: '64 ビット' },
     minOsNote: '（64 ビット）',
     pathSeparator: '\\',
-    fullPath: (dir, home) => dir.replace(/^%(?:APPDATA|LOCALAPPDATA)%(?=\\)/, (name) => `${home}\\${WINDOWS_HOME_DIRS[name]}`),
+    fullPath: (dir, home, env) =>
+      dir.replace(/^%(APPDATA|LOCALAPPDATA)%(?=\\)/, (whole, name) => env[name] || `${home}\\${WINDOWS_HOME_DIRS[name]}`),
     tar: WIN_TAR,
     maxPath: 259,
     startWhere: 'PowerShell で打つ',

@@ -456,7 +456,7 @@ function nextLines(view, machine, { withDescribe, withStartCommand = true }) {
 /**
  * 一覧（/voice-reply:setup）
  * @param {object[]} views  エンジンの様子（表の順）
- * @param {{ platform: string, platformName: string, arch: string, freeBytes: number|null, totalMemory: number, home: string }} machine  この PC のこと
+ * @param {{ platform: string, platformName: string, arch: string, freeBytes: number|null, totalMemory: number, home: string, env: object }} machine  この PC のこと
  */
 function listText(views, machine) {
   const lines = [`この PC：${machineText(machine)}`, ''];
@@ -592,7 +592,7 @@ function startStopLines(view) {
  *   text     見出しの下の文
  *   command  そのまま写して打つコマンド（1 行）
  * @param {object} view     エンジンの様子
- * @param {object} machine  listText() と同じ（home は、この PC のホーム）
+ * @param {object} machine  listText() と同じ（home は、この PC のホーム。env は環境変数で、Windows のデータの場所に使う）
  */
 function describeSections(view, machine) {
   const { engine, asset, paths } = view;
@@ -654,7 +654,7 @@ function describeSections(view, machine) {
         ...withAsset(() => [specItem('エンジン', pathValue(paths.install, platform))]),
         specItem(
           'データ',
-          pathValue(platform.fullPath(engine.dataDirs[machine.platform], machine.home), platform),
+          pathValue(platform.fullPath(engine.dataDirs[machine.platform], machine.home, machine.env), platform),
           { text: 'プラグインをアンインストールしても、データは残ります', dim: true, breakAfter: null },
         ),
       ],
