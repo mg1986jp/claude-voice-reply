@@ -239,7 +239,7 @@ test('ターミナルでは、値・箇条書き・文を、その行の頭の�
   );
 });
 
-test('パスは、区切り（Mac は /、Windows は \）のすぐ後ろで折り返し、名前の途中で切らない。区切りの間が入りきらないときだけ、幅いっぱいで折り返して続ける', () => {
+test('パスは、区切り（Mac は /、Windows は \）のすぐ後ろで折り返し、名前の途中で切らない。区切りの間が入りきらないときだけ、幅いっぱいで（全角は 2 桁と数えて）分けて続ける。空白を含むすべての文字を残す', () => {
   const pathLines = (path, separator, columns) =>
     L.specLines([{ heading: 'h', rows: [{ kind: 'item', label: 'データ', values: [value(path, { breakAfter: separator })] }] }], columns)[1].lines.map(({ text }) => text);
   // 値の幅は、幅 − 20 桁
@@ -248,9 +248,18 @@ test('パスは、区切り（Mac は /、Windows は \）のすぐ後ろで折�
     ['Windows', 'C:\\Users\\user\\AppData\\Local\\voicevox-engine', '\\', 20 + 20, ['C:\\Users\\user\\', 'AppData\\Local\\', 'voicevox-engine']],
     ['区切りの間が入りきらない', '/a/abcdefghijklmnop/b/c', '/', 20 + 8, ['/a/', 'abcdefgh', 'ijklmnop', '/b/c']],
     ['入りきる', '/a/b', '/', 20 + 8, ['/a/b']],
+    // 空白を含むホーム（文の折り返しと違い、折り返す所の空白も捨てない）
+    ['空白を含むホーム（空白が行の終わり）', '/Users/First Last/Library', '/', 20 + 6, ['/', 'Users/', 'First ', 'Last/', 'Librar', 'y']],
+    ['空白を含むホーム（空白が行の頭）', '/Users/First Last/Library', '/', 20 + 5, ['/', 'Users', '/', 'First', ' Last', '/', 'Libra', 'ry']],
+    ['空白を含むホーム（Windows）', 'C:\\Users\\First Last\\AppData', '\\', 20 + 7, ['C:\\', 'Users\\', 'First L', 'ast\\', 'AppData']],
+    ['空白だけの部分', '/a/   ', '/', 20 + 5, ['/a/', '   ']],
+    ['全角', '/データ/あいうえお', '/', 20 + 5, ['/', 'デー', 'タ/', 'あい', 'うえ', 'お']],
     ['折り返さない画面', '/Users/user/Library/Application Support/AivisSpeech-Engine', '/', null, ['/Users/user/Library/Application Support/AivisSpeech-Engine']],
   ];
-  for (const [label, path, separator, columns, expected] of CASES) assert.deepEqual(pathLines(path, separator, columns), expected, label);
+  for (const [label, path, separator, columns, expected] of CASES) {
+    assert.deepEqual(pathLines(path, separator, columns), expected, label);
+    assert.equal(pathLines(path, separator, columns).join(''), path, `${label}：つなぐと元のパスになる（字を落とさない）`);
+  }
 });
 
 test('折り返す幅が 1 桁より狭くても、1 桁ずつは描く（パスも）', () => {
