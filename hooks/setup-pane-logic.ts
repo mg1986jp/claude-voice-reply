@@ -280,7 +280,8 @@ function specRow(indent: number, head: string, headColumns: number, headDim: boo
 
 /**
  * パスを columns 桁ごとに折り返す（null なら折り返さない）。区切り（separator）のすぐ後ろで折り返し、名前や版の途中で切らない。
- * 1 つの区切りの間が幅に入りきらないときだけ、ほかの文と同じく幅いっぱいで折り返す（wrapText()）
+ * 1 つの区切りの間が幅に入りきらないときだけ、幅いっぱいで分ける（splitByWidth()）。空白を含むすべての文字を残す
+ * （文の折り返し（wrapText()）は、折り返す所の空白を捨てるので、パスには使わない。例：/Users/First Last の空白）
  */
 function wrapPath(text: string, separator: string, columns: number | null): string[] {
   if (columns === null) return [text]
@@ -295,12 +296,26 @@ function wrapPath(text: string, separator: string, columns: number | null): stri
       continue
     }
     if (line !== '') lines.push(line)
-    // 幅いっぱいで折り返した最後の行に、続く部分を詰める（wrapText() は、いつも 1 行以上を返す）
-    const pieces = wrapText(part, width)
+    // 幅いっぱいで分けた最後の行に、続く部分を詰める（splitByWidth() は、いつも 1 行以上を返す）
+    const pieces = splitByWidth(part, width)
     line = pieces.splice(-1).join('')
     lines.push(...pieces)
   }
   return [...lines, line]
+}
+
+/** 文字列を、表示幅（全角は 2 桁）で columns 桁ごとに分ける。空白も含めて、すべての文字を残す。1 行に 1 字は置く（幅が 1 字より狭くても） */
+function splitByWidth(text: string, columns: number): string[] {
+  const pieces: string[] = []
+  let piece = ''
+  for (const char of text) {
+    if (piece !== '' && displayWidth(piece + char) > columns) {
+      pieces.push(piece)
+      piece = ''
+    }
+    piece += char
+  }
+  return [...pieces, piece]
 }
 
 /** 描く 1 行の、折り返さないときの幅（窓の幅を中身に合わせるため） */
