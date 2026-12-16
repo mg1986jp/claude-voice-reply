@@ -2,11 +2,17 @@
  * エンジンを入れるときの、OS ごとの違い（エンジンごとの違いは engines/catalog.js）
  *
  *   name     画面に出す OS の名前
+ *   osName   窓の説明（仕様表）に出す OS の名前
+ *   cpuNames 窓の説明の「お使いの PC」に出す、CPU（process.arch）ごとの名前。ない CPU は「（name）（（process.arch））」と出す
+ *   minOsNote  窓の説明の「動作環境」で、動く OS の版のあとに付ける文（どのエンジンも、Windows は x64 の配布物だけのため）
+ *   pathSeparator  パスの区切り。窓の説明でパスを折り返すときは、このすぐ後ろで折り返す
+ *   fullPath(dir, home)  表の場所（catalog.js の dataDirs。~ や %APPDATA% で始まる）を、home（この PC のホーム）からのフルパスにする
  *   tar      配布物（7z）を展開する tar。OS に入っているものを絶対パスで使う
  *            （フックは作業中のフォルダで動くため、名前だけで呼ぶと、同じ名前の実行ファイルを拾うおそれがある）
  *   maxPath  パスの長さの上限（文字数）。上限を気にしなくてよい OS は null。
  *            Windows は 260 文字（終わりの印を含む）で、エンジンの中の Python は、長いパスを使える設定を前提にしていない
  *   startWhere  エンジンを手で起動するコマンドを、どこで打つか（画面に出す文）
+ *   startPlace  窓の説明で、手で起動するコマンドを、どこで実行するか（「（startPlace）次のコマンドを実行してください」）
  *   startCommand(executable, args)  startWhere で打つ、エンジンを起動するコマンド。そのまま写して打てるよう、パスは単一引用符で囲む
  *            （Mac のシェル（zsh、bash）は ' を '\'' に、PowerShell は ' を '' にする。PowerShell は、引用符で囲んだパスを & で起動する）
  *
@@ -19,19 +25,34 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { WIN_TAR } = require('../lib/windows');
 
+/** Windows の表の場所の頭（環境変数）と、ホームからの場所 */
+const WINDOWS_HOME_DIRS = { '%APPDATA%': 'AppData\\Roaming', '%LOCALAPPDATA%': 'AppData\\Local' };
+
 const PLATFORMS = {
   darwin: {
     name: 'Mac',
+    osName: 'macOS',
+    cpuNames: { arm64: 'Apple シリコン', x64: 'Intel' },
+    minOsNote: '',
+    pathSeparator: '/',
+    fullPath: (dir, home) => dir.replace(/^~(?=\/)/, () => home),
     tar: '/usr/bin/tar',
     maxPath: null,
     startWhere: 'ターミナルで打つ',
+    startPlace: 'ターミナルで',
     startCommand: (executable, args) => [`'${executable.replaceAll("'", "'\\''")}'`, ...args].join(' '),
   },
   win32: {
     name: 'Windows',
+    osName: 'Windows',
+    cpuNames: { x64: '64 ビット' },
+    minOsNote: '（64 ビット）',
+    pathSeparator: '\\',
+    fullPath: (dir, home) => dir.replace(/^%(?:APPDATA|LOCALAPPDATA)%(?=\\)/, (name) => `${home}\\${WINDOWS_HOME_DIRS[name]}`),
     tar: WIN_TAR,
     maxPath: 259,
     startWhere: 'PowerShell で打つ',
+    startPlace: 'PowerShell で',
     startCommand: (executable, args) => ['&', `'${executable.replaceAll("'", "''")}'`, ...args].join(' '),
   },
 };

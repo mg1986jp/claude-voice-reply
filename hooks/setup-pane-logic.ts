@@ -6,7 +6,8 @@
  *   ✖ の 1 行（一覧を読めなかった、打った名前のエンジンがない。なければ描かない）。一覧が届くまでは、回る印の「Loading engines…」
  *   エンジンの一覧（名前、版、状態。矢印で選ぶ。engineRows()）
  *   横線
- *   焦点のあるエンジンの説明（scripts/setup.js の list の items。項目と値の 2 列。itemBlocks()。入りきらないときは、ここだけをスクロールする）
+ *   焦点のあるエンジンの説明（scripts/setup.js の list の sections。お客さんが読む製品の仕様表。見出しごとに、項目名と値の 2 列や箇条書きを
+ *   並べる。specLines()。入りきらないときは、ここだけをスクロールする）
  *   横線
  *   キーの説明（setupFooter()）
  *
@@ -19,7 +20,7 @@
  * 状態の言葉は、声を選ぶ画面と同じく、英語の短い形と印にする（.claude/CLAUDE.md の「画面に出す文」）。説明の項目は、scripts/setup.js が
  * 返す日本語のまま出す（#81 で見直す）。エンジンの名前で分ける書き方をしない（エンジンの違いは、setup.js の答えに入っている）
  */
-import type { SetupEngine, SetupItem, SetupLastRun, SetupPaneState, SetupStepProgress } from '../types'
+import type { SetupEngine, SetupLastRun, SetupPaneState, SetupSection, SetupSpecRow, SetupStepProgress } from '../types'
 import { DONE_MARK, displayWidth, FAIL_MARK, FOCUS_MARK_COLUMNS, GAP_COLUMNS, parseTagged, statusLineText, wrapSpans } from './voice-pane-logic'
 import type { StatusLine } from './voice-pane-logic'
 
@@ -32,8 +33,6 @@ export const RULE_CHAR = '─'
 /** プロンプトの下の 1 行で、エンジンとエンジン、途中と結果を分ける */
 const SEGMENT_GAP = ' | '
 /** 説明の箇条書きの頭（scripts/engines/setup-text.js の bullets() と同じ）と、折り返した 2 行目からの字下げ */
-const BULLET = '- '
-const BULLET_INDENT = '  '
 /** 残り時間を見積もり始めるまでに、DL を続けた時間（始めてすぐは、速さが定まらないため） */
 const MIN_ESTIMATE_MS = 5_000
 /**
@@ -206,35 +205,114 @@ export function engineColumns(engines: readonly SetupEngine[]): { name: number; 
   }
 }
 
-// ---- 窓の説明（焦点のあるエンジンの items） ----
+// ---- 窓の説明（焦点のあるエンジンの仕様表） ----
 
-/** 説明の 1 行。command は、そのまま写して打つコマンドの行 */
-export type ItemLine = { text: string; command: boolean }
-/** 説明の 1 項目（左の欄に label、右の欄に lines） */
-export type ItemBlock = { label: string; lines: ItemLine[] }
+/** 見出しの下の行の頭の字下げ */
+const SPEC_INDENT = 2
+/** 項目名の欄の幅（字下げのあと。全角は 2 桁と数える）。値の頭を、どの項目でもそろえる */
+export const SPEC_LABEL_COLUMNS = 18
+/** 箇条書きの印（見出しの下は「・」、その下は「- 」） */
+const SPEC_BULLET = '・'
+const SPEC_SUB_BULLET = '- '
 
-/** 説明の左の欄（項目の名前）の幅。一番長い名前と、右の欄との間 */
-export function itemLabelColumns(engines: readonly SetupEngine[]): number {
-  return Math.max(0, ...engines.flatMap(engine => engine.items.map(item => displayWidth(item.label)))) + GAP_COLUMNS
+/** 説明の文の 1 行。style は normal、dim（薄い色）、command（そのまま写して打つコマンド。太字で、折り返さない） */
+export type SpecText = { text: string; style: 'normal' | 'dim' | 'command' }
+/** 折り返す前の文（breakAfter は、そのすぐ後ろで折り返す区切り。パスの値だけ。ほかは null） */
+type SpecSource = SpecText & { breakAfter: string | null }
+/**
+ * 説明を描く 1 行
+ *   heading  見出し（太字）
+ *   blank    見出しと見出しの間の空行
+ *   row      indent 桁あけて、head（項目名か箇条書きの印。headColumns 桁の欄。headDim なら薄い色）を置き、その後ろに lines を縦に並べる
+ *            （どの行も lines の頭の位置から始まり、折り返した行もそこから続く。headColumns が 0 なら、head の欄はない）
+ */
+export type SpecLine =
+  | { kind: 'heading'; text: string }
+  | { kind: 'blank' }
+  | { kind: 'row'; indent: number; head: string; headColumns: number; headDim: boolean; lines: SpecText[] }
+
+/**
+ * 説明（見出しごとの行）を、描く行にする。columns は本文の幅（ターミナルでは、句読点が行の頭に来ないよう、mod が折り返す。
+ * wrapSpans()）。null なら折り返さない（ほかの画面は、画面が折り返す）
+ */
+export function specLines(sections: readonly SetupSection[], columns: number | null): SpecLine[] {
+  return sections.flatMap((section, index): SpecLine[] => [
+    ...(index === 0 ? [] : [{ kind: 'blank' } as const]),
+    { kind: 'heading', text: section.heading },
+    ...section.rows.flatMap(row => specRowLines(row, columns)),
+  ])
+}
+
+/** 見出しの下の 1 行を、描く行にする（箇条書きは、印の行と、その下に続ける行） */
+function specRowLines(row: SetupSpecRow, columns: number | null): SpecLine[] {
+  const plain = (text: string): SpecSource[] => [{ text, style: 'normal', breakAfter: null }]
+  switch (row.kind) {
+    case 'item': {
+      const values = row.values.map((value): SpecSource => ({ text: value.text, style: value.dim ? 'dim' : 'normal', breakAfter: value.breakAfter }))
+      return [specRow(SPEC_INDENT, row.label, SPEC_LABEL_COLUMNS, true, values, columns)]
+    }
+    case 'bullet': {
+      // 下に続ける行は、「・」の後ろの位置にそろえる
+      const inner = SPEC_INDENT + displayWidth(SPEC_BULLET)
+      const sub = (line: (typeof row.lines)[number]) =>
+        line.bullet ? specRow(inner, SPEC_SUB_BULLET, displayWidth(SPEC_SUB_BULLET), false, plain(line.text), columns) : specRow(inner, '', 0, false, plain(line.text), columns)
+      return [specRow(SPEC_INDENT, SPEC_BULLET, displayWidth(SPEC_BULLET), false, plain(row.text), columns), ...row.lines.map(sub)]
+    }
+    case 'text':
+      return [specRow(SPEC_INDENT, '', 0, false, plain(row.text), columns)]
+    case 'command':
+      return [specRow(SPEC_INDENT, '', 0, false, [{ text: row.text, style: 'command', breakAfter: null }], columns)]
+  }
 }
 
 /**
- * 説明の項目を、左右 2 列で描く行にする。valueColumns は右の欄の幅（ターミナルでは、句読点が行の頭に来ないよう、mod が折り返す。
- * wrapSpans()）。null なら折り返さない（ほかの画面は、画面が折り返す）。箇条書きは頭に「- 」を付け、折り返した行は「- 」のあとにそろえる。
- * コマンドは、どこでどう打つかの文の下に、折り返さずに 1 行で出す（写して打つため）
+ * indent 桁あけて head の欄を置き、その後ろに文を並べる行（文は残りの幅で折り返す。パスは区切りのすぐ後ろで折り返す。
+ * コマンドは、写して打つため折り返さない）
  */
-export function itemBlocks(items: readonly SetupItem[], valueColumns: number | null): ItemBlock[] {
-  return items.map(item => {
-    const values = Array.isArray(item.value) ? item.value.flatMap(value => bulletLines(value, valueColumns)) : wrapText(item.value, valueColumns)
-    const lines = values.map(text => ({ text, command: false }))
-    return { label: item.label, lines: item.command === undefined ? lines : [...lines, { text: item.command, command: true }] }
-  })
+function specRow(indent: number, head: string, headColumns: number, headDim: boolean, texts: readonly SpecSource[], columns: number | null): SpecLine {
+  const width = columns === null ? null : columns - indent - headColumns
+  const wrap = (one: SpecSource) => (one.breakAfter === null ? wrapText(one.text, width) : wrapPath(one.text, one.breakAfter, width))
+  const lines = texts.flatMap((one): SpecText[] =>
+    one.style === 'command' ? [{ text: one.text, style: one.style }] : wrap(one).map(text => ({ text, style: one.style })),
+  )
+  return { kind: 'row', indent, head, headColumns, headDim, lines }
 }
 
-/** 箇条書きの 1 つを、頭に「- 」を付けて折り返す */
-function bulletLines(value: string, columns: number | null): string[] {
-  const inner = columns === null ? null : columns - displayWidth(BULLET)
-  return wrapText(value, inner).map((line, index) => `${index === 0 ? BULLET : BULLET_INDENT}${line}`)
+/**
+ * パスを columns 桁ごとに折り返す（null なら折り返さない）。区切り（separator）のすぐ後ろで折り返し、名前や版の途中で切らない。
+ * 1 つの区切りの間が幅に入りきらないときだけ、ほかの文と同じく幅いっぱいで折り返す（wrapText()）
+ */
+function wrapPath(text: string, separator: string, columns: number | null): string[] {
+  if (columns === null) return [text]
+  const width = Math.max(1, columns)
+  // 区切りのすぐ後ろで分ける（区切りは前の部分に付ける。例：/Users/a → /、Users/、a）
+  const parts = text.split(separator).map((part, index, all) => (index < all.length - 1 ? `${part}${separator}` : part)).filter(part => part !== '')
+  const lines: string[] = []
+  let line = ''
+  for (const part of parts) {
+    if (displayWidth(line + part) <= width) {
+      line += part
+      continue
+    }
+    if (line !== '') lines.push(line)
+    // 幅いっぱいで折り返した最後の行に、続く部分を詰める（wrapText() は、いつも 1 行以上を返す）
+    const pieces = wrapText(part, width)
+    line = pieces.splice(-1).join('')
+    lines.push(...pieces)
+  }
+  return [...lines, line]
+}
+
+/** 描く 1 行の、折り返さないときの幅（窓の幅を中身に合わせるため） */
+function specLineWidth(line: SpecLine): number {
+  switch (line.kind) {
+    case 'heading':
+      return displayWidth(line.text)
+    case 'blank':
+      return 0
+    case 'row':
+      return line.indent + line.headColumns + Math.max(0, ...line.lines.map(one => displayWidth(one.text)))
+  }
 }
 
 /** 文を columns 桁ごとに折り返す（null なら折り返さない。幅が 1 桁より狭くても、1 桁ずつは描く） */
@@ -255,7 +333,6 @@ export type SetupLayout = {
   keys: string[]
   columns: { name: number; version: number }
   focused: SetupEngine | undefined
-  labelColumns: number
   footer: string
 }
 
@@ -269,7 +346,6 @@ export function setupLayout(state: SetupPaneState, terminal: boolean): SetupLayo
     keys: rows.map(row => row.key),
     columns: engineColumns(engines),
     focused,
-    labelColumns: itemLabelColumns(engines),
     footer: setupFooter(focused, terminal),
   }
 }
@@ -295,11 +371,10 @@ export function setupColumns(state: SetupPaneState): number {
   const columns = engineColumns(engines)
   const statusWidths = engines.flatMap(engine => statusCandidates(engine).map(line => displayWidth(statusLineText(line, 0))))
   const rowWidth = FOCUS_MARK_COLUMNS + columns.name + GAP_COLUMNS + columns.version + GAP_COLUMNS + Math.max(0, ...statusWidths)
-  const labelColumns = itemLabelColumns(engines)
-  const itemWidths = engines.flatMap(engine => itemBlocks(engine.items, null).flatMap(block => block.lines.map(line => labelColumns + displayWidth(line.text))))
+  const specWidths = engines.flatMap(engine => specLines(engine.sections, null).map(specLineWidth))
   const footers = [undefined, ...engines].map(engine => displayWidth(setupFooter(engine, true)))
   const line = paneLine(state)
-  return Math.max(rowWidth, ...itemWidths, ...footers, line === null ? 0 : displayWidth(statusLineText(line, 0)))
+  return Math.max(rowWidth, ...specWidths, ...footers, line === null ? 0 : displayWidth(statusLineText(line, 0)))
 }
 
 /** そのエンジンの状態の欄に出しうる行（幅を測るため） */

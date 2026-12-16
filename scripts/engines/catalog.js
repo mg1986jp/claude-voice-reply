@@ -24,13 +24,23 @@
  *   sizes         説明に出す大きさ（2026-12-02〜03 に測った値。画面のほかの大きさ（installer.js の formatGb()）と同じく、10 の 9 乗バイトを 1 GB と数える）。download は配布物、extracted は展開後、firstRun は初めての起動でさらに落とす量（ないときは null）。
  *                 extracted は、OS ごとに測った値のうち一番大きいものに合わせる（.github/scripts/real-engine/check.js が、表の値を超えないかを確かめる）
  *   memory        説明に出す、動かしている間のメモリ（2026-12-02〜03 に測った値）
- *   dataDirs      OS ごとの、エンジンが自分のデータを置く場所（エンジンの既定のまま。このプラグインは場所を変えない）。説明と README に出すだけ
+ *   dataDirs      OS ごとの、エンジンが自分のデータを置く場所（エンジンの既定のまま。このプラグインは場所を変えない）。説明と README に出すだけ。
+ *                 窓の説明では、この PC のホームからのフルパスにして出す（platforms.js の fullPath()）
  *   logFiles      OS ごとの、エンジンが自分で書くログの場所。起動に失敗したときの文に、engine.log と並べて出す。
  *                 標準エラー出力にほとんど何も出さず、ログを自分で書くエンジンがあるため。ログを自分で書かないエンジンには、この項目を書かない
  *   firstRun      初めての起動で落とすもの（説明に出す）。ないときは null
  *   voices        声のこと（説明に出す）
- *   sends         外に送るもの。summary は一覧に出す 1 文、details は説明に出す文
+ *   sends         外に送るもの。summary は一覧（フックの文）に出す 1 文。items は説明に出す箇条書きの 1 つずつ（です・ます）で、
+ *                 text はその文、notes はその下に続ける行。startStop が true なら、notes のあとに、エンジンがいつ起動して、いつ止まるか
+ *                 （このプラグインの動き。setup-text.js）を続ける（起動のたびに送るものの、送る回数が分かるように）。
+ *                 AivisSpeech Engine が AivisHub へ送るものは、1.3.1 のソース（voicevox_engine/utility/aivishub_client.py）で確かめた
  *   license       ライセンスとクレジットの決まり（説明に出す）
+ *   spec          窓の説明（お客さんが読む製品の仕様表）にだけ出す文（です・ます）
+ *     minMemory     動作環境のメモリ
+ *     firstRun      初回起動の、所要時間（time）と内容（contents）と、ストレージの使用量の「初回起動時の追加」に添える中身（size）。
+ *                   初めての起動で落とすものがないエンジンは null
+ *     voices        音声の、既定の音声（voice.defaultVoice）のあとに並べる行（[項目名, 値]）
+ *     license       ライセンスの行（[項目名, 値]）
  *   afterInstall  エンジンが入っているとき、動いているときに伝えること（一覧と status に出す）
  *   idleMinutes   見張り役（engines/keeper.js）が、使われなくなってからエンジンを止めるまでの時間（分）の初期値。
  *                 環境変数 VOICE_REPLY_ENGINE_IDLE_MINUTES で、どのエンジンもまとめて変えられる。
@@ -62,6 +72,12 @@
 const GITHUB_URL = 'https://github.com';
 
 const GB = 1000 ** 3;
+
+/**
+ * VOICEVOX ENGINE に初めから入っている声の数（キャラクターとスタイル）。表の voices の文（.github/scripts/real-engine/check.js が、
+ * 本物の /speakers の数と比べる）と、窓の説明の「収録音声」の両方に使う
+ */
+const VOICEVOX_VOICES = { characters: 44, styles: 128 };
 
 const ENGINES = [
   {
@@ -126,21 +142,41 @@ const ENGINES = [
     firstRun: '初期の声（まお、コハク）を AivisHub から、文章の解析に使うモデルを Hugging Face から落とす。初めての起動は 1〜2 分ほどかかる',
     voices: '初めての起動で、初期の声（まお、コハク）が入る。あとから AivisHub の声を足せる',
     sends: {
-      summary: '起動のたびに AivisHub へ起動の知らせを送る',
-      details: [
-        '起動のたびに、AivisHub へ起動の知らせを送る（止める方法はない）。中身は、インストールの番号、OS・CPU・GPU の名前、メモリの量（ユーザー名やパスは入らない）',
-        '初期の声がなければ落とし、古ければ更新する',
-        '初めての起動と、版を上げたあとの起動で、文章の解析に使うモデル（BERT など）を Hugging Face から落とす',
-        'エラーの記録を外のサービス（Sentry）に送る機能は、起動の引数（--disable_sentry）で止める',
+      summary: '動いている間、AivisHub へ動作の記録を送る（起動時、1 時間ごと、停止時。止める方法はない）',
+      items: [
+        {
+          text: 'AivisSpeech Engine の動作の記録が、AivisHub へ送信されます（停止できません）',
+          notes: [
+            '送信するとき：起動時、動作中の 1 時間ごと、停止時、起動に失敗したとき',
+            '送信内容：インストール ID、OS・CPU・GPU の名称、メモリ容量、動作時間、音声を作成した回数（読み上げた文章は送信されません）',
+            '起動に失敗したときは、エラーの詳細も送信されます（ファイルの場所が含まれることがあります）',
+          ],
+          startStop: true,
+        },
+        { text: '初期導入音声がない場合は AivisHub から DL し、古い場合は更新します', notes: [] },
+        { text: '初回起動時とアップデート後に、文章解析用のモデルを Hugging Face から DL します', notes: [] },
+        { text: 'エラー情報は、外部のサービス（Sentry）に送信しません', notes: [] },
       ],
     },
     license: [
       '声のモデルごとにライセンスがある。初期の声（まお、コハク）は ACML 1.0（禁止事項に当たらなければ、個人・法人、営利・非営利を問わず使える）',
     ],
+    spec: {
+      minMemory: '8 GB 以上（16 GB 以上を推奨）',
+      firstRun: { size: '音声と文章解析用モデル', time: '1〜2 分', contents: '初期導入音声（まお、コハク）と文章解析用モデルを DL します' },
+      voices: [
+        ['初期導入音声', 'まお、コハク'],
+        ['追加', '/voice-reply:fullvoice から、AivisHub の音声を追加できます'],
+      ],
+      license: [
+        ['初期導入音声', 'ACML 1.0（禁止事項に該当しない限り、個人・法人、商用・非商用を問わず利用できます）'],
+        ['その他の音声', '音声ごとに異なります'],
+      ],
+    },
     afterInstall: [
       '選んだ声が AivisSpeech の声のとき（声を選んでいないときも）、エンジンが動いている間は、その声で読む',
     ],
-    // 起動に約 10 秒（Windows では約 15 秒）かかり、起動のたびに AivisHub へ起動の知らせが行くので、作業の合間の休みでは止めない長さにする
+    // 起動に約 10 秒（Windows では約 15 秒）かかり、起動と停止のたびに AivisHub へ動作の記録が行くので、作業の合間の休みでは止めない長さにする
     idleMinutes: 30,
     // 2026-12-03 に Windows 11 で、1 つだけの起動は 15.2 秒、前もって読み込むのに約 4.3 秒かかった。
     // VOICEVOX ENGINE が動いている間に起動すると、約 39 秒遅れた（2026-12-04 に Windows で 2 回中 2 回。原因は確かめていない）。
@@ -215,21 +251,34 @@ const ENGINES = [
     longestPath: 96,
     freeSpace: 5 * GB,
     sizes: { download: '約 1.9 GB', extracted: '約 2.3 GB', firstRun: null },
-    memory: '約 1 GB 弱',
+    memory: '約 1 GB',
     dataDirs: {
       darwin: '~/Library/Application Support/voicevox-engine',
       win32: '%LOCALAPPDATA%\\voicevox-engine\\voicevox-engine',
     },
     firstRun: null,
-    voices: '44 人・128 スタイルの声が初めから入っている（足したり消したりはできない）',
+    voices: `${VOICEVOX_VOICES.characters} 人・${VOICEVOX_VOICES.styles} スタイルの声が初めから入っている（足したり消したりはできない）`,
     sends: {
       summary: '外には何も送らない',
-      details: ['外には何も送らない'],
+      items: [{ text: '外部への送信はありません', notes: [] }],
     },
     license: [
       '声はキャラクターごとに利用規約がある。どの声も、VOICEVOX を使ったことと「VOICEVOX:（キャラクター名）」のクレジットが要る',
       '読み上げの入った録画などを公開するときは、使う人がクレジットを書く',
     ],
+    spec: {
+      minMemory: '8 GB 以上（16 GB 以上を推奨）',
+      firstRun: null,
+      voices: [
+        ['収録音声', `${VOICEVOX_VOICES.characters} キャラクター・${VOICEVOX_VOICES.styles} スタイル`],
+        ['追加・削除', 'できません'],
+      ],
+      license: [
+        ['利用規約', 'キャラクターごとの利用規約に従ってください'],
+        ['クレジット', '「VOICEVOX:（キャラクター名）」の表記が必要です'],
+        ['公開する場合', '読み上げ音声を含む動画などを公開する場合は、クレジットを表記してください'],
+      ],
+    },
     afterInstall: [
       '選んだ声が VOICEVOX の声のとき、エンジンが動いている間は、その声で読む',
     ],

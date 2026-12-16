@@ -19,7 +19,7 @@
  *
  * mod の形（命令と、返す JSON）:
  *   list                  { type: 'list', engines: [EngineSummary] }。表の順。ポートと見張り役も確かめる（フックの引数なしの一覧と同じ重さ）
- *     EngineSummary  { name, displayName, version, status, installedVersion, update, port, keeper, progress, lastRun, items }
+ *     EngineSummary  { name, displayName, version, status, installedVersion, update, port, keeper, progress, lastRun, sections }
  *       name、displayName、version  表のエンジンの名前、画面に出す名前、表の版
  *       status            エンジンの状態の種類（setup-text.js の EngineStatus）
  *       installedVersion  起動する版（入れ替え終わるまでは古い版）。入っていなければ null
@@ -31,7 +31,7 @@
  *       lastRun           setup で最後に入れたときの結果 { status, step, error, startedAt, finishedAt }。status は done、failed、
  *                         stopped（入れている途中のまま、入れる処理が終わっていた。PC の再起動など。runStatus()）。
  *                         入れている途中と、まだ入れていなければ null
- *       items             説明の項目（setup-text.js の describeItems()。項目と値の組）
+ *       sections          窓の説明（setup-text.js の describeSections()。お客さんが読む製品の仕様表。見出しごとの行）
  *   install （エンジン名）  入れ始める（フックの install と同じ確かめをしてから、同じ処理を起動する）。
  *                         { type: 'install', engine, outcome, problems, error }
  *       outcome   InstallOutcome（started と replaceStarted は、入れ始めた・入れ替え始めた。ほかは、何も始めなかったわけ）
@@ -303,6 +303,7 @@ function prepare({ withMachine = true } = {}) {
       arch: process.arch,
       freeBytes: freeSpace(dataDir),
       totalMemory: os.totalmem(),
+      home: os.homedir(),
     },
   };
 }
@@ -379,7 +380,7 @@ function engineSummary(view, machine) {
     keeper: view.keeper?.state ?? null,
     progress: progress?.() ?? null,
     lastRun: lastRunOf(view),
-    items: text.describeItems(view, machine),
+    sections: text.describeSections(view, machine),
   };
 }
 
