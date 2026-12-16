@@ -30,7 +30,7 @@ const engine = (name, displayName, version, overrides = {}) => ({
   keeper: null,
   progress: null,
   lastRun: null,
-  items: [],
+  sections: [],
   ...overrides,
 });
 const aivis = (overrides = {}) => engine('aivisspeech', 'AivisSpeech Engine', '1.3.1', overrides);
@@ -156,35 +156,108 @@ test('名前と版の欄の幅は、一番広いものに合わせ、入って�
 
 // ---- 説明 ----
 
-test('説明の左の欄の幅は、すべてのエンジンの一番長い項目の名前（全角は 2 桁）に、間の 2 桁を足したもの', () => {
-  const items = [{ label: '要るもの', value: 'a' }, { label: 'この PC', value: 'b' }];
-  assert.equal(L.itemLabelColumns([aivis({ items }), voicevox({ items: [{ label: '外に送るもの', value: 'c' }] })]), 14);
-  assert.equal(L.itemLabelColumns([]), 2);
+/** 説明の値（文、薄い色の文、パス） */
+const value = (text, fields = {}) => ({ text, dim: false, breakAfter: null, ...fields });
+/** 描く行（row）。lines は [文, style] の並び */
+const row = (indent, head, headColumns, headDim, lines) => ({ kind: 'row', indent, head, headColumns, headDim, lines: lines.map(([text, style]) => ({ text, style })) });
+const HEADING = (text) => ({ kind: 'heading', text });
+const BLANK = { kind: 'blank' };
+
+test('説明は、見出しごとにまとめ、見出しと見出しの間に空行を 1 行入れる。項目は「2 桁の字下げ＋18 桁の項目名（薄い色）＋値」、箇条書きは「・」と、その後ろにそろえた続きの行と「- 」', () => {
+  const sections = [
+    { heading: '動作環境', rows: [{ kind: 'item', label: 'ストレージの空き', values: [value('3 GB 以上')] }] },
+    {
+      heading: '外部への送信',
+      rows: [
+        {
+          kind: 'bullet',
+          text: '動作の記録を送ります',
+          lines: [
+            { text: '送信するとき：起動時', bullet: false },
+            { text: '声を選ぶ画面を開いたとき', bullet: true },
+          ],
+        },
+      ],
+    },
+    {
+      heading: 'インストール先',
+      rows: [{ kind: 'item', label: 'データ', values: [value('/Users/user/data', { breakAfter: '/' }), value('データは残ります', { dim: true })] }],
+    },
+    {
+      heading: '手動で起動する場合',
+      rows: [
+        { kind: 'text', text: 'ターミナルで次のコマンドを実行してください' },
+        { kind: 'command', text: "'/Users/user/run' --port 50021" },
+      ],
+    },
+  ];
+  assert.deepEqual(L.SPEC_LABEL_COLUMNS, 18);
+  assert.deepEqual(L.specLines(sections, null), [
+    HEADING('動作環境'),
+    row(2, 'ストレージの空き', 18, true, [['3 GB 以上', 'normal']]),
+    BLANK,
+    HEADING('外部への送信'),
+    row(2, '・', 2, false, [['動作の記録を送ります', 'normal']]),
+    row(4, '', 0, false, [['送信するとき：起動時', 'normal']]),
+    row(4, '- ', 2, false, [['声を選ぶ画面を開いたとき', 'normal']]),
+    BLANK,
+    HEADING('インストール先'),
+    row(2, 'データ', 18, true, [['/Users/user/data', 'normal'], ['データは残ります', 'dim']]),
+    BLANK,
+    HEADING('手動で起動する場合'),
+    row(2, '', 0, false, [['ターミナルで次のコマンドを実行してください', 'normal']]),
+    row(2, '', 0, false, [["'/Users/user/run' --port 50021", 'command']]),
+  ]);
+  assert.deepEqual(L.specLines([], null), []);
 });
 
-test('説明の項目は、値を折り返し（null なら折り返さない）、箇条書きは「- 」を付けて、折り返した行を字下げする。コマンドは最後の行に、折り返さずに出す', () => {
-  const items = [
-    { label: '大きさ', value: 'あいうえおかきくけこ' },
-    { label: '外に送るもの', value: ['あいうえおかきくけこ', 'さしす'] },
-    { label: '手で起動する', value: 'たちつ', command: 'cd ~/engines && ./run --port 50021 --host 127.0.0.1' },
-  ];
-  assert.deepEqual(L.itemBlocks(items, null), [
-    { label: '大きさ', lines: [{ text: 'あいうえおかきくけこ', command: false }] },
-    { label: '外に送るもの', lines: [{ text: '- あいうえおかきくけこ', command: false }, { text: '- さしす', command: false }] },
+test('ターミナルでは、値・箇条書き・文を、その行の頭の位置からの残りの幅で折り返す（薄い色の行は薄い色のまま）。コマンドは折り返さない', () => {
+  const sections = [
     {
-      label: '手で起動する',
-      lines: [{ text: 'たちつ', command: false }, { text: 'cd ~/engines && ./run --port 50021 --host 127.0.0.1', command: true }],
+      heading: 'h',
+      rows: [
+        { kind: 'item', label: 'a', values: [value('あいうえお'), value('かきくけこ', { dim: true })] },
+        { kind: 'bullet', text: 'あいうえお', lines: [{ text: 'かきくけこ', bullet: false }, { text: 'さしすせそ', bullet: true }] },
+        { kind: 'text', text: 'たちつてとなにぬね' },
+        { kind: 'command', text: 'run --port 50021 --host 127.0.0.1' },
+      ],
     },
+  ];
+  // 幅 26：値は 26 − 2 − 18 = 6 桁、「・」の行と続きの行は 26 − 4 = 22 桁、「- 」の行は 26 − 6 = 20 桁、文は 24 桁
+  assert.deepEqual(L.specLines(sections, 26).slice(1), [
+    row(2, 'a', 18, true, [['あいう', 'normal'], ['えお', 'normal'], ['かきく', 'dim'], ['けこ', 'dim']]),
+    row(2, '・', 2, false, [['あいうえお', 'normal']]),
+    row(4, '', 0, false, [['かきくけこ', 'normal']]),
+    row(4, '- ', 2, false, [['さしすせそ', 'normal']]),
+    row(2, '', 0, false, [['たちつてとなにぬね', 'normal']]),
+    row(2, '', 0, false, [['run --port 50021 --host 127.0.0.1', 'command']]),
   ]);
+  // 幅 12：「・」の行は 8 桁、続きの行は 8 桁、「- 」の行は 6 桁、文は 10 桁
   assert.deepEqual(
-    L.itemBlocks(items, 12).map(({ lines }) => lines.map(({ text }) => text)),
-    [['あいうえおか', 'きくけこ'], ['- あいうえお', '  かきくけこ', '- さしす'], ['たちつ', 'cd ~/engines && ./run --port 50021 --host 127.0.0.1']],
+    L.specLines(sections, 12).slice(2).map(({ lines }) => lines.map(({ text }) => text)),
+    [['あいうえ', 'お'], ['かきくけ', 'こ'], ['さしす', 'せそ'], ['たちつてと', 'なにぬね'], ['run --port 50021 --host 127.0.0.1']],
   );
 });
 
-test('右の欄が 1 桁より狭くても、1 桁ずつは描く', () => {
-  assert.deepEqual(L.itemBlocks([{ label: 'a', value: 'xy' }], 0)[0].lines.map(({ text }) => text), ['x', 'y']);
-  assert.deepEqual(L.itemBlocks([{ label: 'a', value: ['xy'] }], 2)[0].lines.map(({ text }) => text), ['- x', '  y']);
+test('パスは、区切り（Mac は /、Windows は \）のすぐ後ろで折り返し、名前の途中で切らない。区切りの間が入りきらないときだけ、幅いっぱいで折り返して続ける', () => {
+  const pathLines = (path, separator, columns) =>
+    L.specLines([{ heading: 'h', rows: [{ kind: 'item', label: 'データ', values: [value(path, { breakAfter: separator })] }] }], columns)[1].lines.map(({ text }) => text);
+  // 値の幅は、幅 − 20 桁
+  const CASES = [
+    ['Mac', '/Users/user/Library/Application Support/AivisSpeech-Engine', '/', 20 + 26, ['/Users/user/Library/', 'Application Support/', 'AivisSpeech-Engine']],
+    ['Windows', 'C:\\Users\\user\\AppData\\Local\\voicevox-engine', '\\', 20 + 20, ['C:\\Users\\user\\', 'AppData\\Local\\', 'voicevox-engine']],
+    ['区切りの間が入りきらない', '/a/abcdefghijklmnop/b/c', '/', 20 + 8, ['/a/', 'abcdefgh', 'ijklmnop', '/b/c']],
+    ['入りきる', '/a/b', '/', 20 + 8, ['/a/b']],
+    ['折り返さない画面', '/Users/user/Library/Application Support/AivisSpeech-Engine', '/', null, ['/Users/user/Library/Application Support/AivisSpeech-Engine']],
+  ];
+  for (const [label, path, separator, columns, expected] of CASES) assert.deepEqual(pathLines(path, separator, columns), expected, label);
+});
+
+test('折り返す幅が 1 桁より狭くても、1 桁ずつは描く（パスも）', () => {
+  const lines = (fields, columns) =>
+    L.specLines([{ heading: 'h', rows: [{ kind: 'item', label: 'a', values: [value('xy', fields)] }] }], columns)[1].lines.map(({ text }) => text);
+  assert.deepEqual(lines({}, 20), ['x', 'y']);
+  assert.deepEqual(lines({ breakAfter: '/' }, 20), ['x', 'y']);
 });
 
 // ---- 窓の組み立て ----
@@ -197,7 +270,6 @@ test('一覧が届く前は、回る印の「Loading engines…」だけを出�
     keys: [],
     columns: { name: 0, version: 0 },
     focused: undefined,
-    labelColumns: 2,
     footer: TERMINAL_KEYS([]),
   });
   assert.equal(statusLineText(L.LOADING_LINE, 0), '⠋ Loading engines…');
@@ -205,10 +277,10 @@ test('一覧が届く前は、回る印の「Loading engines…」だけを出�
 });
 
 test('一覧が届いたら、焦点のあるエンジンの説明とキーの説明を出す。焦点が決まっていない・一覧にないときは、一番上のエンジン', () => {
-  const items = [{ label: '要るもの', value: 'a' }];
-  const engines = [aivis({ status: 'installed', installedVersion: '1.3.1' }), voicevox({ items })];
+  const sections = [{ heading: '動作環境', rows: [] }];
+  const engines = [aivis({ status: 'installed', installedVersion: '1.3.1' }), voicevox({ sections })];
   const layout = L.setupLayout({ engines, focusKey: 'voicevox', line: null }, true);
-  assert.deepEqual([layout.line, layout.keys, layout.focused, layout.labelColumns, layout.footer], [null, ['aivisspeech', 'voicevox'], engines[1], 10, TERMINAL_KEYS(['Enter to install'])]);
+  assert.deepEqual([layout.line, layout.keys, layout.focused, layout.footer], [null, ['aivisspeech', 'voicevox'], engines[1], TERMINAL_KEYS(['Enter to install'])]);
   assert.deepEqual(L.setupLayout({ engines, focusKey: null, line: null }, false).focused, engines[0]);
   assert.deepEqual(L.setupLayout({ engines, focusKey: 'gone', line: null }, false).footer, '');
 });
@@ -240,9 +312,12 @@ test('窓の幅は、一覧の行（出しうる一番長い状態の言葉で�
   // 古い版のときの「Update available: （表の版）」も測る
   const longVersion = engine('long', 'L', '1.2.3-very-long-version-name-here');
   assert.equal(L.setupColumns({ engines: [longVersion], focusKey: null, line: null }), 1 + 1 + 2 + 33 + 2 + displayWidth('Update available: 1.2.3-very-long-version-name-here'));
-  // 焦点のないエンジンの説明も測る（左の欄の幅と、折り返さない値の幅）
-  const items = [{ label: '置く場所', value: 'x'.repeat(100) }];
-  assert.equal(L.setupColumns({ engines: [aivis(), voicevox({ items })], focusKey: 'aivisspeech', line: null }), 10 + 100);
+  // 焦点のないエンジンの説明も、折り返さずに測る（項目は字下げ 2 と項目名の欄 18 と値、見出しはその幅、「- 」の行は字下げ 4 と印 2 と文。
+  // 値が何行あっても、一番広い行。空行は 0）
+  const measured = (heading, rows) => L.setupColumns({ engines: [aivis(), voicevox({ sections: [{ heading: 'a', rows: [] }, { heading, rows }] })], focusKey: 'aivisspeech', line: null });
+  assert.equal(measured('h', [{ kind: 'item', label: '置く場所', values: [value('x'.repeat(100)), value('y')] }]), 2 + 18 + 100);
+  assert.equal(measured('H'.repeat(130), []), 130);
+  assert.equal(measured('h', [{ kind: 'bullet', text: 'b', lines: [{ text: 'z'.repeat(110), bullet: true }] }]), 4 + 2 + 110);
   // ✖ の 1 行が一番広い
   const line = 'y'.repeat(120);
   assert.equal(L.setupColumns({ engines: [aivis()], focusKey: null, line }), 2 + 120);

@@ -107,13 +107,15 @@ const styleOf = ({ color, bold, dimColor }) => [color, bold && 'bold', dimColor 
 const marked = (style, text) => ({ true: text, false: `<${style}>${text}</>` })[String(style === '')];
 const JOINTS = { row: ' | ', column: '\n' };
 const insideOf = ({ props, children }) => children.map(sketch).join(JOINTS[props.flexDirection] ?? '');
+/** Box の左の余白（paddingLeft。なければ 0）の桁数の空白 */
+const paddingOf = ({ paddingLeft }) => ' '.repeat([paddingLeft, 0].find(Number.isInteger));
 /**
  * 描いた木を、読める行にする。色の付いた文字は <success>✓ </>、薄い字は <dim>›</>、太字は <bold>見出し</>、ボタンは [描いた key] 中身、
- * 横に並べた Box の中は | で分け、縦に並べた Box の中は改行で分ける
+ * 横に並べた Box の中は | で分け、縦に並べた Box の中は改行で分ける。Box の左の余白は、その桁数の空白を頭に付ける
  */
 const SKETCHES = {
   undefined: (text) => String(text),
-  Box: insideOf,
+  Box: (node) => `${paddingOf(node.props)}${insideOf(node)}`,
   Text: (node) => marked(styleOf(node.props), insideOf(node)),
   Button: (node) => `[${node.props.key}] ${insideOf(node)}`,
   Input: ({ props }) => `検索欄（${props.placeholder}）${props.value}`,

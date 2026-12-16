@@ -41,19 +41,24 @@ const engine = (name, displayName, version, overrides = {}) => ({
   keeper: null,
   progress: null,
   lastRun: null,
-  items: [],
+  sections: [],
   ...overrides,
 });
-const AIVIS_ITEMS = [
-  { label: '要るもの', value: 'macOS 13 以降' },
-  { label: '外に送るもの', value: ['起動の知らせ'] },
-  { label: '手で起動する', value: 'ターミナルで打つ', command: 'run-aivis --port 10101' },
-  { label: '声', value: '' },
+/** 説明の、項目名と値の行（値は文。dim なら薄い色、breakAfter はパスの区切り） */
+const valueOf = (text, fields = {}) => ({ text, dim: false, breakAfter: null, ...fields });
+const item = (label, ...values) => ({ kind: 'item', label, values: values.map((one) => valueOf(...[one].flat())) });
+/** AivisSpeech Engine の説明（見出し、項目、箇条書きと続きの行と「- 」、パスと薄い色の行、空の値、文、コマンド） */
+const AIVIS_SECTIONS = [
+  { heading: '動作環境', rows: [item('OS', 'macOS 13 以降')] },
+  { heading: '外部への送信', rows: [{ kind: 'bullet', text: '動作の記録', lines: [{ text: '送信するとき', bullet: false }, { text: '起動', bullet: true }] }] },
+  { heading: 'インストール先', rows: [item('データ', ['/Users/user/data', { breakAfter: '/' }], ['残ります', { dim: true }])] },
+  { heading: '音声', rows: [item('声', '')] },
+  { heading: '手動で起動する場合', rows: [{ kind: 'text', text: 'ターミナルで' }, { kind: 'command', text: 'run-aivis --port 10101' }] },
 ];
-const VOICEVOX_ITEMS = [{ label: '大きさ', value: '落とす 約 1.9 GB' }];
+const VOICEVOX_SECTIONS = [{ heading: 'ストレージの使用量', rows: [item('DL するファイル', '約 1.9 GB')] }];
 /** 入っている（同じ版）AivisSpeech Engine と、入っていない VOICEVOX ENGINE */
-const aivis = (overrides = {}) => engine('aivisspeech', 'AivisSpeech Engine', '1.3.1', { status: 'installed', installedVersion: '1.3.1', items: AIVIS_ITEMS, ...overrides });
-const voicevox = (overrides = {}) => engine('voicevox', 'VOICEVOX ENGINE', '0.26.2', { items: VOICEVOX_ITEMS, ...overrides });
+const aivis = (overrides = {}) => engine('aivisspeech', 'AivisSpeech Engine', '1.3.1', { status: 'installed', installedVersion: '1.3.1', sections: AIVIS_SECTIONS, ...overrides });
+const voicevox = (overrides = {}) => engine('voicevox', 'VOICEVOX ENGINE', '0.26.2', { sections: VOICEVOX_SECTIONS, ...overrides });
 const listOf = (...engines) => ({ type: 'list', engines });
 const LIST = listOf(aivis(), voicevox());
 
@@ -136,14 +141,28 @@ const ROWS = {
   aivisspeech: '[aivisspeech] AivisSpeech Engine | <dim>1.3.1</> | <success>✔ Installed</>',
   voicevox: '[voicevox] VOICEVOX ENGINE | <dim>0.26.2</> | <dim>Not installed</>',
 };
+/** 説明の行（見出しは太字、見出しの間は空の行、項目は 2 桁の字下げと薄い色の項目名、続きの行は「・」の後ろの 4 桁の字下げ） */
 const AIVIS_LINES = [
-  '<dim>要るもの</> | macOS 13 以降',
-  '<dim>外に送るもの</> | - 起動の知らせ',
-  '<dim>手で起動する</> | ターミナルで打つ',
-  '<bold>run-aivis --port 10101</>',
-  `<dim>声</> | ${NBSP}`,
+  '<bold>動作環境</>',
+  '  <dim>OS</> | macOS 13 以降',
+  NBSP,
+  '<bold>外部への送信</>',
+  '  ・ | 動作の記録',
+  '    送信するとき',
+  '    -  | 起動',
+  NBSP,
+  '<bold>インストール先</>',
+  '  <dim>データ</> | /Users/user/data',
+  '<dim>残ります</>',
+  NBSP,
+  '<bold>音声</>',
+  `  <dim>声</> | ${NBSP}`,
+  NBSP,
+  '<bold>手動で起動する場合</>',
+  '  ターミナルで',
+  '  <bold>run-aivis --port 10101</>',
 ];
-const VOICEVOX_LINES = ['<dim>大きさ</> | 落とす 約 1.9 GB'];
+const VOICEVOX_LINES = ['<bold>ストレージの使用量</>', '  <dim>DL するファイル</> | 約 1.9 GB'];
 
 // ---- 開く ----
 
@@ -213,7 +232,7 @@ test('開いている窓にもう一度打つと、その窓のまま一覧を�
   assert.deepEqual(pane.calls.open.slice(opens), [{ ...PANE_ARGS, columns: LIST_COLUMNS, focus: true }]);
   assert.deepEqual(commandsOf(pane), ['list', 'list']);
   assert.deepEqual(pane.calls.focus, ['aivisspeech', 'voicevox']);
-  assert.deepEqual(pane.setup.lines().slice(3, 4), VOICEVOX_LINES);
+  assert.deepEqual(pane.setup.lines().slice(3, 3 + VOICEVOX_LINES.length), VOICEVOX_LINES);
 });
 
 test('閉じてから開き直すと、初めからやり直す（前の一覧を出さず、一番上のエンジンに焦点を置く）', async () => {
@@ -331,11 +350,11 @@ test('まだ何も描いていないときは、上下の矢印を Claude Code �
 test('人が焦点を動かすと（Tab、クリック）、説明をそのエンジンのものにして一番上に戻す。エンジンの行でない所と、同じエンジンでは何もしない', async () => {
   const { pane } = await openSetup();
   assert.deepEqual(await pane.setup.focusMoved('voicevox'), {});
-  assert.deepEqual([pane.setup.lines().slice(3, 4), pane.calls.scroll.length], [VOICEVOX_LINES, 1]);
+  assert.deepEqual([pane.setup.lines().slice(3, 3 + VOICEVOX_LINES.length), pane.calls.scroll.length], [VOICEVOX_LINES, 1]);
   await pane.setup.focusMoved('voicevox');
   await pane.setup.focusMoved(undefined);
   await pane.setup.focusMoved('close-button');
-  assert.deepEqual([pane.setup.lines().slice(3, 4), pane.calls.scroll.length], [VOICEVOX_LINES, 1]);
+  assert.deepEqual([pane.setup.lines().slice(3, 3 + VOICEVOX_LINES.length), pane.calls.scroll.length], [VOICEVOX_LINES, 1]);
   // 焦点がどこにもなくなったあとの ↓ は、一番上の行から決める
   await pane.setup.key('down');
   assert.deepEqual(pane.calls.focus.at(-1), 'aivisspeech');
@@ -345,7 +364,7 @@ test('ほかのプラグインに断られた焦点は、その答えを返し�
   const { pane } = await openSetup();
   const denied = { deny: '断った' };
   assert.deepEqual(await pane.setup.focusMoved('voicevox', 'person', denied), denied);
-  assert.deepEqual(pane.setup.lines().slice(3, 8), AIVIS_LINES);
+  assert.deepEqual(pane.setup.lines().slice(3, 3 + AIVIS_LINES.length), AIVIS_LINES);
 });
 
 test('描く前に焦点が届いても、説明を変えない', async () => {
@@ -389,9 +408,11 @@ test('Desktop と VS Code では、説明を折り返さず（画面が折り返
   assert.equal(pane.setup.lines().at(-1), '<dim>Enter to install</>');
 });
 
-test('ターミナルでは、説明を右の欄の幅で折り返す', async () => {
-  const { pane } = await openSetup({ screen: { columns: 20 }, js: { list: json(listOf(voicevox())) } });
-  assert.deepEqual(pane.setup.lines().slice(2, 4), ['<dim>大きさ</> | 落とす 約', '1.9 GB']);
+test('ターミナルでは、説明の値を、値の頭の位置からの残りの幅で折り返す（パスは区切りのすぐ後ろで）', async () => {
+  const sections = [{ heading: 'h', rows: [item('a', 'あいうえおかきくけこさしす'), item('b', ['/Users/user/engines', { breakAfter: '/' }])] }];
+  // 本文の幅 30 から、字下げ 2 と項目名の欄 18 を引いた 10 桁で折り返す
+  const { pane } = await openSetup({ screen: { columns: 30 }, js: { list: json(listOf(voicevox({ sections }))) } });
+  assert.deepEqual(pane.setup.lines().slice(2, 9), ['<bold>h</>', '  <dim>a</> | あいうえお', 'かきくけこ', 'さしす', '  <dim>b</> | /Users/', 'user/', 'engines']);
 });
 
 test('窓の中の印のコマを書けなくても、次のコマで続ける', async () => {

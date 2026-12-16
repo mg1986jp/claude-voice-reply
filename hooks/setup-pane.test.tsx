@@ -20,7 +20,7 @@ const TYPED = { args: '', origin: { kind: 'composer' }, presentation: { isFullsc
 const PANE_PROPS = { title: 'Engine setup', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} } as const
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
 /**
- * 窓の木のすぐ下に描くもの（一覧のボタン 2 つ、横線、説明の Box、横線、キーの説明）と、説明の Box の overflowY（ターミナルだけ。ほかの画面は、
+ * 窓の木のすぐ下に描くもの（一覧のボタン 2 つ、横線、説明（仕様表）の Box、横線、キーの説明）と、説明の Box の overflowY（ターミナルだけ。ほかの画面は、
  * その指定を外し、木の全体をスクロールする）。焦点のあるエンジンは入っている（Enter で何もしない）ので、ターミナルのほかはキーの説明を描かない
  */
 const PARTS = {
@@ -43,23 +43,26 @@ const engine = (name: string, displayName: string, version: string, overrides: M
   keeper: null,
   progress: null,
   lastRun: null,
-  items: [],
+  sections: [],
   ...overrides,
 })
+/** 説明の、項目名と値の行（値は文。dim なら薄い色、breakAfter はパスの区切り） */
+const value = (text: string, fields: Message = {}): Message => ({ text, dim: false, breakAfter: null, ...fields })
 const LIST = {
   type: 'list',
   engines: [
     engine('aivisspeech', 'AivisSpeech Engine', '1.3.1', {
       status: 'installed',
       installedVersion: '1.3.1',
-      items: [
-        { label: '要るもの', value: 'macOS 13 以降' },
-        { label: '外に送るもの', value: ['起動の知らせ'] },
-        { label: '手で起動する', value: 'ターミナルで打つ', command: 'run-aivis --port 10101' },
-        { label: '声', value: '' },
+      sections: [
+        { heading: '動作環境', rows: [{ kind: 'item', label: 'OS', values: [value('macOS 13 以降')] }] },
+        { heading: '外部への送信', rows: [{ kind: 'bullet', text: '動作の記録', lines: [{ text: '送信するとき', bullet: false }, { text: '起動', bullet: true }] }] },
+        { heading: 'インストール先', rows: [{ kind: 'item', label: 'データ', values: [value('/Users/user/data', { breakAfter: '/' }), value('残ります', { dim: true })] }] },
+        { heading: '音声', rows: [{ kind: 'item', label: '声', values: [value('')] }] },
+        { heading: '手動で起動する場合', rows: [{ kind: 'text', text: 'ターミナルで' }, { kind: 'command', text: 'run-aivis --port 10101' }] },
       ],
     }),
-    engine('voicevox', 'VOICEVOX ENGINE', '0.26.2', { items: [{ label: '大きさ', value: '落とす 約 1.9 GB' }] }),
+    engine('voicevox', 'VOICEVOX ENGINE', '0.26.2', { sections: [{ heading: 'ストレージの使用量', rows: [{ kind: 'item', label: 'DL するファイル', values: [value('約 1.9 GB')] }] }] }),
   ],
 }
 const VOICEVOX = { name: 'voicevox', displayName: 'VOICEVOX ENGINE', version: '0.26.2' }
@@ -153,8 +156,10 @@ test('/voice-reply:setup を受けて窓を開き、setup.js の list を読ん�
     expect((await ui.find({ type: 'Button', key: 'voicevox' }))?.props.label, surface).toBe('VOICEVOX ENGINE')
     expect((await ui.find({ type: 'Text', text: 'Not installed' }))?.text, surface).toBe('Not installed')
     expect((await ui.find({ type: 'Text', text: '✔ Installed' }))?.text, surface).toBe('✔ Installed')
-    expect((await ui.find({ type: 'Text', text: 'run-aivis --port 10101' }))?.props.bold, surface).toBe(true)
-    expect((await ui.find({ type: 'Text', text: '- 起動の知らせ' }))?.text, surface).toBe('- 起動の知らせ')
+    // 説明：見出しは太字、項目名と注記は薄い色、コマンドは太字。箇条書きの印「・」と「- 」も描く
+    const styles = { heading: ['外部への送信', 'bold'], label: ['データ', 'dimColor'], note: ['残ります', 'dimColor'], command: ['run-aivis --port 10101', 'bold'] } as const
+    for (const [part, [text, style]] of Object.entries(styles)) expect((await ui.find({ type: 'Text', text }))?.props[style], `${surface}:${part}`).toBe(true)
+    for (const text of ['・', '- ', '動作の記録', '送信するとき', '起動', '/Users/user/data']) expect((await ui.find({ type: 'Text', text }))?.text, `${surface}:${text}`).toBe(text)
     await ui.unmount()
   }
   expect(world.statuses).toEqual([])
