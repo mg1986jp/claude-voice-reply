@@ -277,6 +277,7 @@ async function openPane($: EngineInterface, wanted: string | null): Promise<Comm
     restartPaneWidth(width)
     await update($, setupPane, () => INITIAL)
   }
+  // 一覧が届く前は、上限の幅を頼む（読み終わったあとと同じ幅で開き、開いたあとに幅が変わらないように。setupColumns()）
   const columns = setupColumns(await read($, setupPane))
   width.opened = columns
   const opened = await $.ui.open({ ...paneArgs(columns), focus: true })

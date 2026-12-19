@@ -17,12 +17,16 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { loadPane, ENV } = require('./fixtures/fake-claude-code');
+const { UNLOADED_COLUMNS } = require('../hooks/setup-pane-logic.ts');
 
 const SETUP = 'voice-reply:setup';
 const PANE_ARGS = { id: 'setup', title: 'Engine setup', closeOnEscape: true, rows: 20 };
-/** 一覧が届く前の窓の幅（キーの説明「↑↓ to select · PgUp/PgDn to scroll · Esc to close」）と、LIST の窓の幅（Enter のあるキーの説明） */
-const LOADING_COLUMNS = 49;
+/**
+ * 窓の幅。一覧が届くまで（読み込み中と、読めなかったとき）は UNLOADED_COLUMNS（上限の幅で開く）。届いたあとは中身の幅で、LIST は Enter のある
+ * キーの説明、エンジンが 1 つもない一覧は Enter のないキーの説明（「↑↓ to select · PgUp/PgDn to scroll · Esc to close」）
+ */
 const LIST_COLUMNS = 68;
+const KEYS_ONLY_COLUMNS = 49;
 /** 窓の本文の幅（偽の Claude Code の初期値）の横線と、キーの説明 */
 const RULE = `<dim>${'─'.repeat(60)}</>`;
 const KEYS = (...enter) => `<dim>${['↑↓ to select', ...enter, 'PgUp/PgDn to scroll', 'Esc to close'].join(' · ')}</>`;
@@ -166,11 +170,11 @@ const VOICEVOX_LINES = ['<bold>ストレージの使用量</>', '  <dim>DL す�
 
 // ---- 開く ----
 
-test('/voice-reply:setup を受けて、中身の幅で窓を開き、setup.js の list を頼む。一覧が届くまでは、回る印の「Loading engines…」', async () => {
+test('/voice-reply:setup を受けて、上限の幅（UNLOADED_COLUMNS）で窓を開き、setup.js の list を頼む。一覧が届くまでは、回る印の「Loading engines…」', async () => {
   const list = gate(LIST);
   const { pane, result } = await openSetup({ js: { list: list.reply } });
   assert.deepEqual(result, {});
-  assert.deepEqual(pane.calls.open, [{ ...PANE_ARGS, columns: LOADING_COLUMNS, focus: true }]);
+  assert.deepEqual(pane.calls.open, [{ ...PANE_ARGS, columns: UNLOADED_COLUMNS, focus: true }]);
   assert.deepEqual(pane.calls.run, [{ argv: ['node', '/plugin-root/scripts/setup.js', 'mod', 'list'], init: { env: ENV, timeoutMs: 30_000 } }]);
   assert.deepEqual(pane.setup.lines(), ['<dim>⠋ Loading engines…</>', RULE, '', RULE, KEYS()]);
   assert.deepEqual(pane.intervals(), [100]);
@@ -243,7 +247,7 @@ test('閉じてから開き直すと、初めからやり直す（前の一覧�
   js.list = list.reply;
   await pane.command(SETUP);
   assert.equal(pane.setup.lines()[0], '<dim>⠋ Loading engines…</>');
-  assert.deepEqual(pane.calls.open.at(-1), { ...PANE_ARGS, columns: LOADING_COLUMNS, focus: true });
+  assert.deepEqual(pane.calls.open.at(-1), { ...PANE_ARGS, columns: UNLOADED_COLUMNS, focus: true });
   list.open();
   await pane.settle();
   assert.deepEqual(pane.calls.focus, ['aivisspeech', 'voicevox', 'voicevox']);
@@ -281,16 +285,18 @@ const LIST_FAILURES = [
   ['データフォルダがない', json({ type: 'error', reason: 'noDataDir', detail: null }), 'Engine setup: no plugin data folder. Restart Claude Code and try again.'],
 ];
 for (const [name, answer, line] of LIST_FAILURES) {
-  test(`一覧を読めないとき（${name}）は、✖ の 1 行を出し、印を止める`, async () => {
+  test(`一覧を読めないとき（${name}）は、✖ の 1 行を出し、印を止める。窓の幅は渡し直さない（開いたときの上限の幅のまま）`, async () => {
     const { pane } = await openSetup({ js: { list: answer } });
     assert.deepEqual(pane.setup.lines(), [`<error>✖ ${line}</>`, RULE, '', RULE, KEYS()]);
     assert.deepEqual([pane.timers(), pane.calls.focus], [0, []]);
+    assert.deepEqual(pane.calls.open.map(({ columns }) => columns), [UNLOADED_COLUMNS]);
   });
 }
 
-test('エンジンが 1 つもない一覧では、焦点を置かない', async () => {
+test('エンジンが 1 つもない一覧では、焦点を置かない。窓の幅は、中身の幅（キーの説明）を渡し直す', async () => {
   const { pane } = await openSetup({ js: { list: json(listOf()) } });
   assert.deepEqual([pane.setup.lines(), pane.calls.focus], [[RULE, '', RULE, KEYS()], []]);
+  assert.deepEqual(pane.calls.open.map(({ columns }) => columns), [UNLOADED_COLUMNS, KEYS_ONLY_COLUMNS]);
 });
 
 // ---- 焦点とスクロール ----
@@ -380,10 +386,10 @@ test('描く前に焦点が届いても、説明を変えない', async () => {
 
 test('上に開いているときは幅を渡し直さず、横に並べたときに 1 回だけ渡し直す', async () => {
   const { pane } = await openSetup({ screen: { placement: 'inline' } });
-  assert.deepEqual(pane.calls.open.map(({ columns }) => columns), [LOADING_COLUMNS]);
+  assert.deepEqual(pane.calls.open.map(({ columns }) => columns), [UNLOADED_COLUMNS]);
   await pane.resize({ placement: 'dock' });
   await pane.resize({ rows: 30 });
-  assert.deepEqual(pane.calls.open.map(({ columns }) => columns), [LOADING_COLUMNS, LIST_COLUMNS]);
+  assert.deepEqual(pane.calls.open.map(({ columns }) => columns), [UNLOADED_COLUMNS, LIST_COLUMNS]);
 });
 
 test('ターミナルの幅が変わったら、同じ幅を渡し直す。幅が分からないときは渡し直さない。渡し直せなくても、窓はそのまま使える', async () => {
@@ -392,7 +398,7 @@ test('ターミナルの幅が変わったら、同じ幅を渡し直す。幅�
   await pane.resize({ viewport: { columns: 120, rows: 50 } });
   await pane.resize({ viewport: undefined });
   await pane.resize({ viewport: { columns: 90, rows: 50 } });
-  assert.deepEqual(pane.calls.open.map(({ columns }) => columns), [LOADING_COLUMNS, LIST_COLUMNS, LIST_COLUMNS]);
+  assert.deepEqual(pane.calls.open.map(({ columns }) => columns), [UNLOADED_COLUMNS, LIST_COLUMNS, LIST_COLUMNS]);
   assert.equal(pane.setup.lines()[0], ROWS.aivisspeech);
 });
 

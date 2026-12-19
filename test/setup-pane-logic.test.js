@@ -311,10 +311,21 @@ test('窓の中で印を回すのは、一覧を読み込んでいる途中と�
   for (const [state, expected] of CASES) assert.equal(L.isSetupSpinning(state), expected, JSON.stringify(state));
 });
 
-test('窓の幅は、一覧の行（出しうる一番長い状態の言葉で測る）、説明の行、キーの説明、✖ の 1 行のうち、一番広いもの', () => {
+test('一覧が届くまで（読み込み中と、読めなかったとき）の窓の幅は、上限の幅で開くための UNLOADED_COLUMNS（✖ の 1 行の幅によらない）', () => {
+  assert.equal(L.UNLOADED_COLUMNS, 512);
+  // [場合, 一覧の上の 1 行]
+  const CASES = [
+    ['読み込み中', null],
+    ['読めなかった', L.listFailedLine(null, 'spawn node ENOENT')],
+    ['読めなかった（✖ の 1 行が UNLOADED_COLUMNS より広い）', 'y'.repeat(600)],
+  ];
+  for (const [name, line] of CASES) assert.equal(L.setupColumns({ engines: null, focusKey: null, line }), L.UNLOADED_COLUMNS, name);
+});
+
+test('一覧が届いたあとの窓の幅は、一覧の行（出しうる一番長い状態の言葉で測る）、説明の行、キーの説明、✖ の 1 行のうち、一番広いもの', () => {
   const keys = (enter) => displayWidth(TERMINAL_KEYS(enter));
-  // 一覧が届く前（キーの説明が一番広い）
-  assert.equal(L.setupColumns({ engines: null, focusKey: null, line: null }), keys([]));
+  // エンジンが 1 つもない一覧（キーの説明が一番広い。UNLOADED_COLUMNS にしない）
+  assert.equal(L.setupColumns({ engines: [], focusKey: null, line: null }), keys([]));
   // 一覧の行が一番広い（焦点の印 1、名前、間 2、版、間 2、状態の言葉の一番長い「Running outside this plugin」27）
   const wide = engine('wide', 'W'.repeat(60), '0.26.2');
   assert.equal(L.setupColumns({ engines: [wide], focusKey: null, line: null }), 1 + 60 + 2 + 6 + 2 + 27);
