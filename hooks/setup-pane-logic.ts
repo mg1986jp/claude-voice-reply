@@ -378,11 +378,22 @@ export function isSetupSpinning(state: SetupPaneState): boolean {
 }
 
 /**
+ * 一覧が届くまで（読み込み中と、読めなかったとき）に頼む窓の幅。読み終わったあとのどの幅よりも広くする。Claude Code は、頼んだ幅を
+ * ターミナルの幅の 45% までに収めるので、この幅を頼むと、上限の幅で開く。読み終わったあとの幅（説明の長い行は 100 桁を超える）も、
+ * ふつうのターミナルの幅では上限を超えて、上限に収まるので、読み込み中の最初の 1 枚から、読み終わったあとと同じ幅で開く（開いたあとに
+ * 幅が変わらない。一覧が届くまで窓を出さない、という待ち方はしない）。読み終わったあとの幅が上限より狭い（ターミナルがとても広い）
+ * ときだけ、読み終わったときに狭まる
+ */
+export const UNLOADED_COLUMNS = 512
+
+/**
  * 中身に合わせた窓の幅（$.ui.open の columns）。描く行のうち、一番広い行の桁数。焦点を動かしても、状態が変わっても幅が変わらないよう、
- * すべてのエンジンの説明と、出しうる状態の言葉とキーの説明で測る。Claude Code が、上限（ターミナルの幅の 45%）と下限に収める
+ * すべてのエンジンの説明と、出しうる状態の言葉とキーの説明で測る。Claude Code が、上限（ターミナルの幅の 45%）と下限に収める。
+ * 一覧が届くまでは UNLOADED_COLUMNS（上限の幅で開く）
  */
 export function setupColumns(state: SetupPaneState): number {
-  const engines = state.engines ?? []
+  const engines = state.engines
+  if (engines === null) return UNLOADED_COLUMNS
   const columns = engineColumns(engines)
   const statusWidths = engines.flatMap(engine => statusCandidates(engine).map(line => displayWidth(statusLineText(line, 0))))
   const rowWidth = FOCUS_MARK_COLUMNS + columns.name + GAP_COLUMNS + columns.version + GAP_COLUMNS + Math.max(0, ...statusWidths)
