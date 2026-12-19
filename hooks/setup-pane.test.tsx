@@ -12,6 +12,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { UNLOADED_COLUMNS } from './setup-pane-logic'
+
 const PLUGIN = 'voice-reply'
 const PANE = 'setup'
 const ROOT = '/plugin-root'
@@ -144,10 +146,10 @@ async function openPane($: Engine, world: { clock: { settle: () => Promise<void>
 type Drawn = { type: string; props: Record<string, unknown>; children?: unknown[] }
 const childrenOf = (element: Drawn): Drawn[] => [element.children].flat().filter((child): child is Drawn => typeof child === 'object' && child !== null)
 
-test('/voice-reply:setup を受けて窓を開き、setup.js の list を読んで、一覧のボタン、横線、説明（ターミナルでは overflowY="scroll" の Box）、横線、キーの説明を描く', async ($, on) => {
+test('/voice-reply:setup を受けて上限の幅（UNLOADED_COLUMNS）で窓を開き、setup.js の list を読んで、一覧のボタン、横線、説明（ターミナルでは overflowY="scroll" の Box）、横線、キーの説明を描く', async ($, on) => {
   const world = setUp(on)
   expect(await openPane($, world)).toEqual({})
-  expect(world.opens[0]).toEqual({ id: PANE, title: 'Engine setup', focus: true, closeOnEscape: true, rows: 20, columns: 49 })
+  expect(world.opens[0]).toEqual({ id: PANE, title: 'Engine setup', focus: true, closeOnEscape: true, rows: 20, columns: UNLOADED_COLUMNS })
   expect(world.runs).toEqual([{ command: 'list', init: { env: { CLAUDE_PLUGIN_ROOT: ROOT }, timeoutMs: 30_000 } }])
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'Pane', requestId: PANE, props: PANE_PROPS })
