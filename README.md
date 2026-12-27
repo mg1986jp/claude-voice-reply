@@ -159,7 +159,7 @@ claude plugin update voice-reply@mg1986jp
 | エンジン | コマンドで使う名前 | 入れる版 | 声 | 外に送るもの |
 | :- | :- | :- | :- | :- |
 | [AivisSpeech Engine](https://github.com/Aivis-Project/AivisSpeech-Engine) | `aivisspeech` | 1.3.1 | 初めての起動で、初期の声（まお、コハク）が入ります。あとから AivisHub の声を足せます | 動いている間、AivisHub へ動作の記録を送ります（「外に送るもの」を参照） |
-| [VOICEVOX ENGINE](https://github.com/VOICEVOX/voicevox_engine) | `voicevox` | 0.26.2 | 44人・128スタイルの声が初めから入っています（足したり消したりはできません） | 何も送りません |
+| [VOICEVOX ENGINE](https://github.com/VOICEVOX/voicevox_engine) | `voicevox` | 0.27.0 | 44人・128スタイルの声が初めから入っています（足したり消したりはできません） | 何も送りません |
 
 - **入れたときの声**：まだ声を選んでいなければ（データフォルダに `current-voice.json` がなければ）、入れたエンジンの初期の声（AivisSpeech Engine はまお／ノーマル、VOICEVOX ENGINE はずんだもん／ノーマル）を選びます。ただし、AivisSpeech Engine（アプリを含む）が動いているときに、ほかのエンジンを入れたときは、今までの AivisSpeech の声のままにします。すでに選んでいる声は変えません（「どの声で読むか」を参照）
 - **入れる版**：試した版に決めてあり、配布物の sha256 もこのプラグインに書いてあります。版で読み方や速さが変わることがあるためです。このプラグインを更新して版が上がったら、入っているエンジンを、読み上げで使うときに自動で新しい版に入れ替えます（「エンジンの入れ替え」を参照）
@@ -292,7 +292,7 @@ Mac（ターミナル）：
 # AivisSpeech Engine
 '（データフォルダ）/engines/aivisspeech/1.3.1/run' --port 10101 --disable_sentry
 # VOICEVOX ENGINE
-'（データフォルダ）/engines/voicevox/0.26.2/run' --port 50021
+'（データフォルダ）/engines/voicevox/0.27.0/run' --port 50021
 ```
 
 Windows（PowerShell）：
@@ -301,7 +301,7 @@ Windows（PowerShell）：
 # AivisSpeech Engine
 & '（データフォルダ）\engines\aivisspeech\1.3.1\run.exe' --port 10101 --disable_sentry
 # VOICEVOX ENGINE
-& '（データフォルダ）\engines\voicevox\0.26.2\run.exe' --port 50021
+& '（データフォルダ）\engines\voicevox\0.27.0\run.exe' --port 50021
 ```
 
 - **実行結果**：エンジンが起動し、そのウィンドウを開いている間は動きます。選んだ声のエンジンが動いている間は、その声で読みます（「どの声で読むか」を参照）。選んだ声のエンジンでないエンジンは、起動しても読み上げに使いません。手で起動したエンジンは、見張り役は止めません
