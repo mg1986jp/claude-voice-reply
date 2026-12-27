@@ -206,16 +206,16 @@ const ENGINES = [
   {
     name: 'voicevox',
     displayName: 'VOICEVOX ENGINE',
-    version: '0.26.2',
+    version: '0.27.0',
     repository: 'VOICEVOX/voicevox_engine',
     assets: {
       'darwin-arm64': {
         root: 'macos-arm64',
         files: [
           {
-            name: 'voicevox_engine-macos-arm64-0.26.2.7z.001',
-            size: 1894043993,
-            sha256: '60aa5610682960aa74e4f1abc17a1d014c67cd569f116a37e65e6ed0bf6eb1fd',
+            name: 'voicevox_engine-macos-arm64-0.27.0.7z.001',
+            size: 1942656855,
+            sha256: '0318e94a5d127f8c080dfd0b711c34686248b52c0521ed16aa8d0c1151d82e18',
           },
         ],
       },
@@ -223,9 +223,9 @@ const ENGINES = [
         root: 'macos-x64',
         files: [
           {
-            name: 'voicevox_engine-macos-x64-0.26.2.7z.001',
-            size: 1899374094,
-            sha256: '61fc1ce075f190605016c543c9ca3e1e1b4cd0481d6d2407d050f15bfc1fee9f',
+            name: 'voicevox_engine-macos-x64-0.27.0.7z.001',
+            size: 1947594024,
+            sha256: '7e483fda19f689d5191f3f23a1581f842eadd01ff9d63c826121b18858933b07',
           },
         ],
       },
@@ -233,9 +233,9 @@ const ENGINES = [
         root: 'windows-cpu',
         files: [
           {
-            name: 'voicevox_engine-windows-cpu-0.26.2.7z.001',
-            size: 1894232642,
-            sha256: '55824ce0267a121c5d8f47c7d5d82a08b5c072f8417fddd20dc4096ac47aeaaa',
+            name: 'voicevox_engine-windows-cpu-0.27.0.7z.001',
+            size: 1942645758,
+            sha256: '036180ba50c05622b7aa885cd3ac6295480c5ff20c3101e2965bf1997c7b1ed2',
           },
         ],
       },
